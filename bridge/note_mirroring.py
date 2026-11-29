@@ -44,7 +44,7 @@ from bridge.activitypub.remote_actor import (
 )
 from bridge.activitypub.sanitize import html_to_plain_text, mention_pill_key, plain_text_to_note_html, strip_to_matrix_message
 from bridge.backstage_space import ensure_ghost_access, room_creation_join_kwargs
-from bridge.custom_emoji import inline_custom_emoji, resolve_and_persist_emoji
+from bridge.custom_emoji import FORMATTED_DISPLAYNAME_FIELD, inline_custom_emoji, resolve_and_persist_emoji
 from bridge.activitypub.urls import (
     actor_url,
     followers_url,
@@ -964,6 +964,21 @@ async def resolve_actor_matrix_identity(request: Request, actor_id: str) -> tupl
     return handle, display_name, mxid
 
 
+async def _formatted_name_html(request: Request, mxid: str, display_name: str) -> str:
+    """A pill's text: ``mxid``'s MSC4589 formatted displayname (custom
+    emoji as images) when its profile has one for this same plain name,
+    since clients don't draw emoji from a plain name; else the escaped
+    name."""
+    try:
+        profile = await request.app.state.synapse.get_profile(mxid)
+    except SynapseError:
+        return html.escape(display_name)
+    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
+    if isinstance(formatted, dict) and profile.get("displayname") == display_name and formatted.get("formatted_body"):
+        return str(formatted["formatted_body"])
+    return html.escape(display_name)
+
+
 async def actor_html_with_avatar(request: Request, actor_id: str) -> tuple[str, str]:
     """``(plain_handle, html_snippet)`` for ``actor_id`` -- a Matrix pill if
     there's a real mxid for them (a ghost, or a local actor's own account),
@@ -995,7 +1010,7 @@ async def actor_html_with_avatar(request: Request, actor_id: str) -> tuple[str, 
     handle, display_name, mxid = await resolve_actor_matrix_identity(request, actor_id)
     if mxid:
         pill_href = html.escape(f"https://matrix.to/#/{mxid}", quote=True)
-        name_html = f'<a href="{pill_href}">{html.escape(display_name)}</a>'
+        name_html = f'<a href="{pill_href}">{await _formatted_name_html(request, mxid, display_name)}</a>'
     else:
         name_html = f"<strong>{html.escape(display_name)}</strong>"
     return handle, name_html
