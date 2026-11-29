@@ -457,6 +457,20 @@ class SynapseClient:
         )
 
     async def join_room(self, room_id_or_alias: str, *, as_user_id: str | None = None) -> str:
+        """Join ``as_user_id`` to a room. A no-op when they're already
+        joined: Synapse writes a new member event for a repeat join whose
+        content differs from the current one, built from the global profile,
+        so it would drop fields the bridge added (the MSC4589 formatted
+        displayname, which a later step then puts back) or the restricted
+        join's ``join_authorised_via_users_server``, each time showing in
+        clients as "made no changes"."""
+        if as_user_id and room_id_or_alias.startswith("!"):
+            try:
+                member = await self.get_room_state(room_id_or_alias, "m.room.member", as_user_id, as_user_id=as_user_id)
+            except SynapseError:
+                member = {}  # not in the room (or can't see it): join
+            if member.get("membership") == "join":
+                return room_id_or_alias
         result = await self._request(
             "POST",
             f"/_matrix/client/v3/join/{room_id_or_alias}",
