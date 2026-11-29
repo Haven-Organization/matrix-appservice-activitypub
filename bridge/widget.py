@@ -93,7 +93,9 @@ from bridge.commands import (
     widget_set_guild_invite_code,
     widget_unpublish_video,
 )
-from bridge.identity_settings import get_effective_settings
+from bridge.identity_settings import NOTIFICATION_KEYS, apply_set, get_effective_settings
+from bridge.identity_settings import known_settings as known_identity_settings
+from bridge.notifications import notification_preference
 from bridge.shadow_identity import effective_identity_tier
 from bridge.spaces import get_guild_invite_code
 from bridge.peertube import (
@@ -1625,6 +1627,45 @@ async def widget_visibility(request: Request) -> JSONResponse:
     return await _dispatch(request, target_room_id, _handle_set, argument=f"{key} {value}")
 
 
+# -- notification settings ------------------------------------------------------
+
+
+@router.get("/widget/api/notification_settings")
+async def widget_notification_settings(request: Request) -> JSONResponse:
+    """The Settings > Notifications tab: each notification preference
+    (``bridge.identity_settings``, read from the main identity as the bot
+    reads them), with its label, description and value."""
+    matrix_user_id = _session_user(request)
+    repository = request.app.state.repository
+    definitions = {d.key: d for d in known_identity_settings("profile")}
+    settings = [
+        {
+            "key": key, "label": definitions[key].label, "description": definitions[key].description,
+            "value": await notification_preference(repository, matrix_user_id, key),
+        }
+        for key in NOTIFICATION_KEYS
+    ]
+    has_identity = await repository.get_active_local_actor(matrix_user_id) is not None
+    return JSONResponse({"settings": settings, "has_identity": has_identity}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/notification_settings")
+async def widget_set_notification_setting(request: Request) -> JSONResponse:
+    """Turn one notification preference on or off (``{"key", "value"}``),
+    on the main identity, as ``;set`` does from the Notifications room."""
+    matrix_user_id = _session_user(request)
+    body = await request.json()
+    key = body.get("key") if isinstance(body, dict) else None
+    if key not in NOTIFICATION_KEYS:
+        raise HTTPException(400, "Unknown notification setting")
+    repository = request.app.state.repository
+    active = await repository.get_active_local_actor(matrix_user_id)
+    if active is None:
+        raise HTTPException(404, "You don't have a fediverse profile yet.")
+    message = await apply_set(repository, active.username, "profile", key, "on" if body.get("value") else "off")
+    return JSONResponse({"ok": True, "message": message})
+
+
 # -- icon ----------------------------------------------------------------------
 
 
@@ -2361,6 +2402,7 @@ _WIDGET_HTML = r"""<!doctype html>
   // every grant/revoke action (loadContext() -> render() re-runs the whole
   // tree; a local var would silently reset back to "access" each time).
   let adminSubTab = "access";
+  let settingsSubTab = "notifications";
   let sidebarCollapsed = (function () {
     try { return localStorage.getItem("fediverse-bridge-sidebar-collapsed") === "1"; } catch (e) { return false; }
   })();
@@ -3769,6 +3811,50 @@ _WIDGET_HTML = r"""<!doctype html>
   // Profile": account-wide, not-room-bound, not identity-display tools.
 
   function renderSettingsTab(app) {
+    app.appendChild(el("div", { class: "row" }, [
+      toggleButton("\u{1F514}", "Notifications", settingsSubTab === "notifications", () => { settingsSubTab = "notifications"; render(); }),
+      toggleButton("\u{2699}\u{FE0F}", "General", settingsSubTab === "general", () => { settingsSubTab = "general"; render(); }),
+    ]));
+    if (settingsSubTab === "notifications") renderNotificationSettings(app);
+    else renderGeneralSettings(app);
+  }
+
+  // Settings > Notifications: which of the bot's notifications you get,
+  // and whether they mention you. One toggle per preference, as ";set".
+  function renderNotificationSettings(app) {
+    const card = el("div", { class: "card" }, [
+      el("h2", { text: "Notifications" }),
+      el("div", { class: "sub", text: "What the bot tells you about in your Fediverse Notifications room. The same settings as \"" + (ctx.command_prefix || ";") + "set\"." }),
+      el("div", { class: "muted", text: "Loading…" }),
+    ]);
+    app.appendChild(card);
+    function load() {
+      api("/widget/api/notification_settings").then((data) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        if (!data.has_identity) {
+          card.appendChild(el("div", { class: "muted", text: "Create your fediverse profile first (General)." }));
+          return;
+        }
+        for (const s of data.settings) {
+          card.appendChild(el("div", { class: "row" }, [
+            toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
+              e.target.disabled = true;
+              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+                .then(() => { toast("Done.", true); load(); })
+                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
+            }),
+          ]));
+          card.appendChild(el("div", { class: "sub", text: s.description }));
+        }
+      }).catch((e) => {
+        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+      });
+    }
+    load();
+  }
+
+  function renderGeneralSettings(app) {
     if (!ctx.has_profile) {
       app.appendChild(el("div", { class: "card" }, [
         el("h2", { text: "Get started" }),

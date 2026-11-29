@@ -55,15 +55,34 @@ class SettingDefinition:
     format: Callable[[Any], str]  # a value -> how ";set"/";set list" displays it
     serialize: Callable[[Any], str]  # a value -> how it's stored in identity_settings
     deserialize: Callable[[str], Any]  # a stored override -> a value
+    label: str = ""  # its name in the widget, for those it shows
 
 
-def _bool_setting(key: str, *, default: bool, description: str, applies_to: frozenset[IdentityKind]) -> SettingDefinition:
+def _bool_setting(
+    key: str, *, default: bool, description: str, applies_to: frozenset[IdentityKind], label: str = ""
+) -> SettingDefinition:
     return SettingDefinition(
         key=key, default=default, description=description, applies_to=applies_to,
         parse=_parse_bool, format=_format_bool,
         serialize=lambda value: "true" if value else "false",
         deserialize=lambda raw: raw == "true",
+        label=label,
     )
+
+
+# The bot's notifications, one setting per kind: (key, widget label, what
+# turning it off stops). notify_user takes the kind as ``kind=<key>``.
+_NOTIFICATION_KINDS = (
+    ("notify_follows", "New followers", "a new follower, of you or of a channel, community or group you own"),
+    ("notify_likes", "Likes", "a like of one of your posts"),
+    ("notify_reactions", "Emoji reactions", "an emoji reaction to one of your posts"),
+    ("notify_dislikes", "Dislikes", "a dislike of one of your posts"),
+    ("notify_reposts", "Reposts", "a repost (boost) of one of your posts"),
+    ("notify_replies", "Replies", "a reply to one of your posts"),
+    ("notify_mentions", "Mentions", "a post that mentions you"),
+    ("notify_blocks", "Blocks", "an account blocking you"),
+)
+NOTIFICATION_KEYS = ("notification_mentions",) + tuple(key for key, _, _ in _NOTIFICATION_KINDS)
 
 
 _PROFILE_ONLY = frozenset({"profile"})
@@ -91,6 +110,23 @@ _REGISTRY: dict[str, SettingDefinition] = {
                 "AS2 extension). A PeerTube channel is always discoverable, since the whole feature only "
                 "ever federates public, findable content, so this never applies there."
             ),
+        ),
+        _bool_setting(
+            "notification_mentions", default=True, applies_to=_PROFILE_ONLY,
+            label="Mention me in notifications",
+            description=(
+                "Tag you in the bot's notifications of someone's follow, like, reaction, repost, reply or "
+                "mention, so they show in your client's Notifications panel and highlight like a mention. "
+                "Off, they're plain messages and the Notifications room's own setting alone decides. Read "
+                "from your main identity."
+            ),
+        ),
+        *(
+            _bool_setting(
+                key, default=True, applies_to=_PROFILE_ONLY, label=label,
+                description=f"Whether the bot notifies you of {what}. Read from your main identity.",
+            )
+            for key, label, what in _NOTIFICATION_KINDS
         ),
     )
 }

@@ -2236,10 +2236,6 @@ async def _follow_local_actor(
     await repository.add_following(actor_record.username, target_actor_id)
     await repository.add_follower(target.username, actor_url(base, actor_record.username))
 
-    # No m.mentions/tagged mxid here -- see bridge.inbox_dispatch's
-    # _notify_post_owner for why every notification in this room is left
-    # unintentional, so the room's own notification setting (not a forced
-    # per-message mention) decides whether it actually pings anyone.
     follower_handle = f"@{actor_record.username}@{config.bridge.domain}"
     actor_html = notification_actor_html(mxid=sender, handle=follower_handle)
     await notify_user(
@@ -2251,6 +2247,7 @@ async def _follow_local_actor(
             "format": "org.matrix.custom.html",
             "formatted_body": f"<p>\U0001F464 {actor_html} is now following you.</p>",
         },
+        kind="notify_follows",
     )
     if not quiet:
         await _notice(

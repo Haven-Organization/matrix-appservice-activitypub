@@ -326,6 +326,7 @@ async def _announce_new_follower(request: Request, record: ActorRecord, follower
             "format": "org.matrix.custom.html",
             "formatted_body": f"<p>\U0001F464 {actor_html} is now following you.</p>",
         },
+        kind="notify_follows",
     )
 
 
@@ -405,6 +406,7 @@ async def _announce_new_channel_follower(
                 f"{html.escape(channel.username)}.</p>"
             ),
         },
+        kind="notify_follows",
     )
 
 
@@ -481,6 +483,7 @@ async def _announce_new_community_follower_owned(request: Request, community, fo
                 f"{html.escape(community.username)}.</p>"
             ),
         },
+        kind="notify_follows",
     )
 
 
@@ -549,6 +552,7 @@ async def _announce_new_group_follower_owned(request: Request, group, follower_a
                 f"{html.escape(group.username)}.</p>"
             ),
         },
+        kind="notify_follows",
     )
 
 
@@ -792,6 +796,17 @@ def build_preview_media_content(
     }
 
 
+def _notification_kind(verb_phrase: str) -> str:
+    """Which ``notify_*`` preference a post-owner notification falls under."""
+    for start, kind in (
+        ("reposted", "notify_reposts"), ("reacted", "notify_reactions"),
+        ("disliked", "notify_dislikes"), ("replied", "notify_replies"),
+    ):
+        if verb_phrase.startswith(start):
+            return kind
+    return "notify_likes"
+
+
 async def _notify_post_owner(
     request: Request, *, target: FederatedEvent, actor_id: str, actor_doc: dict, verb_phrase: str,
     reaction_emoji: str | None = None, reaction_emoji_mxc: str | None = None,
@@ -847,14 +862,9 @@ async def _notify_post_owner(
     ``room_id`` matches the old room anymore.
 
     Never ``m.notice`` (see ``_announce_new_follower``'s identical
-    reasoning), and deliberately WITHOUT an ``m.mentions`` intentional
-    mention or the owner's own mxid tagged into the body: that would force
-    a notification regardless of how they've configured this room's own
-    notification setting (e.g. Element's "All messages" / "Mentions &
-    Keywords" / "Off"), overriding a choice that setting exists
-    specifically to let them make. Letting the room setting alone decide is
-    exactly the point of every notification in here being an ordinary
-    message rather than something that fights past it.
+    reasoning). Tags the owner in ``m.mentions`` unless their
+    ``notification_mentions`` preference is off, so it reaches clients'
+    Notifications panel (see ``bridge.notifications``' module docstring).
 
     Names the reactor/reposter via a user pill (see
     ``notification_actor_html`` -- Element renders its own avatar for one,
@@ -1003,7 +1013,9 @@ async def _notify_post_owner(
         plain_body=body, formatted_caption=formatted_caption,
         preview_image=preview_image, preview_video=preview_video,
     )
-    await notify_user(request, matrix_user_id=owner.matrix_user_id, content=content)
+    await notify_user(
+        request, matrix_user_id=owner.matrix_user_id, content=content, kind=_notification_kind(verb_phrase)
+    )
 
 
 async def _handle_accept(request: Request, username: str, activity: Activity) -> None:
@@ -3756,6 +3768,7 @@ async def _handle_block(request: Request, username: str, activity: Activity) -> 
             "format": "org.matrix.custom.html",
             "formatted_body": f"<p>\U0001F6AB {blocker_html} blocked you.</p>",
         },
+        kind="notify_blocks",
     )
 
 

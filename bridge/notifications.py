@@ -21,15 +21,17 @@ rather than a fresh room every time.
 Every notification sent into this room -- new follower, mention, repost,
 like/reaction -- is an ordinary ``m.text`` message, never ``m.notice``
 (which most clients render more quietly, and which Matrix's default push
-rules suppress from notifying at all before any other rule gets a say) and
-never tags the recipient with an intentional ``m.mentions`` or their own
-mxid spelled out in the body. Both would force a notification regardless
-of how the recipient has configured this specific room (Element's "All
-messages" / "Mentions & Keywords" / "Off", for instance) -- overriding a
-choice that setting exists specifically to let them make. An ordinary,
-untagged message leaves that decision entirely to the room's own setting,
-which is the whole reason this DM is a room of its own rather than mixed
-into a Profile Room they might have others in.
+rules suppress from notifying at all before any other rule gets a say).
+Notifications about someone's interaction (``notify_user(kind=...)``) are
+sent only while the recipient's preference for that kind is on
+(``notify_follows``, ``notify_likes``, ...; ``;set`` or the widget's
+Settings > Notifications, all on by default), and tag the recipient in
+``m.mentions`` unless they turned off ``notification_mentions``: only
+highlighted events reach clients' Notifications panel. That makes a room
+set to "Mentions & Keywords" ping for them too; a muted room stays muted,
+since a per-room mute is an override rule that wins over the server's
+mention rule. System notices (outage recovery, the welcome, command
+outcomes) are never tagged.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from typing import Any
 
 from fastapi import Request
 
+from bridge.identity_settings import get_effective_setting
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
 from bridge.synapse_client import SynapseError
@@ -156,19 +159,40 @@ async def ensure_bot_dm_invite(request: Request, *, matrix_user_id: str) -> str 
     return room_id
 
 
-async def notify_user(request: Request, *, matrix_user_id: str, content: dict[str, Any]) -> str | None:
+async def notification_preference(repository: Any, matrix_user_id: str, key: str) -> bool:
+    """One of the user's notification preferences (``notification_mentions``
+    or a ``notify_*`` kind), read from their main (active) identity, the one
+    ``;set`` changes from the Notifications room and the widget changes.
+    The default (on) for a user without one."""
+    active = await repository.get_active_local_actor(matrix_user_id)
+    if active is None:
+        return True
+    return bool(await get_effective_setting(repository, active.username, "profile", key))
+
+
+async def notify_user(
+    request: Request, *, matrix_user_id: str, content: dict[str, Any], kind: str | None = None
+) -> str | None:
     """Send ``content`` (a full Matrix message-event content dict -- the
-    caller builds body/formatted_body/m.mentions/etc. exactly as it would
-    for any other ``m.room.message``) to ``matrix_user_id`` via the bot's DM
-    room with them, creating/inviting into that room first if needed.
-    Returns the sent event's ID, or None if the room couldn't be resolved or
-    sending failed -- best-effort, never meant to block whatever fediverse
-    activity triggered the notification."""
+    caller builds body/formatted_body/etc. exactly as it would for any
+    other ``m.room.message``) to ``matrix_user_id`` via the bot's DM room
+    with them, creating/inviting into that room first if needed.
+    ``kind`` (a ``notify_*`` preference key): this is about someone's
+    interaction with the user, so it is dropped while they have that kind
+    turned off, and tags them in ``m.mentions`` unless their
+    ``notification_mentions`` preference is off (see the module docstring). Returns the sent event's ID, or None
+    if the room couldn't be resolved or sending failed (best-effort, never
+    meant to block whatever fediverse activity triggered the notification)."""
+    repository = request.app.state.repository
+    if kind is not None and not await notification_preference(repository, matrix_user_id, kind):
+        return None
     room_id = await ensure_bot_dm_room(request, matrix_user_id=matrix_user_id)
     if room_id is None:
         return None
 
     config = request.app.state.config
+    if kind is not None and await notification_preference(repository, matrix_user_id, "notification_mentions"):
+        content = {**content, "m.mentions": {"user_ids": [matrix_user_id]}}
     try:
         return await request.app.state.synapse.send_message_event(room_id, content, as_user_id=_bot_mxid(config))
     except SynapseError:

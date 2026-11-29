@@ -2030,11 +2030,6 @@ async def notify_mentioned_locals(
         except SynapseError as exc:
             logger.info("Could not invite mentioned user %s to %s: %s", actor_record.matrix_user_id, room_id, exc)
 
-        # No m.mentions/tagged mxid here -- see bridge.inbox_dispatch's
-        # _notify_post_owner for why every notification in this room is
-        # left unintentional, so the room's own notification setting (not
-        # a forced per-message mention) decides whether it actually pings
-        # anyone.
         await notify_user(
             request,
             matrix_user_id=actor_record.matrix_user_id,
@@ -2047,6 +2042,7 @@ async def notify_mentioned_locals(
                     f'<a href="{html.escape(link)}">{html.escape(link)}</a>'
                 ),
             },
+            kind="notify_mentions",
         )
 
 
