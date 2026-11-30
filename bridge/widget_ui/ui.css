@@ -310,6 +310,9 @@
   summary { cursor: pointer; font-weight: 600; }
   details[open] > summary { margin-bottom: 12px; }
 
+  /* Stacked combining marks ("Zalgo" names) stay within their own line. */
+  .post-sender .name, .embed-header .name, .profile-name, .relation { overflow: clip; }
+
   /* -- posts ------------------------------------------------------------------------------------ */
   .feed { display: flex; flex-direction: column; gap: 16px; }
   .post-card { position: relative; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
