@@ -33,7 +33,7 @@ import httpx
 from bridge.activitypub.urls import media_url
 from bridge.media import fetch_and_upload_media
 from bridge.repository import ActorRepository
-from bridge.synapse_client import SynapseClient
+from bridge.synapse_client import SynapseClient, SynapseError
 
 _SHORTCODE_RE = re.compile(r":[\w+-]+:")
 _IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
@@ -223,6 +223,21 @@ async def build_formatted_displayname(
     if len(formatted_body.encode("utf-8")) > _MSC4589_MAX_BYTES:
         return None
     return formatted_body
+
+
+async def formatted_name_html(synapse: SynapseClient, mxid: str, display_name: str) -> str:
+    """A pill's text: ``mxid``'s MSC4589 formatted displayname (custom
+    emoji as images) when its profile has one for this same plain name,
+    since clients don't draw emoji from a plain name; else the escaped
+    name."""
+    try:
+        profile = await synapse.get_profile(mxid)
+    except SynapseError:
+        return html.escape(display_name)
+    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
+    if isinstance(formatted, dict) and profile.get("displayname") == display_name and formatted.get("formatted_body"):
+        return str(formatted["formatted_body"])
+    return html.escape(display_name)
 
 
 def apply_resolved_emoji(html_text: str, resolved: dict[str, str]) -> str:

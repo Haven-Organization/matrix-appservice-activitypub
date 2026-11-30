@@ -304,8 +304,8 @@ async def _announce_new_follower(request: Request, record: ActorRecord, follower
     domain = urlsplit(follower_actor_id).hostname or ""
     remote_username = actor_doc.get("preferredUsername") or follower_actor_id.rstrip("/").rsplit("/", 1)[-1]
     handle = f"@{remote_username}@{domain}"
-    actor_html = notification_actor_html(
-        mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
+    actor_html = await notification_actor_html(
+        request, mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
     )
 
     await notify_user(
@@ -390,8 +390,8 @@ async def _announce_new_channel_follower(
     domain = urlsplit(follower_actor_id).hostname or ""
     remote_username = actor_doc.get("preferredUsername") or follower_actor_id.rstrip("/").rsplit("/", 1)[-1]
     handle = f"@{remote_username}@{domain}"
-    actor_html = notification_actor_html(
-        mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
+    actor_html = await notification_actor_html(
+        request, mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
     )
 
     await notify_user(
@@ -467,8 +467,8 @@ async def _announce_new_community_follower_owned(request: Request, community, fo
     domain = urlsplit(follower_actor_id).hostname or ""
     remote_username = actor_doc.get("preferredUsername") or follower_actor_id.rstrip("/").rsplit("/", 1)[-1]
     handle = f"@{remote_username}@{domain}"
-    actor_html = notification_actor_html(
-        mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
+    actor_html = await notification_actor_html(
+        request, mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
     )
 
     await notify_user(
@@ -536,8 +536,8 @@ async def _announce_new_group_follower_owned(request: Request, group, follower_a
     domain = urlsplit(follower_actor_id).hostname or ""
     remote_username = actor_doc.get("preferredUsername") or follower_actor_id.rstrip("/").rsplit("/", 1)[-1]
     handle = f"@{remote_username}@{domain}"
-    actor_html = notification_actor_html(
-        mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
+    actor_html = await notification_actor_html(
+        request, mxid=mxid, handle=handle, display_name=actor_doc.get("name") or remote_username
     )
 
     await notify_user(
@@ -971,7 +971,7 @@ async def _notify_post_owner(
         body += f"\n> {preview_text}"
     body += f"\n{link}"
 
-    actor_html = notification_actor_html(mxid=mxid, handle=handle, display_name=display_name)
+    actor_html = await notification_actor_html(request, mxid=mxid, handle=handle, display_name=display_name)
     quote_html = quote_block_html(preview_text, preview_full_content)
 
     # "your post" is a literal substring of every verb_phrase this is ever
@@ -3749,7 +3749,7 @@ async def _handle_block(request: Request, username: str, activity: Activity) -> 
     if profile is not None and profile.handle:
         handle = profile.handle
         blocker_html = (
-            notification_actor_html(mxid=profile.mxid, handle=handle, display_name=profile.display_name)
+            await notification_actor_html(request, mxid=profile.mxid, handle=handle, display_name=profile.display_name)
             if profile.mxid
             else f"<strong>{html.escape(handle)}</strong>"
         )

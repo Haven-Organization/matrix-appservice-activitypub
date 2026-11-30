@@ -42,6 +42,7 @@ from typing import Any
 
 from fastapi import Request
 
+from bridge.custom_emoji import formatted_name_html
 from bridge.identity_settings import NOTIFICATION_KEYS, get_effective_setting
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
@@ -52,7 +53,9 @@ logger = logging.getLogger(__name__)
 NOTIFICATIONS_ROOM_NAME = "Fediverse Notifications"
 
 
-def notification_actor_html(*, mxid: str, handle: str, display_name: str | None = None) -> str:
+async def notification_actor_html(
+    request: Request, *, mxid: str, handle: str, display_name: str | None = None
+) -> str:
     """Builds the user-pill HTML fragment at the start of every
     notification that names who/what triggered it (new follower, repost,
     reaction, ...) -- shared so all of them look the same.
@@ -70,11 +73,16 @@ def notification_actor_html(*, mxid: str, handle: str, display_name: str | None 
     correctly on both Element Web and current Element X -- an older
     Element X build's pill-plus-inner-text double-render no longer
     reproduces. Never emit an empty pill anchor. ``handle`` stays as the
-    ``title`` attribute (shown on hover) either way.
+    ``title`` attribute (shown on hover) either way. A name with custom
+    emoji shows them as images (see ``formatted_name_html``).
     """
     pill_href = html.escape(f"https://matrix.to/#/{mxid}", quote=True)
     pill_title = html.escape(handle, quote=True)
-    pill_text = html.escape(display_name or handle)
+    # Stripped as a ghost's own displayname is (resolve_actor_display_name).
+    name = (display_name or "").strip()
+    pill_text = (
+        await formatted_name_html(request.app.state.synapse, mxid, name) if name else html.escape(handle)
+    )
     return f'<a href="{pill_href}" title="{pill_title}">{pill_text}</a>'
 
 _WELCOME_BODY = (

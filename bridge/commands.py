@@ -2237,7 +2237,7 @@ async def _follow_local_actor(
     await repository.add_follower(target.username, actor_url(base, actor_record.username))
 
     follower_handle = f"@{actor_record.username}@{config.bridge.domain}"
-    actor_html = notification_actor_html(mxid=sender, handle=follower_handle)
+    actor_html = await notification_actor_html(request, mxid=sender, handle=follower_handle)
     await notify_user(
         request,
         matrix_user_id=target.matrix_user_id,
@@ -2779,8 +2779,8 @@ async def _handle_unfollow(request: Request, *, sender: str, room_id: str, handl
     # localpart.
     remote_actual_handle, _display_name, _mxid = await resolve_actor_matrix_identity(request, remote_room.actor_id)
     remote_handle = remote_room.display_name or remote_actual_handle
-    unfollowed_pill = notification_actor_html(
-        mxid=remote_room.ghost_user_id, handle=remote_actual_handle, display_name=remote_room.display_name,
+    unfollowed_pill = await notification_actor_html(
+        request, mxid=remote_room.ghost_user_id, handle=remote_actual_handle, display_name=remote_room.display_name,
     )
     await notify_user(
         request,
@@ -2832,7 +2832,7 @@ async def _unfollow_local_actor(request: Request, *, sender: str, room_id: str, 
         ),
     )
 
-    unfollowed_pill = notification_actor_html(mxid=target.matrix_user_id, handle=handle)
+    unfollowed_pill = await notification_actor_html(request, mxid=target.matrix_user_id, handle=handle)
     await notify_user(
         request,
         matrix_user_id=sender,

@@ -666,7 +666,7 @@ async def _welcome_to_dm_room(request: Request, *, room_id: str, remote_actor_id
     profile = await repository.get_ghost_profile(remote_actor_id)
     handle = (profile.handle if profile else None) or remote_actor_id
     actor_html = (
-        notification_actor_html(mxid=profile.mxid, handle=handle, display_name=profile.display_name)
+        await notification_actor_html(request, mxid=profile.mxid, handle=handle, display_name=profile.display_name)
         if profile and profile.mxid else html.escape(handle)
     )
 
@@ -730,8 +730,8 @@ async def _notify_if_not_following(
         joined_profile = await synapse.get_profile(joined_user)
     except SynapseError:
         joined_profile = {}
-    joined_pill = notification_actor_html(
-        mxid=joined_user, handle=joined_user, display_name=joined_profile.get("displayname"),
+    joined_pill = await notification_actor_html(
+        request, mxid=joined_user, handle=joined_user, display_name=joined_profile.get("displayname"),
     )
     plain_body = (
         f"{joined_user}: You're not currently following {handle} -- use \"{_COMMAND_PREFIX}follow\" "
