@@ -362,7 +362,7 @@ On Synapse, also turn on [`use_msc4069_inhibit_propagation`](#bridge-use_msc4069
 
 **Default:** `false`
 
-When a ghost with a formatted displayname changes its name or avatar, ask the homeserver not to copy the change into its rooms (draft MSC4069), and write one complete member event per room instead. Otherwise the homeserver's copy drops the formatted displayname, and putting it back takes a second member event that clients show as "made no changes". Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes. Only applies with `use_msc4589_formatted_displayname` on.
+Change a ghost's profile with one member event per room, by asking the homeserver not to copy some of the writes into its rooms (draft MSC4069). Without it, a new name and avatar together can show as two events, and any change to a ghost with a formatted displayname (`use_msc4589_formatted_displayname`) takes a second event that clients show as "made no changes", putting back the formatted name the homeserver's copy drops. Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes.
 
 ---
 

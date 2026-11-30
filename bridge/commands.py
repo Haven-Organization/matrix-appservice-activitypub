@@ -247,8 +247,7 @@ from bridge.ghosts import (
     ghost_localpart,
     ghost_mxid,
     sanitize_localpart_component,
-    set_ghost_avatar,
-    set_ghost_display_name,
+    set_ghost_profile,
 )
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.shadow_identity import (
@@ -5482,16 +5481,11 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
 
     # Ghost's own Matrix profile.
     formatted_body = None
-    if name_changed:
-        formatted_body = await set_ghost_display_name(
-            http_client, synapse, repository, config,
-            actor_id=remote_actor_id, mxid=mxid, display_name=display_name, tag=actor_doc.get("tag") or [],
+    if name_changed or avatar_mxc:
+        formatted_body = await set_ghost_profile(
+            http_client, synapse, repository, config, actor_id=remote_actor_id, mxid=mxid,
+            display_name=display_name if name_changed else None, avatar_mxc=avatar_mxc, tag=actor_doc.get("tag") or [],
         )
-    if avatar_mxc:
-        try:
-            await set_ghost_avatar(synapse, config, mxid, avatar_mxc)
-        except SynapseError:
-            logger.info("Could not refresh avatar for %s", mxid, exc_info=True)
 
     # The Remote User Room's own name/avatar/banner.
     if name_changed:

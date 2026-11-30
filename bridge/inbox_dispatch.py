@@ -83,7 +83,7 @@ from bridge.custom_emoji import (
     room_name_content,
 )
 from bridge.media import fetch_and_upload_media, filename_with_extension, unresolvable_encrypted_attachment_mxc
-from bridge.ghosts import ghost_mxid, set_ghost_avatar, set_ghost_display_name
+from bridge.ghosts import ghost_mxid, set_ghost_profile
 from bridge.notifications import notification_actor_html, notify_user
 from bridge.note_mirroring import (
     EXTERNAL_HANDLE_FIELD,
@@ -3439,23 +3439,24 @@ async def _handle_update(request: Request, username: str, activity: Activity) ->
     synapse = request.app.state.synapse
     config = request.app.state.config
     try:
-        if name_changed:
-            formatted_body = await set_ghost_display_name(
+        formatted_body = None
+        if name_changed or avatar_mxc:
+            formatted_body = await set_ghost_profile(
                 request.app.state.http_client, synapse, repository, config,
                 actor_id=remote_room.actor_id, mxid=remote_room.ghost_user_id,
-                display_name=new_name, tag=obj.get("tag") or [],
+                display_name=new_name if name_changed else None, avatar_mxc=avatar_mxc, tag=obj.get("tag") or [],
             )
+        if name_changed:
             # After the formatted name is known, so the room's name and its
             # MSC4591 formatted name change in one event.
             await synapse.send_state_event(
                 remote_room.room_id, "m.room.name", "", room_name_content(new_name, formatted_body),
                 as_user_id=remote_room.ghost_user_id,
             )
-        if icon_changed and avatar_mxc:
+        if avatar_mxc:
             await synapse.send_state_event(
                 remote_room.room_id, "m.room.avatar", "", {"url": avatar_mxc}, as_user_id=remote_room.ghost_user_id
             )
-            await set_ghost_avatar(synapse, config, remote_room.ghost_user_id, avatar_mxc)
     except SynapseError:
         logger.warning("Failed to sync profile changes for %s", activity.actor, exc_info=True)
 
