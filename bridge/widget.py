@@ -93,7 +93,7 @@ from bridge.commands import (
     widget_set_guild_invite_code,
     widget_unpublish_video,
 )
-from bridge.identity_settings import NOTIFICATION_KEYS, apply_set, get_effective_settings
+from bridge.identity_settings import GENERAL_KEYS, NOTIFICATION_KEYS, apply_set, get_effective_settings
 from bridge.identity_settings import known_settings as known_identity_settings
 from bridge.notifications import notification_preference
 from bridge.shadow_identity import effective_identity_tier
@@ -1630,11 +1630,26 @@ async def widget_visibility(request: Request) -> JSONResponse:
 # -- notification settings ------------------------------------------------------
 
 
+@router.get("/widget/api/general_settings")
+async def widget_general_settings(request: Request) -> JSONResponse:
+    """The Settings > General tab's preferences, as the Notifications tab's."""
+    return await _preferences(request, GENERAL_KEYS)
+
+
+@router.post("/widget/api/general_settings")
+async def widget_set_general_setting(request: Request) -> JSONResponse:
+    return await _set_preference(request, GENERAL_KEYS)
+
+
 @router.get("/widget/api/notification_settings")
 async def widget_notification_settings(request: Request) -> JSONResponse:
     """The Settings > Notifications tab: each notification preference
     (``bridge.identity_settings``, read from the main identity as the bot
     reads them), with its label, description and value."""
+    return await _preferences(request, NOTIFICATION_KEYS)
+
+
+async def _preferences(request: Request, keys: tuple[str, ...]) -> JSONResponse:
     matrix_user_id = _session_user(request)
     repository = request.app.state.repository
     definitions = {d.key: d for d in known_identity_settings("profile")}
@@ -1643,7 +1658,7 @@ async def widget_notification_settings(request: Request) -> JSONResponse:
             "key": key, "label": definitions[key].label, "description": definitions[key].description,
             "value": await notification_preference(repository, matrix_user_id, key),
         }
-        for key in NOTIFICATION_KEYS
+        for key in keys
     ]
     has_identity = await repository.get_active_local_actor(matrix_user_id) is not None
     return JSONResponse({"settings": settings, "has_identity": has_identity}, headers={"Cache-Control": "no-store"})
@@ -1653,11 +1668,15 @@ async def widget_notification_settings(request: Request) -> JSONResponse:
 async def widget_set_notification_setting(request: Request) -> JSONResponse:
     """Turn one notification preference on or off (``{"key", "value"}``),
     on the main identity, as ``;set`` does from the Notifications room."""
+    return await _set_preference(request, NOTIFICATION_KEYS)
+
+
+async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONResponse:
     matrix_user_id = _session_user(request)
     body = await request.json()
     key = body.get("key") if isinstance(body, dict) else None
-    if key not in NOTIFICATION_KEYS:
-        raise HTTPException(400, "Unknown notification setting")
+    if key not in keys:
+        raise HTTPException(400, "Unknown setting")
     repository = request.app.state.repository
     active = await repository.get_active_local_actor(matrix_user_id)
     if active is None:
@@ -3828,9 +3847,22 @@ _WIDGET_HTML = r"""<!doctype html>
       el("div", { class: "muted", text: "Loading…" }),
     ]);
     app.appendChild(card);
+    renderToggles(card, "/widget/api/notification_settings", 2, "Couldn't load your notification settings.");
+  }
+
+  // Settings > General: preferences that aren't about notifications.
+  function renderPreferencesCard(app) {
+    const card = el("div", { class: "card" }, [el("h2", { text: "Posting" })]);
+    app.appendChild(card);
+    renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
+  }
+
+  // One toggle per preference, below the card's first ``keep`` nodes.
+  function renderToggles(card, path, keep, failed) {
+    function clear() { while (card.childNodes.length > keep) card.removeChild(card.lastChild); }
     function load() {
-      api("/widget/api/notification_settings").then((data) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
+      api(path).then((data) => {
+        clear();
         if (!data.has_identity) {
           card.appendChild(el("div", { class: "muted", text: "Create your fediverse profile first (General)." }));
           return;
@@ -3839,7 +3871,7 @@ _WIDGET_HTML = r"""<!doctype html>
           card.appendChild(el("div", { class: "row" }, [
             toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
               e.target.disabled = true;
-              api("/widget/api/notification_settings", { method: "POST", body: { key: s.key, value: !s.value } })
+              api(path, { method: "POST", body: { key: s.key, value: !s.value } })
                 .then(() => { toast("Done.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             }),
@@ -3847,8 +3879,8 @@ _WIDGET_HTML = r"""<!doctype html>
           card.appendChild(el("div", { class: "sub", text: s.description }));
         }
       }).catch((e) => {
-        while (card.childNodes.length > 2) card.removeChild(card.lastChild);
-        card.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your notification settings." }));
+        clear();
+        card.appendChild(el("div", { class: "muted", text: e.message || failed }));
       });
     }
     load();
@@ -3867,6 +3899,7 @@ _WIDGET_HTML = r"""<!doctype html>
     }
 
     renderThisRoomSection(app);
+    renderPreferencesCard(app);
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);
 

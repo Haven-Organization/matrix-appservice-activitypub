@@ -216,10 +216,11 @@ async def maybe_handle_encrypted_attachment_confirmation(request: Request, event
 
 
 async def resume_encrypted_attachment(
-    request: Request, *, room_id: str, sender: str, warning_event_id: str, confirm_event_id: str,
+    request: Request, *, room_id: str, sender: str, warning_event_id: str, confirm_event_id: str, always: bool = False,
 ) -> bool:
     """The confirmed half of ``maybe_handle_encrypted_attachment_confirmation``,
-    shared with a ✅/👍 reaction on the same warning (see
+    shared with a 👍 or 🔓 reaction on the same warning (``always`` is the
+    latter: the sender is never asked again) (see
     ``bridge.shared_encrypted_media.maybe_handle_shared_encrypted_media``).
     Returns False if ``warning_event_id`` isn't one of our own encrypted-
     attachment warnings, True otherwise (handled, or claimed and ignored).
@@ -250,6 +251,11 @@ async def resume_encrypted_attachment(
     if original_event.get("sender") != sender:
         return True  # someone else's file, claimed (never falls through to ordinary handling), but ignored
 
+    if always:
+        from bridge.shared_encrypted_media import never_ask_again
+
+        always = await never_ask_again(request, sender)
+
     repository = request.app.state.repository
     if await repository.get_federated_event_by_matrix_event(original_event_id) is not None:
         # Already confirmed and dispatched by an earlier processing of this
@@ -266,6 +272,25 @@ async def resume_encrypted_attachment(
         # notices ~17s apart for one confirmed video.
         return True
 
+    await send_decrypted_attachment(
+        request, room_id=room_id, original_event=original_event, reply_to=confirm_event_id, always=always,
+    )
+    return True
+
+
+async def send_decrypted_attachment(
+    request: Request, *, room_id: str, original_event: dict, reply_to: str = "", always: bool = False,
+    quiet: bool = False,
+) -> None:
+    """Make the decrypted copy of ``original_event``'s file, announce it, and
+    send the event on. Says so in its thread, unless ``quiet`` (the sender
+    wasn't asked: only a failure is said). ``always``: they just chose never
+    to be asked again."""
+    config = request.app.state.config
+    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    synapse = request.app.state.synapse
+    repository = request.app.state.repository
+    original_event_id = original_event["event_id"]
     original_content = original_event.get("content") or {}
     new_content = original_content.get("m.new_content")
     effective_content = new_content if isinstance(new_content, dict) else original_content
@@ -283,14 +308,14 @@ async def resume_encrypted_attachment(
                         "rel_type": "m.thread",
                         "event_id": original_event_id,
                         "is_falling_back": True,
-                        "m.in_reply_to": {"event_id": confirm_event_id or original_event_id},
+                        "m.in_reply_to": {"event_id": reply_to or original_event_id},
                     },
                 },
                 as_user_id=bot_mxid,
             )
         except SynapseError:
             logger.warning("Failed to send decrypt-failure notice to %s", room_id, exc_info=True)
-        return True
+        return
 
     effective_content["url"] = resolved_mxc
     from bridge.shared_encrypted_media import announce
@@ -298,24 +323,31 @@ async def resume_encrypted_attachment(
     await announce(request, room_id=room_id, post_event_id=original_event_id,
                    content=effective_content, plaintext_mxc=resolved_mxc)
     await _dispatch_outbound_send(request, original_event)
+    if quiet:
+        return
+    body = "✅ Sent."
+    if always:
+        body += (
+            f' Encrypted files are now sent without asking. "{config.bridge.command_prefix}set auto_decrypt_media '
+            'off" to be asked again.'
+        )
     try:
         await synapse.send_message_event(
             room_id,
             {
                 "msgtype": "m.notice",
-                "body": "✅ Sent.",
+                "body": body,
                 "m.relates_to": {
                     "rel_type": "m.thread",
                     "event_id": original_event_id,
                     "is_falling_back": True,
-                    "m.in_reply_to": {"event_id": confirm_event_id or original_event_id},
+                    "m.in_reply_to": {"event_id": reply_to or original_event_id},
                 },
             },
             as_user_id=bot_mxid,
         )
     except SynapseError:
         logger.warning("Failed to send sent-confirmation notice to %s", room_id, exc_info=True)
-    return True
 
 
 async def _dispatch_single_event(request: Request, event: dict) -> None:
@@ -347,7 +379,7 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
     handled_as_invite = await maybe_accept_invite(request, event)
     if handled_as_invite:
         return
-    # Before reactions are federated: a 👍 confirming an encrypted-attachment
+    # Before reactions are federated: a 👍 or 🔓 confirming an encrypted-attachment
     # question, or a sibling bridge's announced decrypted copy.
     handled_as_shared_encrypted_media = await maybe_handle_shared_encrypted_media(request, event)
     if handled_as_shared_encrypted_media:

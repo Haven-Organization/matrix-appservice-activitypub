@@ -31,7 +31,7 @@ from PIL import Image, UnidentifiedImageError
 from bridge.activitypub.urls import media_url, resolve_own_media_proxy_mxc
 from bridge.repository import ActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
-from bridge.shared_encrypted_media import PROMPT_FIELD, announce_if_needed, ask_in_turn
+from bridge.shared_encrypted_media import ALWAYS_REACTION, PROMPT_FIELD, announce_if_needed, ask_in_turn
 from bridge.video_thumbnails import video_info_fields
 
 pillow_heif.register_heif_opener()
@@ -891,7 +891,10 @@ async def _send_encrypted_attachment_confirmation_request(
         )
     else:
         what = "To send it to the fediverse, I will need to upload a decrypted copy to your homeserver."
-    how = 'Reply "confirm" to this message, or react with 👍, to upload it.'
+    how = (
+        'Reply "confirm" to this message, or react with 👍, to upload it. '
+        f"React with {ALWAYS_REACTION} to upload it and never be asked again."
+    )
     warning = f"⚠️{display_name}, {ENCRYPTED_ATTACHMENT_WARNING_MARKER}. {what}\n\n{how}"
     pill = f'<a href="https://matrix.to/#/{html.escape(sender, quote=True)}">{html.escape(display_name)}</a>'
     formatted_warning = (

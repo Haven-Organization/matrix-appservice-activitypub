@@ -42,7 +42,7 @@ from typing import Any
 
 from fastapi import Request
 
-from bridge.identity_settings import get_effective_setting
+from bridge.identity_settings import NOTIFICATION_KEYS, get_effective_setting
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
 from bridge.synapse_client import SynapseError
@@ -163,10 +163,11 @@ async def notification_preference(repository: Any, matrix_user_id: str, key: str
     """One of the user's notification preferences (``notification_mentions``
     or a ``notify_*`` kind), read from their main (active) identity, the one
     ``;set`` changes from the Notifications room and the widget changes.
-    The default (on) for a user without one."""
+    The default for a user without one. Also reads the main identity's
+    other yes/no preferences (``auto_decrypt_media``)."""
     active = await repository.get_active_local_actor(matrix_user_id)
     if active is None:
-        return True
+        return key in NOTIFICATION_KEYS
     return bool(await get_effective_setting(repository, active.username, "profile", key))
 
 

@@ -83,6 +83,8 @@ _NOTIFICATION_KINDS = (
     ("notify_blocks", "Blocks", "an account blocking you"),
 )
 NOTIFICATION_KEYS = ("notification_mentions",) + tuple(key for key, _, _ in _NOTIFICATION_KINDS)
+# Those in the widget's Settings > General tab.
+GENERAL_KEYS = ("auto_decrypt_media",)
 
 
 _PROFILE_ONLY = frozenset({"profile"})
@@ -127,6 +129,14 @@ _REGISTRY: dict[str, SettingDefinition] = {
                 description=f"Whether the bot notifies you of {what}. Read from your main identity.",
             )
             for key, label, what in _NOTIFICATION_KINDS
+        ),
+        _bool_setting(
+            "auto_decrypt_media", default=False, applies_to=_PROFILE_ONLY,
+            label="Send encrypted files without asking",
+            description=(
+                "Send the encrypted files you forward (from an end-to-end encrypted room) without asking first: the "
+                "decrypted copy is made in the background. Off, you're asked about each one. Read from your main identity."
+            ),
         ),
     )
 }
