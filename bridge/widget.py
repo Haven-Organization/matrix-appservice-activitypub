@@ -1120,6 +1120,7 @@ async def widget_channels(request: Request) -> JSONResponse:
             "owner_username": channel.owner_username,
             "room_id": channel.room_id,
             "icon_url": channel.icon_url,
+            "banner_url": channel.banner_url,
             "handle": f"{channel.username}@{config.bridge.domain}",
         }
         for identity in identities
@@ -1363,6 +1364,7 @@ async def widget_communities(request: Request) -> JSONResponse:
             "owner_username": community.owner_username,
             "room_id": community.room_id,
             "icon_url": community.icon_url,
+            "banner_url": community.banner_url,
             "handle": f"{community.username}@{config.bridge.domain}",
         }
         for identity in identities
@@ -1431,7 +1433,7 @@ async def widget_groups(request: Request) -> JSONResponse:
             {
                 "username": group.username, "display_name": group.display_name,
                 "owner_username": group.owner_username, "room_id": group.room_id,
-                "icon_url": group.icon_url, "handle": f"{group.username}@{config.bridge.domain}",
+                "icon_url": group.icon_url, "banner_url": group.banner_url, "handle": f"{group.username}@{config.bridge.domain}",
                 "kind": "hosted",
             }
             for identity in identities
@@ -1454,7 +1456,7 @@ async def widget_groups(request: Request) -> JSONResponse:
                 followed.append({
                     "username": None, "display_name": group_room.display_name,
                     "owner_username": None, "room_id": group_room.room_id,
-                    "icon_url": group_room.icon_url, "handle": f"{remote_username}@{domain}" if domain else remote_username,
+                    "icon_url": group_room.icon_url, "banner_url": group_room.banner_url, "handle": f"{remote_username}@{domain}" if domain else remote_username,
                     "kind": "followed",
                 })
 

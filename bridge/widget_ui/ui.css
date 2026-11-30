@@ -288,17 +288,17 @@
   .list-item .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .list-item .value { margin-top: 8px; max-width: 420px; }
   @media (max-width: 720px) { .list-item.stack { flex-wrap: wrap; } .list-item.stack > .actions { width: 100%; justify-content: flex-start; } }
-  .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
-  .tile { display: flex; flex-direction: column; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden; cursor: pointer; }
+  .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+  .tile { display: flex; flex-direction: column; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: clip; cursor: pointer; }
   .tile.static { cursor: default; }
   .tile:not(.static):hover { border-color: var(--accent); }
-  .tile-banner { flex: 0 0 40%; background: var(--line); background-size: cover; background-position: center; }
+  .tile-banner { flex: none; aspect-ratio: 5 / 2; background: var(--line); background-size: cover; background-position: center; }
   .tile > .avatar { width: 78px; height: 78px; margin: -39px 0 8px 12px; border: 3px solid var(--bg); font-size: 32px; flex-shrink: 0; }
-  .tile-info { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 12px 12px; }
-  .tile-info .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile-info .handle { font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile-info .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text-3); }
-  @media (max-width: 720px) { .tile-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; } .tile { aspect-ratio: auto; min-height: 220px; } .tile-banner { flex: 0 0 80px; } }
+  .tile-info { flex: 1 0 auto; display: flex; flex-direction: column; padding: 0 12px 12px; }
+  .tile-info .name { flex: none; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-info .handle { flex: none; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-info .foot { margin-top: auto; padding-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text-3); }
+  @media (max-width: 720px) { .tile-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; } .tile { aspect-ratio: auto; min-height: 220px; } .tile-banner { aspect-ratio: auto; height: 80px; } }
   .badge { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 500; line-height: 18px; background: var(--system); color: var(--text); white-space: nowrap; }
   .badge.accent { background: var(--accent-subtle); color: var(--accent); }
   .avatar { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; object-fit: cover; background: var(--system); }
