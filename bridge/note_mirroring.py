@@ -62,6 +62,7 @@ from bridge.media import (
     fetch_and_upload_media_with_dimensions,
     filename_with_extension,
     matrix_msgtype_for_mimetype,
+    media_caption,
     retargeted_filename,
 )
 from bridge.notifications import notification_actor_html, notify_user
@@ -805,6 +806,7 @@ def thread_reply_relates_to(*, event_id: str, thread_root_event_id: str | None) 
 
 
 REPOST_CAPTION_MARKER = "\n\n\U0001F501 reposted "
+_PERMALINK_RE = re.compile(r"(?:https://matrix\.to/#/|matrix:)\S+")
 
 
 def build_repost_note_content(caption: str, quote_uri: str, mention_links: dict[str, str] | None = None) -> str:
@@ -857,15 +859,49 @@ def build_sibling_reply_note_content(
     return header + plain_text_to_note_html(body, mention_links)
 
 
+def sibling_repost_caption(relation: dict, content: dict) -> str:
+    """What the reposter wrote in a repost record of a sibling bridge's
+    post (``relation``: its ``SOCIAL_RELATES_TO_FIELD``; ``content``: its
+    latest content). A record with ``content_inline`` stands for the
+    original alone. Otherwise the caption is what comes before a bridge
+    card's own "🔁 reposted X's post:" lines (this bridge's echo or a
+    sibling's card), or an MSC4501 client's body minus the permalink."""
+    if relation.get("content_inline") is True:
+        return ""
+    said = content.get(SOCIAL_BODY_FIELD)
+    if relation.get("content_inline") is False and isinstance(said, str):
+        return said.strip()
+    body = content.get("body")
+    if not isinstance(body, str) or content.get("filename") == body:
+        return ""
+    if body.startswith(REPOST_CAPTION_MARKER.lstrip()):
+        return ""
+    return _PERMALINK_RE.sub("", split_repost_caption(body)).strip()
+
+
+def sibling_post_text(content: dict) -> str:
+    """A sibling bridge's mirrored post's own words: ``SOCIAL_BODY_FIELD``
+    (a reply's or quote's text without its header) when it has one, else
+    its body, but not a bare filename."""
+    said = content.get(SOCIAL_BODY_FIELD)
+    if isinstance(said, str):
+        return said.strip()
+    if content.get("msgtype") in ("m.image", "m.video", "m.audio", "m.file"):
+        return media_caption(content)
+    return str(content.get("body") or "").strip()
+
+
 def build_sibling_repost_note_content(
-    caption: str, external_url: str, display_name: str | None, mention_links: dict[str, str] | None = None
+    caption: str, external_url: str, display_name: str | None, original_text: str = "",
+    mention_links: dict[str, str] | None = None,
 ) -> str:
     """The AP ``content`` HTML for a repost of a sibling bridge's ghost
     (Bluesky/Nostr content mirrored in by ``matrix-appservice-atproto``/
     ``matrix-appservice-nostr`` -- see
     ``bridge.profile_posts._maybe_handle_sibling_bridge_repost``): a
-    "🔁 reposted <display name>'s post:" line linking to ``external_url``,
-    then the reposter's own caption, if any -- same lowercase "reposted"
+    the reposter's own caption, if any, a "🔁 reposted <display name>'s
+    post:" line linking to ``external_url``, the original's text, then
+    "RT: <link>" as the last line: the sibling bridges' layout. Same lowercase "reposted"
     + colon as every other repost header in this bridge (confirmed
     drifted to a capitalized "Reposted" until 2026-11-27).
 
@@ -884,7 +920,13 @@ def build_sibling_repost_note_content(
     from what was actually delivered."""
     who = display_name or external_url
     header = f'<p>\U0001F501 reposted <a href="{html.escape(external_url)}">{html.escape(who)}</a>\'s post:</p>'
-    return header + (plain_text_to_note_html(caption, mention_links) if caption else "")
+    link = f'<p>RT: <a href="{html.escape(external_url)}">{html.escape(external_url)}</a></p>'
+    return (
+        (plain_text_to_note_html(caption, mention_links) if caption else "")
+        + header
+        + (plain_text_to_note_html(original_text) if original_text else "")
+        + link
+    )
 
 
 def split_repost_caption(echo_body: str) -> str:

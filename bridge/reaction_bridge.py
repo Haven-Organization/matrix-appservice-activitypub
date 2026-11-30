@@ -66,6 +66,7 @@ from bridge.note_mirroring import (
     actor_html_with_avatar,
     build_sibling_reply_note_content,
     build_sibling_repost_note_content,
+    sibling_post_text,
     deliver_to_actor_or_followers,
     resolve_actor_matrix_identity,
     resolve_cross_bridge_handle,
@@ -764,7 +765,9 @@ async def send_cross_bridge_quote(
     if is_reply:
         note_html = build_sibling_reply_note_content(caption, link_for_note, handle)
     else:
-        note_html = build_sibling_repost_note_content(caption, link_for_note, handle)
+        note_html = build_sibling_repost_note_content(
+            caption, link_for_note, handle, sibling_post_text(preview_full_content)
+        )
     note = Note(
         id=note_id, attributed_to=own_actor_id, content=note_html, published=published,
         to=[AS_PUBLIC], cc=[followers_url(base, actor_record.username)],

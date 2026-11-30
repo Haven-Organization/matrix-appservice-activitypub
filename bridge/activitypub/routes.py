@@ -68,9 +68,10 @@ from bridge.note_mirroring import (
     build_sibling_reply_note_content,
     build_sibling_repost_note_content,
     resolve_cross_bridge_handle,
+    sibling_post_text,
+    sibling_repost_caption,
     split_repost_caption,
 )
-from bridge.profile_posts import _BARE_MATRIX_LINK_BODY_RE
 from bridge.activitypub.urls import (
     actor_url,
     featured_url,
@@ -87,8 +88,9 @@ from bridge.activitypub.urls import (
 from bridge.activitypub.webfinger import build_local_webfinger_document, parse_acct
 from bridge.commands import is_foreign_bridge_user
 from bridge.shadow_identity import effective_identity_tier
-from bridge.inbox_dispatch import handle_activity
-from bridge.media import media_caption, resolve_reconstructed_attachment
+from bridge.inbox_dispatch import _fetch_post_preview, handle_activity
+from bridge.media import build_ap_attachment, media_caption, resolve_reconstructed_attachment
+from bridge.matrix_links import matrix_to_link
 from bridge.mentions import reconstruct_note_mentions
 from bridge.peertube import (
     VIDEO_METADATA_STATE_TYPE,
@@ -739,10 +741,10 @@ def _matrix_ts_to_iso(origin_server_ts: int | None) -> str:
     return datetime.fromtimestamp(origin_server_ts / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _reconstruct_note_body(
-    federated, event_content: dict, attachment: dict | None, *, config, raw_event_content: dict | None = None,
-) -> tuple[str, str, str | None]:
-    """``(body, content_html, quote_uri)`` for reconstructing a Note from
+async def _reconstruct_note_body(
+    request: Request, federated, event_content: dict, attachment: dict | None, *, raw_event_content: dict,
+) -> tuple[str, str, str | None, dict | None, bool]:
+    """``(body, content_html, quote_uri, attachment, sibling)`` for reconstructing a Note from
     the Matrix event that mirrors it (shared by ``get_outbox`` and
     ``get_note``).
 
@@ -758,24 +760,21 @@ def _reconstruct_note_body(
     (separate differing ``filename`` -- see ``bridge.media.media_caption``),
     else it's just the filename and is blanked.
 
-    A sibling-bridge Profile Room reply (see ``bridge.profile_posts.
-    _maybe_handle_sibling_bridge_reply``) or repost (see
-    ``bridge.profile_posts._maybe_handle_sibling_bridge_repost``) gets the
-    same "reconstruct from the Matrix event, don't trust a separately-
-    cached copy" treatment -- its ``SOCIAL_RELATES_TO_FIELD`` lives
-    directly on the event's own content, same as the live send path reads
-    it from, so this just re-derives the identical header+link rather
-    than falling through to the ordinary body-only reconstruction below
-    (which would silently drop the "reply to X"/"reposted X" framing on a
-    re-fetch/outbox view). Uses ``raw_event_content`` (the ORIGINAL,
-    pre-edit content), same raw-vs-effective split ``derive_in_reply_to``
-    already needs -- an edit's ``m.new_content`` never carries this field
-    either."""
+    A reply to or repost of a sibling bridge's post (see ``bridge.
+    reaction_bridge.send_cross_bridge_quote``) is rebuilt from its
+    ``SOCIAL_RELATES_TO_FIELD`` the same way it was sent, with the media a
+    repost attaches. ``sibling`` is then True: ``content_html`` is final,
+    and callers must not rebuild it from the Matrix body, which for a
+    repost is a card's text. The relation is read from
+    ``raw_event_content`` (the ORIGINAL, pre-edit content): an edit's
+    ``m.new_content`` never carries it."""
+    config = request.app.state.config
     if federated.reposted_object_id:
         body = (event_content.get("body") or "").strip()
         caption = split_repost_caption(body)
-        return body, build_repost_note_content(caption, federated.reposted_object_id), federated.reposted_object_id
-    relates_to = (raw_event_content or event_content).get(SOCIAL_RELATES_TO_FIELD)
+        content_html = build_repost_note_content(caption, federated.reposted_object_id)
+        return body, content_html, federated.reposted_object_id, attachment, False
+    relates_to = raw_event_content.get(SOCIAL_RELATES_TO_FIELD)
     if isinstance(relates_to, dict) and relates_to.get("rel_type") == SOCIAL_REL_TYPE_REPLY:
         reply_sender = relates_to.get("sender") or ""
         if is_foreign_bridge_user(reply_sender, config):
@@ -785,21 +784,47 @@ def _reconstruct_note_body(
                 body = (event_content.get("body") or "").strip()
                 handle = resolve_cross_bridge_handle(relates_to_content, fallback=relates_to.get("displayname"))
                 content_html = build_sibling_reply_note_content(body, external_url, handle)
-                return body, content_html, None
+                return body, content_html, None, attachment, True
     if isinstance(relates_to, dict) and relates_to.get("rel_type") == SOCIAL_REL_TYPE_REPOST:
-        repost_sender = relates_to.get("sender") or ""
-        if is_foreign_bridge_user(repost_sender, config):
-            relates_to_content = relates_to.get("content") or {}
-            external_url = relates_to_content.get("external_url")
-            if isinstance(external_url, str) and external_url:
-                body = (event_content.get("body") or "").strip()
-                caption = "" if _BARE_MATRIX_LINK_BODY_RE.match(body) else body
-                handle = resolve_cross_bridge_handle(relates_to_content, fallback=relates_to.get("displayname"))
-                content_html = build_sibling_repost_note_content(caption, external_url, handle)
-                return body, content_html, None
+        if is_foreign_bridge_user(relates_to.get("sender") or "", config):
+            rebuilt = await _reconstruct_sibling_repost(request, relates_to, event_content)
+            if rebuilt is not None:
+                body, content_html, original_attachment = rebuilt
+                return body, content_html, None, original_attachment, True
     body = media_caption(event_content) if attachment is not None else (event_content.get("body") or "").strip()
     content_html = matrix_body_to_note_html(body, event_content.get("formatted_body")) if body else ""
-    return body, content_html, None
+    return body, content_html, None, attachment, False
+
+
+async def _reconstruct_sibling_repost(
+    request: Request, relates_to: dict, event_content: dict
+) -> tuple[str, str, dict | None] | None:
+    """``(body, content_html, attachment)`` of a repost of a sibling
+    bridge's post, from the original's current Matrix event as
+    ``send_cross_bridge_quote`` builds it, or else from the relation's own
+    copy. None without either."""
+    config = request.app.state.config
+    room_id, event_id = relates_to.get("room_id"), relates_to.get("event_id")
+    original: dict = {}
+    if room_id and event_id:
+        _text, original, _image, _video = await _fetch_post_preview(
+            request, FederatedEvent(event_id=event_id, room_id=room_id, ap_object_id="", author_actor_id="")
+        )
+    if not original:
+        inline = relates_to.get("content")
+        original = inline if isinstance(inline, dict) else {}
+    if not original:
+        return None
+    link = original.get("external_url")
+    if not isinstance(link, str) or not link:
+        if not room_id or not event_id:
+            return None
+        link = matrix_to_link(room_id, event_id, via=[config.synapse.server_name])
+    caption = sibling_repost_caption(relates_to, event_content)
+    text = sibling_post_text(original)
+    content_html = build_sibling_repost_note_content(caption, link, resolve_cross_bridge_handle(original), text)
+    attachment = build_ap_attachment(config.bridge.public_base_url, original)
+    return caption or text or link, content_html, attachment
 
 
 def _effective_event_content(matrix_event: dict) -> dict:
@@ -1156,13 +1181,13 @@ async def _build_post_view(
     raw_event_content = matrix_event.get("content") or {}
     event_content = _effective_event_content(matrix_event)
     attachment = await resolve_reconstructed_attachment(request, event_content)
-    body, content_html, _quote_uri = _reconstruct_note_body(
-        federated, event_content, attachment, config=config, raw_event_content=raw_event_content
+    body, content_html, _quote_uri, attachment, sibling = await _reconstruct_note_body(
+        request, federated, event_content, attachment, raw_event_content=raw_event_content
     )
     # Guest posts re-tack the room owner's mention here too -- see
     # _guest_post_owner_mention; without this, the HTML views show the
     # stripped content even after get_note's JSON was fixed.
-    guest_mention = await _guest_post_owner_mention(request, federated)
+    guest_mention = None if sibling else await _guest_post_owner_mention(request, federated)
     if guest_mention is not None:
         owner_handle, owner_actor_id = guest_mention
         if owner_handle not in body:
@@ -1173,7 +1198,8 @@ async def _build_post_view(
             content_html = matrix_body_to_note_html(body, formatted_body, {owner_handle: owner_actor_id})
     if not body and attachment is None:
         return None
-    content_html = await _linkify_post_mentions(request, content_html, event_content)
+    if not sibling:
+        content_html = await _linkify_post_mentions(request, content_html, event_content)
     # HTML-rendering-only, like the video-thumbnail step just below -- this
     # PostView is never reused for real AP JSON output (see get_outbox/
     # get_note, which call _reconstruct_note_body directly instead), so
@@ -1449,16 +1475,15 @@ async def _reconstruct_note_from_matrix_event(
     raw_event_content = matrix_event.get("content") or {}
     event_content = _effective_event_content(matrix_event)
     attachment = await resolve_reconstructed_attachment(request, event_content)
-    body, content_html, quote_uri = _reconstruct_note_body(
-        federated, event_content, attachment,
-        config=request.app.state.config, raw_event_content=raw_event_content,
+    body, content_html, quote_uri, attachment, sibling = await _reconstruct_note_body(
+        request, federated, event_content, attachment, raw_event_content=raw_event_content
     )
     if not body and attachment is None:
         return None
     in_reply_to = await derive_in_reply_to(repository, raw_event_content)
 
     note_tags: list[dict] = []
-    if not federated.reposted_object_id and body:
+    if not federated.reposted_object_id and not sibling and body:
         body, note_tags, mention_links = await reconstruct_note_mentions(
             request, body=body, event_content=raw_event_content,
             in_reply_to=in_reply_to, sender_actor_id=actor_url(base, username),
@@ -1801,8 +1826,8 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
     raw_event_content = matrix_event.get("content") or {}
     event_content = _effective_event_content(matrix_event)
     attachment = await resolve_reconstructed_attachment(request, event_content)
-    _body, content_html, quote_uri = _reconstruct_note_body(
-        federated, event_content, attachment, config=config, raw_event_content=raw_event_content
+    _body, content_html, quote_uri, attachment, sibling = await _reconstruct_note_body(
+        request, federated, event_content, attachment, raw_event_content=raw_event_content
     )
 
     # A redaction empties a Matrix event's `content` (Synapse still serves
@@ -1832,7 +1857,7 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
 
     note_tags: list[dict] = []
     mention_links: dict[str, str] = {}
-    if not federated.reposted_object_id and _body:
+    if not federated.reposted_object_id and not sibling and _body:
         # A repost echo's content is entirely synthetic (build_repost_note_
         # content, via _reconstruct_note_body's own repost branch above) --
         # never real user-typed text with mentions of its own to resolve.
@@ -1842,7 +1867,7 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
         )
         content_html = matrix_body_to_note_html(_body, event_content.get("formatted_body"), mention_links)
 
-    guest_mention = await _guest_post_owner_mention(request, federated)
+    guest_mention = None if sibling else await _guest_post_owner_mention(request, federated)
     if guest_mention is not None:
         owner_handle, owner_actor_id = guest_mention
         tacked_body = _body if owner_handle in _body else f"{owner_handle} {_body}".strip()

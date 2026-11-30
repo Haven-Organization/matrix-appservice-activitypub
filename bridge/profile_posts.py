@@ -71,6 +71,7 @@ from bridge.note_mirroring import (
     build_repost_note_content,
     deliver_to_actor_or_followers,
     push_profile_update,
+    sibling_repost_caption,
 )
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
@@ -383,7 +384,7 @@ async def _maybe_handle_sibling_bridge_reply(
 
 
 async def _maybe_handle_sibling_bridge_repost(
-    request: Request, *, relates_to: dict, body: str, actor_record, room_id: str, matrix_event_id: str,
+    request: Request, *, relates_to: dict, content: dict, actor_record, room_id: str, matrix_event_id: str,
 ) -> bool:
     """Publishes a real AP ``Create<Note>`` for a Profile-Room ``org.matrix.
     msc4501.social.relates_to`` repost record whose ``sender`` is a SIBLING
@@ -414,11 +415,8 @@ async def _maybe_handle_sibling_bridge_repost(
 
     Delegates to ``send_cross_bridge_quote`` exactly like the reply case --
     one proven attribution/external_url/media-attachment/dedup
-    implementation. ``caption`` is "" for a caption-less repost (``body``
-    is nothing but the bare matrix.to permalink, per MSC4501's own
-    convention -- same check ``_maybe_suppress_msc4501_repost_record``
-    uses) or the real added commentary for a quote-post, same distinction
-    the native-AP-repost path makes between those two functions.
+    implementation. ``caption`` is the reposter's own words, if any (see
+    ``sibling_repost_caption``).
     ``skip_echo=True`` for the same reason ``_maybe_handle_sibling_bridge_
     reply`` passes it: the triggering ``matrix_event_id`` is already
     sitting in the room as a real, visible record (either the client's own
@@ -435,7 +433,7 @@ async def _maybe_handle_sibling_bridge_repost(
 
     from bridge.reaction_bridge import send_cross_bridge_quote
 
-    caption = "" if _BARE_MATRIX_LINK_BODY_RE.match(body) else body
+    caption = sibling_repost_caption(relates_to, content)
     return await send_cross_bridge_quote(
         request, actor_record=actor_record, target_room_id=target_room_id, target_event_id=target_event_id,
         caption=caption, reactor_matrix_user_id=actor_record.matrix_user_id, matrix_event_id=matrix_event_id,
@@ -604,7 +602,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         repost_target_sender = relates_to.get("sender") or ""
         if is_foreign_bridge_user(repost_target_sender, config):
             if await _maybe_handle_sibling_bridge_repost(
-                request, relates_to=relates_to, body=social_repost_body,
+                request, relates_to=relates_to, content=content,
                 actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
             ):
                 return True
