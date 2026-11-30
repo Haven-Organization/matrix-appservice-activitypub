@@ -77,15 +77,13 @@ from bridge.activitypub.sanitize import strip_to_matrix_message
 from bridge.activitypub.urls import actor_url, main_key_id, username_from_actor_url
 from bridge.matrix_links import matrix_to_link, room_pill_html
 from bridge.custom_emoji import (
-    FORMATTED_DISPLAYNAME_FIELD,
-    build_formatted_displayname,
     emoji_img_html,
     inline_custom_emoji,
     resolve_custom_emoji_image,
     room_name_content,
 )
 from bridge.media import fetch_and_upload_media, filename_with_extension, unresolvable_encrypted_attachment_mxc
-from bridge.ghosts import _sync_formatted_displayname_rooms, ghost_mxid
+from bridge.ghosts import ghost_mxid, set_ghost_avatar, set_ghost_display_name
 from bridge.notifications import notification_actor_html, notify_user
 from bridge.note_mirroring import (
     EXTERNAL_HANDLE_FIELD,
@@ -3442,35 +3440,11 @@ async def _handle_update(request: Request, username: str, activity: Activity) ->
     config = request.app.state.config
     try:
         if name_changed:
-            await synapse.set_display_name(remote_room.ghost_user_id, new_name)
-            formatted_body = None
-            if config.bridge.use_msc4589_formatted_displayname:
-                formatted_body = await build_formatted_displayname(
-                    request.app.state.http_client, synapse, repository, new_name, obj.get("tag") or [],
-                )
-                if formatted_body is not None:
-                    await synapse.set_profile_field(
-                        remote_room.ghost_user_id, FORMATTED_DISPLAYNAME_FIELD,
-                        {"format": "org.matrix.custom.html", "formatted_body": formatted_body},
-                    )
-                    await _sync_formatted_displayname_rooms(
-                        synapse, repository, actor_id=remote_room.actor_id, mxid=remote_room.ghost_user_id,
-                        display_name=new_name, formatted_body=formatted_body,
-                    )
-                else:
-                    # Only bother clearing a stale value if one might
-                    # actually exist -- see sync_ghost_profile's identical
-                    # reasoning in bridge.ghosts.
-                    try:
-                        current_profile = await synapse.get_profile(remote_room.ghost_user_id)
-                    except SynapseError:
-                        current_profile = {}
-                    if FORMATTED_DISPLAYNAME_FIELD in current_profile:
-                        await synapse.delete_profile_field(remote_room.ghost_user_id, FORMATTED_DISPLAYNAME_FIELD)
-                        await _sync_formatted_displayname_rooms(
-                            synapse, repository, actor_id=remote_room.actor_id, mxid=remote_room.ghost_user_id,
-                            display_name=new_name, formatted_body=None,
-                        )
+            formatted_body = await set_ghost_display_name(
+                request.app.state.http_client, synapse, repository, config,
+                actor_id=remote_room.actor_id, mxid=remote_room.ghost_user_id,
+                display_name=new_name, tag=obj.get("tag") or [],
+            )
             # After the formatted name is known, so the room's name and its
             # MSC4591 formatted name change in one event.
             await synapse.send_state_event(
@@ -3481,7 +3455,7 @@ async def _handle_update(request: Request, username: str, activity: Activity) ->
             await synapse.send_state_event(
                 remote_room.room_id, "m.room.avatar", "", {"url": avatar_mxc}, as_user_id=remote_room.ghost_user_id
             )
-            await synapse.set_avatar_url(remote_room.ghost_user_id, avatar_mxc)
+            await set_ghost_avatar(synapse, config, remote_room.ghost_user_id, avatar_mxc)
     except SynapseError:
         logger.warning("Failed to sync profile changes for %s", activity.actor, exc_info=True)
 

@@ -44,6 +44,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [MSC4501 post event type (`bridge.use_msc4501_post_event_type`)](#bridge-use_msc4501_post_event_type)
     - [MSC4144 per-message profiles (`bridge.msc4144_per_message_profiles`)](#bridge-msc4144_per_message_profiles)
     - [MSC4589 formatted displaynames (`bridge.use_msc4589_formatted_displayname`)](#bridge-use_msc4589_formatted_displayname)
+    - [MSC4069 profile updates (`bridge.use_msc4069_inhibit_propagation`)](#bridge-use_msc4069_inhibit_propagation)
     - [MSC4501 profile room (`bridge.set_msc4501_profile_room`)](#bridge-set_msc4501_profile_room)
     - [MSC4503 external handle (`bridge.msc4503_external_handle`)](#bridge-msc4503_external_handle)
     - [MSC4027 custom reactions (`bridge.msc4027_custom_reactions`)](#bridge-msc4027_custom_reactions)
@@ -350,6 +351,18 @@ Adds an MSC4144 per-message profile (id/displayname/avatar_url from the user's P
 **Default:** `false`
 
 Set `org.matrix.msc4589.formatted_displayname` (still a draft MSC) on a ghost whose fediverse name has a `:shortcode:` custom emoji with a matching image, so a compliant client can render it inline instead of the literal text. The plain `displayname` keeps that literal text either way. The same setting gives a profile room named after its owner (a Remote User Room, or a local user's Profile Room) the matching formatted room name, `org.matrix.msc4591.formatted_name` in `m.room.name` (draft MSC4591), so the displayname and the room name are formatted together or not at all. Off by default since no client supports this MSC yet, and setting it costs an extra write per room the ghost is in.
+
+On Synapse, also turn on [`use_msc4069_inhibit_propagation`](#bridge-use_msc4069_inhibit_propagation) and the homeserver setting it needs. Without them, every name or avatar change of a ghost with a formatted displayname shows as two events in each of its rooms, the second one "made no changes".
+
+---
+
+<a id="bridge-use_msc4069_inhibit_propagation"></a>
+
+#### MSC4069 profile updates (`bridge.use_msc4069_inhibit_propagation`)
+
+**Default:** `false`
+
+When a ghost with a formatted displayname changes its name or avatar, ask the homeserver not to copy the change into its rooms (draft MSC4069), and write one complete member event per room instead. Otherwise the homeserver's copy drops the formatted displayname, and putting it back takes a second member event that clients show as "made no changes". Needs `experimental_features.msc4069_profile_inhibit_propagation: true` in Synapse's `homeserver.yaml`; a homeserver without it ignores the request, and nothing changes. Only applies with `use_msc4589_formatted_displayname` on.
 
 ---
 

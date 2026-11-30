@@ -206,6 +206,17 @@ async def _sync_formatted_displayname_rooms(
     category for at all -- but per MSC4589 the field should travel
     everywhere ``displayname`` does, which Synapse already does for
     EVERY room a user is joined to, not just ones of a particular kind."""
+    formatted = (
+        {"format": "org.matrix.custom.html", "formatted_body": formatted_body} if formatted_body is not None else None
+    )
+    await _update_member_events(
+        synapse, mxid, {"displayname": display_name, FORMATTED_DISPLAYNAME_FIELD: formatted}
+    )
+
+
+async def _update_member_events(synapse: SynapseClient, mxid: str, changes: dict) -> None:
+    """Change these keys (None: remove) of a ghost's own member event in
+    every room it's joined to."""
     try:
         room_ids = await synapse.get_joined_rooms(mxid)
     except SynapseError:
@@ -219,18 +230,74 @@ async def _sync_formatted_displayname_rooms(
             continue  # not actually a member here (anymore) -- nothing to update
         if current.get("membership") != "join":
             continue
-        content = dict(current)
-        content["displayname"] = display_name
-        if formatted_body is not None:
-            content[FORMATTED_DISPLAYNAME_FIELD] = {
-                "format": "org.matrix.custom.html", "formatted_body": formatted_body,
-            }
-        else:
-            content.pop(FORMATTED_DISPLAYNAME_FIELD, None)
+        content = {key: value for key, value in {**current, **changes}.items() if value is not None}
         try:
             await synapse.send_state_event(room_id, "m.room.member", mxid, content, as_user_id=mxid)
         except SynapseError:
-            logger.debug("Could not update formatted displayname for %s in %s", actor_id, room_id, exc_info=True)
+            logger.debug("Could not update the member event of %s in %s", mxid, room_id, exc_info=True)
+
+
+async def set_ghost_avatar(synapse: SynapseClient, config, mxid: str, avatar_mxc: str) -> None:
+    """Set a ghost's avatar. Synapse copies it into the ghost's rooms with
+    member events built from its profile, without an MSC4589 formatted
+    displayname, which the join hook then has to put back (a second,
+    "made no changes" event per room). With MSC4069
+    (``bridge.use_msc4069_inhibit_propagation``) such a ghost's member
+    events are written here instead, once. Raises ``SynapseError`` if the
+    avatar can't be set."""
+    inhibit = config.bridge.use_msc4589_formatted_displayname and config.bridge.use_msc4069_inhibit_propagation
+    if inhibit:
+        try:
+            inhibit = FORMATTED_DISPLAYNAME_FIELD in await synapse.get_profile(mxid)
+        except SynapseError:
+            inhibit = False
+    await synapse.set_avatar_url(mxid, avatar_mxc, propagate=not inhibit)
+    if inhibit:
+        await _update_member_events(synapse, mxid, {"avatar_url": avatar_mxc})
+
+
+async def set_ghost_display_name(
+    http_client: httpx.AsyncClient, synapse: SynapseClient, repository: ActorRepository, config,
+    *, actor_id: str, mxid: str, display_name: str, tag: list[dict],
+) -> str | None:
+    """Set a ghost's displayname and, with MSC4589 on, its formatted version
+    everywhere it belongs, or clear one left by its previous name. Returns
+    the formatted version. With MSC4069 on (see ``set_ghost_avatar``), both
+    reach a room in one member event. Best-effort."""
+    formatted_body = None
+    stale = False
+    if config.bridge.use_msc4589_formatted_displayname:
+        formatted_body = await build_formatted_displayname(http_client, synapse, repository, display_name, tag)
+        if formatted_body is None:
+            # The old name may have had one. One profile read tells, so the
+            # common case (a name without emoji) costs no room writes.
+            try:
+                stale = FORMATTED_DISPLAYNAME_FIELD in await synapse.get_profile(mxid)
+            except SynapseError:
+                pass
+    update_rooms = formatted_body is not None or stale
+    try:
+        await synapse.set_display_name(
+            mxid, display_name, propagate=not (update_rooms and config.bridge.use_msc4069_inhibit_propagation)
+        )
+    except SynapseError:
+        logger.debug("Could not set display name for ghost %s", mxid, exc_info=True)
+    if not update_rooms:
+        return None
+    try:
+        if formatted_body is not None:
+            await synapse.set_profile_field(
+                mxid, FORMATTED_DISPLAYNAME_FIELD,
+                {"format": "org.matrix.custom.html", "formatted_body": formatted_body},
+            )
+        else:
+            await synapse.delete_profile_field(mxid, FORMATTED_DISPLAYNAME_FIELD)
+    except SynapseError:
+        logger.debug("Could not update formatted display name for ghost %s", mxid, exc_info=True)
+    await _sync_formatted_displayname_rooms(
+        synapse, repository, actor_id=actor_id, mxid=mxid, display_name=display_name, formatted_body=formatted_body,
+    )
+    return formatted_body
 
 
 async def maybe_add_formatted_displayname_on_join(synapse: SynapseClient, config, event: dict) -> None:
@@ -378,50 +445,10 @@ async def sync_ghost_profile(
     cached_handle = cached.handle if cached else None
 
     if display_name and display_name != cached_display_name:
-        try:
-            await synapse.set_display_name(mxid, display_name)
-        except SynapseError:
-            logger.debug("Could not set display name for ghost %s", mxid, exc_info=True)
-
-        formatted_body = None
-        if formatted_displayname_enabled:
-            formatted_body = await build_formatted_displayname(http_client, synapse, repository, display_name, tag or [])
-            if formatted_body is not None:
-                try:
-                    await synapse.set_profile_field(
-                        mxid, FORMATTED_DISPLAYNAME_FIELD,
-                        {"format": "org.matrix.custom.html", "formatted_body": formatted_body},
-                    )
-                except SynapseError:
-                    logger.debug("Could not set formatted display name for ghost %s", mxid, exc_info=True)
-                await _sync_formatted_displayname_rooms(
-                    synapse, repository, actor_id=actor_id, mxid=mxid,
-                    display_name=display_name, formatted_body=formatted_body,
-                )
-            else:
-                # Nothing to set now -- but the name change might be exactly
-                # what dropped the last shortcode from a PREVIOUSLY formatted
-                # name (e.g. went plaintext-only), in which case the stale
-                # field needs clearing everywhere it was pushed. Checked via
-                # one profile GET rather than unconditionally DELETE-ing and
-                # sweeping every room on every single name change: cheap for
-                # the common case (most actors never use custom emoji in
-                # their name at all, so there's never anything to clear),
-                # correct for the migration case (the field really is still
-                # there from before).
-                try:
-                    current_profile = await synapse.get_profile(mxid)
-                except SynapseError:
-                    current_profile = {}
-                if FORMATTED_DISPLAYNAME_FIELD in current_profile:
-                    try:
-                        await synapse.delete_profile_field(mxid, FORMATTED_DISPLAYNAME_FIELD)
-                    except SynapseError:
-                        logger.debug("Could not clear formatted display name for ghost %s", mxid, exc_info=True)
-                    await _sync_formatted_displayname_rooms(
-                        synapse, repository, actor_id=actor_id, mxid=mxid,
-                        display_name=display_name, formatted_body=None,
-                    )
+        formatted_body = await set_ghost_display_name(
+            http_client, synapse, repository, config,
+            actor_id=actor_id, mxid=mxid, display_name=display_name, tag=tag or [],
+        )
         # The Remote User Room's name follows the ghost's displayname, with
         # its formatted version (MSC4591) when there is one, in one event:
         # this is the path that picks up a rename through an ordinary
@@ -480,7 +507,7 @@ async def sync_ghost_profile(
         avatar_mxc = await fetch_and_upload_media(http_client, synapse, icon_url)
         if avatar_mxc:
             try:
-                await synapse.set_avatar_url(mxid, avatar_mxc)
+                await set_ghost_avatar(synapse, config, mxid, avatar_mxc)
             except SynapseError:
                 logger.debug("Could not set avatar for ghost %s", mxid, exc_info=True)
             await _sync_room_avatars(synapse, repository, actor_id=actor_id, mxid=mxid, avatar_mxc=avatar_mxc)

@@ -120,6 +120,10 @@ class BridgeSection:
     # with it, the name of a profile room named after them (draft
     # MSC4591). Off by default: an extra write per room the ghost is in.
     use_msc4589_formatted_displayname: bool = False
+    # The homeserver can skip copying a profile change into a user's rooms
+    # (MSC4069), so a ghost with a formatted name gets one member event per
+    # change, not a second to put that name back. Needs homeserver support.
+    use_msc4069_inhibit_propagation: bool = False
     # Whether to set org.matrix.msc4501.social.relates_to (rel_type-tagged,
     # same convention as Matrix's own m.relates_to) on every mirrored repost
     # (Announce), quote-post, and cross-posted reply echo -- see
@@ -661,6 +665,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         msc4027_custom_reactions=bool(bridge_raw.get("msc4027_custom_reactions", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),
+        use_msc4069_inhibit_propagation=bool(bridge_raw.get("use_msc4069_inhibit_propagation", False)),
         set_msc4501_relates_to=bool(bridge_raw.get("set_msc4501_relates_to", True)),
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),
         quote_import_policy=quote_import_policy,
