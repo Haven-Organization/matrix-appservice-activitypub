@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge.activitypub.sanitize import plain_text_to_note_html
 from bridge.activitypub.urls import actor_url, media_url
@@ -106,6 +106,7 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
+from bridge.widget_ui import build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -1708,6 +1709,11 @@ async def widget_icon(request: Request) -> Response:
     return Response(content=download.content, media_type=download.content_type)
 
 
+@router.get("/widget/font/{name}")
+async def widget_font(name: str) -> FileResponse:
+    return font_response(name)
+
+
 # -- the widget page itself ----------------------------------------------------
 
 
@@ -1722,377 +1728,44 @@ async def widget_page() -> HTMLResponse:
     return HTMLResponse(_WIDGET_HTML, headers={"Cache-Control": "no-store, must-revalidate"})
 
 
-_WIDGET_HTML = r"""<!doctype html>
-<html>
+_WIDGET_HTML = build_page(r"""<!doctype html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fediverse Bridge</title>
 <link rel="icon" href="/widget/icon">
 <style>
-  :root {
-    --bg: #ffffff; --card: #ffffff; --border: #e1e6ec;
-    --text: #1b1d22; --muted: #656d77; --muted2: #818a95;
-    --accent: #007a61; --accent-text: #ffffff; --hover: #f0f2f5;
-    --danger: #dc2626; --danger-bg: #fef2f2; --ok-bg: #f0fdf4; --ok-text: #15803d;
-    --radius-card: 12px; --radius-inner: 8px; --radius-chip: 6px;
-  }
+/*UI_CSS*/
+  /* ActivityPub: Haven's green. */
+  :root { --accent: #007a61; --accent-hover: #006b52; --accent-pressed: #005c45; --accent-subtle: #e3f7ed; --accent-line: #98e1c1; }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #101317; --card: #101317; --border: #26282d; --text: #ebeef2;
-      --muted: #808994; --muted2: #656c76; --accent: #129a78; --accent-text: #101317;
-      --hover: #1d1f24; --danger: #f87171; --danger-bg: #2a1618; --ok-bg: #12241a; --ok-text: #4ade80;
-    }
+    :root:not([data-theme="light"]) { --accent: #129a78; --accent-hover: #17ac84; --accent-pressed: #1fc090; --accent-subtle: #002e1b; --accent-line: #003d29; }
   }
-  :root[data-theme="dark"] {
-    --bg: #101317; --card: #101317; --border: #26282d; --text: #ebeef2;
-    --muted: #808994; --muted2: #656c76; --accent: #129a78; --accent-text: #101317;
-    --hover: #1d1f24; --danger: #f87171; --danger-bg: #2a1618; --ok-bg: #12241a; --ok-text: #4ade80;
-  }
-  :root[data-theme="light"] {
-    --bg: #ffffff; --card: #ffffff; --border: #e1e6ec; --text: #1b1d22;
-    --muted: #656d77; --muted2: #818a95; --accent: #007a61; --accent-text: #ffffff;
-    --hover: #f0f2f5; --danger: #dc2626; --danger-bg: #fef2f2; --ok-bg: #f0fdf4; --ok-text: #15803d;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    min-height: 100vh;
-  }
-  #content { padding: 16px; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);
-    padding: 16px; margin-bottom: 12px;
-  }
-  h1 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
-  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
-  .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; word-break: break-word; }
-  .badge {
-    display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px;
-    background: var(--accent); color: var(--accent-text); font-weight: 600;
-  }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
-  .row:last-child { margin-bottom: 0; }
-  button {
-    font: inherit; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--card);
-    color: var(--text); border-radius: var(--radius-inner); padding: 8px 14px; cursor: pointer;
-  }
-  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-  button.danger { color: var(--danger); border-color: var(--danger); }
-  button:disabled { opacity: .5; cursor: default; }
-  button:not(:disabled):hover { background: var(--hover); }
-  button.primary:not(:disabled):hover { filter: brightness(1.08); background: var(--accent); }
-  button:not(:disabled):active { transform: translateY(1px); }
-  input[type=text], input[type=number], input[type=password], select {
-    font: inherit; font-size: 13px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    border-radius: var(--radius-inner); padding: 8px 10px; flex: 1; min-width: 120px;
-  }
-  .toast {
-    position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: var(--radius-inner);
-    font-size: 13px; font-weight: 600; display: none; z-index: 60;
-  }
-  .toast.ok { background: var(--ok-bg); color: var(--ok-text); display: block; }
-  .toast.err { background: var(--danger-bg); color: var(--danger); display: block; }
-  .kv { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; gap: 12px; }
-  .kv span:first-child { color: var(--muted); }
-  .list { display: flex; flex-direction: column; gap: 6px; }
-  .list-item {
-    display: flex; justify-content: space-between; align-items: center; padding: 8px 10px;
-    border: 1px solid var(--border); border-radius: var(--radius-inner); font-size: 13px; gap: 10px;
-  }
-  .list-item.clickable { cursor: pointer; }
-  .list-item.clickable:hover { background: var(--hover); }
-  .checkbox-label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-  .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
-  .video-tile { border: 1px solid var(--border); border-radius: var(--radius-card); overflow: hidden; }
-  .video-tile-thumb { position: relative; aspect-ratio: 16/9; background: var(--hover); }
+  :root[data-theme="dark"] { --accent: #129a78; --accent-hover: #17ac84; --accent-pressed: #1fc090; --accent-subtle: #002e1b; --accent-line: #003d29; }
+
+  /* -- PeerTube video tiles -- */
+  .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+  .video-tile { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .video-tile-thumb { position: relative; aspect-ratio: 16/9; background: var(--line); color: var(--text-3); display: flex; align-items: center; justify-content: center; }
   .video-tile-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .video-tile-thumb-empty { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 28px; }
-  .video-tile-badge {
-    position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,.65); color: #fff;
-    font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: var(--radius-chip);
-  }
-  .video-tile-title { font-size: 13px; font-weight: 600; padding: 8px 10px 0; }
-  .video-tile-meta { font-size: 12px; color: var(--muted); padding: 4px 10px 10px; }
-  .video-tile-link { display: block; font-size: 12px; padding: 0 10px 10px; }
-  .video-tile-actions { padding: 0 10px 10px; margin-bottom: 0; }
-  .muted { color: var(--muted); }
-  .spinner { text-align: center; color: var(--muted); padding: 40px 0; }
-  .confirm-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-  .confirm-row .muted { font-size: 13px; }
-  a { color: var(--accent); }
-  .toggle-on { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-bg); }
-
-  /* -- app shell: collapsible left sidebar, Haven Desktop style ----------- */
-  #shell { display: flex; min-height: 100vh; align-items: stretch; }
-  #sidebar {
-    display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; width: 176px; flex-shrink: 0;
-    border-right: 1px solid var(--border); background: var(--card);
-    position: sticky; top: 0; align-self: flex-start; height: 100vh; overflow-y: auto;
-    transition: width .15s ease;
-  }
-  #shell.collapsed #sidebar { width: 56px; }
-  .nav-item {
-    display: flex; align-items: center; gap: 10px; font: inherit; font-size: 13px; font-weight: 600;
-    color: var(--muted); background: none; border: none; border-radius: var(--radius-inner);
-    padding: 10px; cursor: pointer; white-space: nowrap; text-align: left; width: 100%; overflow: hidden;
-  }
-  .nav-item:hover { background: var(--hover); color: var(--text); }
-  .nav-item.active { background: var(--hover); color: var(--accent); }
-  .nav-item .icon { flex-shrink: 0; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
-  .nav-item .label { overflow: hidden; text-overflow: ellipsis; }
-  #shell.collapsed .nav-item .label { display: none; }
-  #shell.collapsed .nav-item { justify-content: center; }
-
-  /* -- mobile: sidebar becomes a full-page menu, not a rail --------------
-     Below the breakpoint the rail disappears entirely (there's no room
-     for it next to real content); #mobile-menu-open replaces it with a
-     full-screen menu page instead, reusing the exact same #sidebar DOM/
-     nav-item markup renderSidebar() already builds for desktop -- only
-     the CSS differs. A fixed-pixel cap (not a percentage) deliberately
-     mirrors the desktop collapse/expand split's own hard-pixel style.
-
-     The way back IN to that menu is a small floating circular button,
-     not a full-width bar -- same visual language (and same reasoning:
-     a persistent, out-of-flow affordance that doesn't compete with real
-     content) as #scroll-top-btn just below, which this app already uses
-     for exactly that pattern. Reusing it beats inventing a second one. */
-  .mobile-menu-btn {
-    display: none; position: fixed; top: 12px; left: 12px; width: 34px; height: 34px; border-radius: 50%;
-    border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 15px;
-    align-items: center; justify-content: center; cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 40;
-  }
-  .mobile-menu-btn:hover { background: var(--hover); }
-  @media (max-width: 720px) {
-    #sidebar { display: none; }
-    #shell.mobile-menu-open #sidebar {
-      display: flex; position: fixed; inset: 0; z-index: 50; width: 100%; height: 100vh; padding: 16px 12px;
-    }
-    #shell.mobile-menu-open .nav-item { justify-content: flex-start; padding: 14px 12px; font-size: 15px; }
-    #shell.mobile-menu-open .nav-item .label { display: inline; }
-    #shell.mobile-menu-open #sidebar-toggle { display: none; }
-    #shell.mobile-menu-open #content { display: none; }
-    .mobile-menu-btn { display: flex; }
-    /* Just enough clearance that the floating button never sits on top
-       of a card's own top-left corner/label -- every page starts flush
-       against #content's own 16px padding otherwise (confirmed live: a
-       bare 16px left it squarely over "BROWSE THE FEDIVERSE"'s own text). */
-    /* "body #content", not just "#content" -- same-specificity source
-       order would otherwise lose to #content's own later, unrelated
-       "padding: 16px" shorthand rule (confirmed live: the plain form was
-       silently overridden back to 16px, the button sat right on top of
-       the first card's own corner/label text). */
-    body #content { padding-top: 56px; }
-  }
-  /* A hard, fixed-pixel cap (not a percentage) -- on a very wide monitor
-     (not split side-by-side with anything else), nicecrew.digital's own
-     timeline column stops growing well short of the full window and
-     leaves the rest of the space to its own sidebar content, rather than
-     letting the reading column itself balloon. We have no sidebar
-     content to put there, so this just stops growing and leaves the
-     space blank -- same effect, simpler cause. */
-  #content { padding: 16px; flex: 1; min-width: 0; max-width: 700px; }
-  .placeholder { text-align: center; color: var(--muted); padding: 48px 16px; font-size: 13px; }
-  /* A source-level notice (needs sign-in / timed out) sits ABOVE a
-     possibly-non-empty post list now, not alone on the page -- the full
-     48px placeholder padding reads as too much dead space stacked on top
-     of real posts, and it needs a visible break from what follows. */
-  .browse-source-notice { padding: 16px; border-bottom: 1px solid var(--border); }
-
-  /* -- post cards (timeline) ----------------------------------------------- */
-  .post-card { display: flex; gap: 12px; padding: 16px; position: relative; }
-  .post-card + .post-card { border-top: 1px solid var(--border); }
-  .avatar { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; background: var(--hover); object-fit: cover; }
-  .avatar.sm { width: 24px; height: 24px; }
-  .avatar-fallback {
-    display: flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-text);
-    font-weight: 700; font-size: 1.1em;
-  }
-  .post-body { flex: 1; min-width: 0; }
-  .post-header { display: flex; align-items: baseline; gap: 6px; font-size: 14px; }
-  .post-header-left { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; }
-  .post-header-right { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: 2px; }
-  .post-header .name { font-weight: 600; color: var(--text); }
-  .post-header .handle, .post-header .time { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .post-header .time { text-decoration: none; }
-  .post-header .time:hover { text-decoration: underline; }
-  .view-icon-btn { border: none; background: none; color: var(--muted); font-size: 13px; padding: 0 0 0 4px; cursor: pointer; flex-shrink: 0; line-height: 1; }
-  .view-icon-btn:hover { color: var(--text); }
-  .post-timestamp-full { font-size: 12px; color: var(--muted); margin: 6px 0; }
-  .boosted-by { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  .boosted-by img.emoji, .post-header .name img.emoji { width: 1em; height: 1em; }
-  .reply-to-line { font-size: 12px; color: var(--muted); margin-bottom: 4px; cursor: pointer; }
-  /* A connecting line from this card's avatar down into the next card's --
-     the ancestor chain leading up to the thread root, and a direct reply
-     that the focused post's own author continued replying to. No
-     border-top divider between a chain-linked pair (previously ran
-     RIGHT THROUGH the connector, and bottom: -1px stopped the line at
-     this card's own edge rather than reaching the next card's avatar
-     another 16px of padding down -- together reading as a broken,
-     disconnected line rather than Haven's own unbroken avatar-to-avatar
-     one, confirmed live 2026-10-25). */
-  .post-card.chain-link + .post-card { border-top: none; }
-  .post-card.chain-link::after {
-    content: ""; position: absolute; left: 35px; top: 56px; bottom: -17px; width: 2px; background: var(--border);
-  }
-  .reply-to-line:hover { color: var(--accent); }
-  .post-content { font-size: 16px; line-height: 1.5; margin: 4px 0; overflow-wrap: break-word; }
-  .post-content p { margin: 0 0 8px; }
-  .post-content p:last-child { margin-bottom: 0; }
-  .post-content a { color: var(--accent); }
-  img.emoji { width: 1.2em; height: 1.2em; vertical-align: -0.2em; object-fit: contain; }
-  .post-media { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0; border-radius: var(--radius-inner); overflow: hidden; }
-  .post-media img, .post-media video { width: 100%; max-height: 360px; object-fit: cover; display: block; background: var(--hover); }
-  .post-media-audio { width: 100%; grid-column: 1 / -1; }
-  /* A lone attachment: full width instead of boxed into half a 2-column
-     grid, and uncropped (contain, not cover) with a taller cap so it
-     actually reads as a real embed instead of a tiny cropped square --
-     this is the single biggest gap vs. a page like nicecrew.digital's
-     own timeline, which gives a solo image/video the whole row. */
-  .post-media.single { grid-template-columns: 1fr; }
-  .post-media.single img, .post-media.single video { max-height: 560px; object-fit: contain; }
-  .post-counts { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-  .post-counts .count-item { display: flex; align-items: center; gap: 4px; }
-  .post-reactions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-  .reaction-chip {
-    display: inline-flex; align-items: center; gap: 3px; background: var(--hover); border-radius: var(--radius-chip);
-    padding: 2px 6px; font-size: 12px; color: var(--muted);
-  }
-  .reaction-chip img.emoji { width: 14px; height: 14px; }
-  .post-actions { display: flex; gap: 4px; margin-top: 8px; }
-  .post-actions button, .post-actions a {
-    border: none; background: none; padding: 6px 8px; font-size: 12px; color: var(--muted);
-    display: flex; align-items: center; gap: 4px; border-radius: var(--radius-chip);
-    text-decoration: none; cursor: pointer;
-  }
-  .post-actions button:hover, .post-actions a:hover { background: var(--hover); color: var(--text); }
-  .post-actions button.imported, .post-actions a.imported { color: var(--ok-text); }
-  a.link-button {
-    font: inherit; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--card);
-    color: var(--text); border-radius: var(--radius-inner); padding: 8px 14px; cursor: pointer;
-    display: inline-block; text-decoration: none;
-  }
-  a.link-button:hover { background: var(--hover); }
-  .post-card.open-thread { cursor: pointer; }
-  .post-card.thread-ancestor { opacity: .8; }
-  .post-card.thread-focus { background: var(--hover); border-radius: var(--radius-card); cursor: default; }
-  /* No outer .card border/background here -- each post-card in the chain
-     already carries its own look (the focused one's own grey highlight,
-     a border-top between siblings), so wrapping that in another bordered
-     box just double-boxes the selected post. */
-  .thread-chain { margin-bottom: 12px; }
-  .skel { background: var(--border); opacity: .5; border-radius: 4px; height: 12px; }
-  .skel-card { display: flex; gap: 12px; padding: 16px; }
-  .skel-card + .skel-card { border-top: 1px solid var(--border); }
-  .skel-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
-  .account-card { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-inner); }
-  .account-card .meta { flex: 1; min-width: 0; }
-  .account-card .name { font-weight: 600; font-size: 13px; }
-  .account-card .handle { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .scope-toggle { display: flex; gap: 2px; background: var(--hover); border-radius: var(--radius-inner); padding: 2px; }
-  .scope-toggle button { border: none; background: none; }
-  .scope-toggle button.active { background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-
-  /* -- sidebar identity card ------------------------------------------------ */
-  .identity-card {
-    display: flex; align-items: center; gap: 8px; padding: 8px; margin-top: auto;
-    border-radius: var(--radius-inner); cursor: pointer; position: relative; width: 100%;
-    border: none; background: none; text-align: left; color: var(--text); font: inherit;
-  }
-  .identity-card:hover { background: var(--hover); }
-  .identity-card .avatar { width: 28px; height: 28px; }
-  .identity-meta { flex: 1; min-width: 0; overflow: hidden; }
-  .identity-meta .name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .identity-meta .handle { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #shell.collapsed .identity-meta, #shell.collapsed .identity-dropdown-btn { display: none; }
-  #shell.collapsed .identity-card { justify-content: center; }
-  .identity-dropdown-btn {
-    border: none; background: none; color: var(--muted); padding: 4px; cursor: pointer; font-size: 12px; flex-shrink: 0;
-  }
-  .form-error {
-    color: #e5484d; font-size: 13px; margin-top: 8px; padding: 8px 10px;
-    border: 1px solid #e5484d; border-radius: var(--radius-inner); background: rgba(229,72,77,.08);
-  }
-  .form-textarea {
-    font: inherit; font-size: 13px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    border-radius: var(--radius-inner); padding: 8px 10px; width: 100%; resize: vertical;
-  }
-  .file-preview {
-    display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-top: 6px;
-    border: 1px solid var(--border); border-radius: var(--radius-inner);
-  }
-  .file-preview-icon { font-size: 22px; flex-shrink: 0; }
-  .file-preview-thumb-img { width: 48px; height: 27px; object-fit: cover; border-radius: var(--radius-chip); flex-shrink: 0; background: var(--hover); }
-  .file-preview-meta { flex: 1; min-width: 0; }
-  .file-preview-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-preview-size { font-size: 12px; }
-  .file-preview-remove {
-    border: none; background: none; color: var(--muted); font-size: 14px; cursor: pointer; padding: 4px; flex-shrink: 0;
-  }
-  .file-preview-remove:hover { color: var(--danger); }
-
-  /* -- modals (following list, password login) ----------------------------- */
-  .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center;
-    justify-content: center; z-index: 50; padding: 16px;
-  }
-  .modal-backdrop .card { max-width: 480px; width: 100%; max-height: 85vh; overflow-y: auto; margin-bottom: 0; }
-  .modal-close { border: none; background: none; color: var(--muted); font-size: 16px; padding: 4px 8px; cursor: pointer; }
-  .modal-actions { justify-content: flex-end; }
-  .clickable { cursor: pointer; }
-
-  /* -- full-page profile (own identity or a browsed/followed account) ------ */
-  .back-link {
-    border: none; background: none; color: var(--text); font-weight: 600; font-size: 13px;
-    cursor: pointer; padding: 4px 0 12px; display: block;
-  }
-  .back-link:hover { color: var(--accent); background: none; }
-  .profile-page { max-width: 700px; }
-  .profile-banner-wrap {
-    position: relative; width: 100%; height: 180px; border-radius: var(--radius-card);
-    overflow: hidden; background: var(--hover); margin-bottom: 44px;
-  }
-  .profile-banner-empty { background: linear-gradient(135deg, var(--hover), var(--border)); }
-  .profile-banner-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .banner-edit-btn {
-    position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; border-radius: 50%;
-    border: none; background: rgba(0,0,0,.55); color: #fff; cursor: pointer; font-size: 14px;
-    display: flex; align-items: center; justify-content: center; padding: 0;
-  }
-  .profile-header-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-  .profile-avatar-xl {
-    width: 88px; height: 88px; font-size: 32px; border: 4px solid var(--bg);
-    margin-top: -66px; position: relative; z-index: 1; flex-shrink: 0;
-  }
-  .profile-stats { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding-bottom: 8px; }
-  .profile-stat { color: var(--muted); font-size: 13px; }
-  .profile-name { font-size: 20px; font-weight: 700; margin: 4px 0 0; }
-  .profile-handle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin: 2px 0 10px; overflow-wrap: anywhere; }
-  .copy-btn { border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px; font-size: 12px; }
-  .copy-btn:hover { color: var(--text); }
-  .profile-bio { font-size: 14px; line-height: 1.5; margin-bottom: 10px; overflow-wrap: break-word; }
-
-  /* -- scroll-to-top (Element/Haven style: a round "^" button, top right) */
-  .scroll-top-btn {
-    position: fixed; top: 16px; right: 16px; width: 36px; height: 36px; border-radius: 50%;
-    border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; font-weight: 700;
-    cursor: pointer; display: none; align-items: center; justify-content: center;
-    box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 40;
-  }
-  .scroll-top-btn.visible { display: flex; }
-  .scroll-top-btn:hover { background: var(--hover); }
+  .video-tile-thumb > .icon { width: 32px; height: 32px; }
+  .video-tile-badge { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.65); color: #fff; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .video-tile-info { padding: 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .video-tile-info .name { font-weight: 600; overflow-wrap: anywhere; }
+  .video-tile-info .meta { font-size: 13px; color: var(--text-2); }
+  .video-tile-info a { font-size: 13px; }
+  .video-tile-info .row { margin: auto 0 0; padding-top: 8px; }
 </style>
 </head>
 <body>
   <div id="shell">
-    <div id="sidebar"></div>
-    <div id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></div>
+    <nav id="sidebar"><div id="sidebar-nav"></div></nav>
+    <main id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></main>
   </div>
-  <div id="toast" class="toast"></div>
-  <button id="scroll-top-btn" class="scroll-top-btn" title="Scroll to top">^</button>
-  <button id="mobile-menu-btn" class="mobile-menu-btn" title="Menu" aria-label="Menu">&#9776;</button>
+  <div id="toast" class="toast" role="status"></div>
+  <button id="scroll-top-btn" class="round-btn scroll-top-btn" type="button" title="Scroll to top" aria-label="Scroll to top"></button>
+  <button id="mobile-menu-btn" class="round-btn mobile-menu-btn" type="button" title="Menu" aria-label="Menu"></button>
 
 <script>
 (function () {
@@ -2103,6 +1776,8 @@ _WIDGET_HTML = r"""<!doctype html>
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
+
+/*UI_JS*/
 
   // -- Matrix Widget API (postMessage) -- minimal hand-rolled client.
   // Every bridge action still goes through our own backend API
@@ -2301,20 +1976,7 @@ _WIDGET_HTML = r"""<!doctype html>
     return "Request failed (" + status + ")";
   }
 
-  function toast(message, ok) {
-    const el = document.getElementById("toast");
-    el.textContent = message;
-    el.className = "toast " + (ok ? "ok" : "err");
-    clearTimeout(toast._t);
-    toast._t = setTimeout(() => { el.className = "toast"; }, 4000);
-  }
-
   async function doAction(path, body, busyBtn) {
-    // Every button is icon-only now (see primaryButton/plainButton/etc.),
-    // so this no longer swaps in a "Working…" text label while in flight
-    // -- that would transiently blow out a fixed-width icon button. The
-    // :disabled opacity dimming (see the plain `button` CSS) is the only
-    // busy indicator now.
     if (busyBtn) busyBtn.disabled = true;
     try {
       await api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) });
@@ -2330,47 +1992,6 @@ _WIDGET_HTML = r"""<!doctype html>
     }
   }
 
-  function el(tag, attrs, children) {
-    const node = document.createElement(tag);
-    Object.keys(attrs || {}).forEach((k) => {
-      if (k === "text") node.textContent = attrs[k];
-      else if (k === "class") node.className = attrs[k];
-      else if (k.indexOf("on") === 0) node.addEventListener(k.slice(2), attrs[k]);
-      else node.setAttribute(k, attrs[k]);
-    });
-    (children || []).forEach((c) => node.appendChild(c));
-    return node;
-  }
-
-  // An <img> for url, falling back to an initial-letter circle both when
-  // url is empty/missing (the common case -- most accounts never set an
-  // avatar) and when it's present but fails to load (dead link, blocked
-  // host, ...), rather than a silently broken image either way.
-  function avatarEl(url, label, extraClass, style, onclick) {
-    const cls = "avatar" + (extraClass ? " " + extraClass : "");
-    const initial = ((label || "").trim().charAt(0) || "?").toUpperCase();
-    const attrs = { class: cls + " avatar-fallback", text: initial, style: style || "" };
-    if (onclick) attrs.onclick = onclick;
-    if (!url) return el("div", attrs);
-    const imgAttrs = { class: cls, src: url, alt: "", style: style || "" };
-    if (onclick) imgAttrs.onclick = onclick;
-    const img = el("img", imgAttrs);
-    img.addEventListener("error", () => { img.replaceWith(el("div", attrs)); }, { once: true });
-    return img;
-  }
-
-  // A display name that may carry inline custom-emoji <img> tags (see
-  // bridge/widget_browse.py's _display_name_html) -- renders the HTML
-  // version when present, otherwise falls back to plain text exactly like
-  // el()'s own "text" attribute would.
-  function nameNode(tag, cls, plain, nameHtml, onclick) {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (nameHtml) node.innerHTML = nameHtml; else node.textContent = plain;
-    if (onclick) node.addEventListener("click", onclick);
-    return node;
-  }
-
   // roomId/eventId go straight into the URL fragment per the matrix.to
   // spec -- encodeURIComponent each part separately (not the URL as a
   // whole) so a literal "/" inside, say, a room alias can't be confused
@@ -2381,20 +2002,16 @@ _WIDGET_HTML = r"""<!doctype html>
     return url;
   }
 
-  function linkButton(icon, title, href) {
-    return el("a", { class: "link-button", text: title, title: title, "aria-label": title, href: href, target: "_blank", rel: "noopener" });
-  }
-
   let ctx = null;
   const NAV_ITEMS = [
-    { id: "home", label: "Home", icon: "\u{1F3E0}" },
-    { id: "channels", label: "Channels", icon: "\u{1F4FA}" },
-    { id: "communities", label: "Communities", icon: "\u{1F465}" },
-    { id: "groups", label: "Groups", icon: "\u{1F4AC}" },
-    { id: "guilds", label: "Guilds", icon: "\u{1F3F0}" },
-    { id: "profile", label: "Profile", icon: "\u{1F464}" },
-    { id: "settings", label: "Settings", icon: "\u{2699}️" },
-    { id: "admin", label: "Admin", icon: "\u{1F6E0}️" },
+    { id: "home", label: "Home", icon: "public" },
+    { id: "channels", label: "Channels", icon: "video-call" },
+    { id: "communities", label: "Communities", icon: "group" },
+    { id: "groups", label: "Groups", icon: "chat" },
+    { id: "guilds", label: "Guilds", icon: "host" },
+    { id: "profile", label: "Profile", icon: "user-profile-solid" },
+    { id: "settings", label: "Settings", icon: "settings" },
+    { id: "admin", label: "Admin", icon: "admin" },
   ];
   let currentTab = "home";
   // Non-null while a full-page profile (own or remote) is drilled into --
@@ -2422,29 +2039,9 @@ _WIDGET_HTML = r"""<!doctype html>
   // tree; a local var would silently reset back to "access" each time).
   let adminSubTab = "access";
   let settingsSubTab = "notifications";
-  let sidebarCollapsed = (function () {
-    try { return localStorage.getItem("fediverse-bridge-sidebar-collapsed") === "1"; } catch (e) { return false; }
-  })();
-  // Below the mobile breakpoint, the sidebar is a full-page menu instead of
-  // a rail (see the #shell.mobile-menu-open CSS) -- this tracks whether
-  // that page is currently showing, in place of the rail. Not persisted
-  // (unlike sidebarCollapsed): it always starts closed on page load/reload.
+  // Below the mobile breakpoint the sidebar is a full-page menu; whether
+  // it's showing. Always starts closed.
   let mobileMenuOpen = false;
-
-  // -- modal ------------------------------------------------------------------
-
-  function openModal(contentNode) {
-    closeModal();
-    const backdrop = el("div", {
-      id: "modal-backdrop", class: "modal-backdrop",
-      onclick: (e) => { if (e.target.id === "modal-backdrop") closeModal(); },
-    }, [contentNode]);
-    document.body.appendChild(backdrop);
-  }
-  function closeModal() {
-    const existing = document.getElementById("modal-backdrop");
-    if (existing) existing.remove();
-  }
 
   // -- identity (sidebar card + "My Profile") --------------------------------
 
@@ -2462,22 +2059,15 @@ _WIDGET_HTML = r"""<!doctype html>
   function renderIdentityCard(bar) {
     if (!ctx) return;
     if (!ctx.has_profile) {
-      bar.appendChild(el("button", {
-        class: "identity-card", title: "Create your fediverse profile",
-        onclick: (e) => {
-          e.stopPropagation();
-          createNewIdentity("")
-            .then((data) => {
-              if (data && data.ok === false) { toast(data.message || "Could not create a profile.", false); return; }
-              toast("Profile created.", true);
-              return loadContext();
-            })
-            .catch((err) => toast(err.message, false));
-        },
-      }, [
-        el("span", { class: "icon", text: "\u{2795}" }),
-        el("div", { class: "identity-meta" }, [el("div", { class: "name", text: "Create profile" })]),
-      ]));
+      bar.appendChild(identityCard(icon("plus"), "Create profile", "", () => {
+        createNewIdentity("")
+          .then((data) => {
+            if (data && data.ok === false) { toast(data.message || "Could not create a profile.", false); return; }
+            toast("Profile created.", true);
+            return loadContext();
+          })
+          .catch((err) => toast(err.message, false));
+      }));
       return;
     }
     const active = identityState.active;
@@ -2486,69 +2076,32 @@ _WIDGET_HTML = r"""<!doctype html>
     // and this bridge doesn't allow creating more -- showing the chevron
     // (and an empty popover when clicked) would just be a dead end.
     const hasDropdownContent = otherIdentities.length > 0 || ctx.custom_identities_enabled;
-    const cardChildren = [
+    bar.appendChild(identityCard(
       avatarEl(active && active.icon_url, active && (active.display_name || active.handle)),
-      el("div", { class: "identity-meta" }, [
-        el("div", { class: "name", text: active ? (active.display_name || active.handle) : "…" }),
-        el("div", { class: "handle muted", text: active ? active.handle : "" }),
-      ]),
-    ];
-    if (hasDropdownContent) {
-      cardChildren.push(el("span", { class: "identity-dropdown-btn", text: "⌄" }));
-    }
-    // The WHOLE button opens the switcher now -- it used to jump straight
-    // to "My Profile" (now its own sidebar tab, above Settings), with only
-    // the small chevron opening the dropdown; that made the dropdown's
-    // actual hit target easy to miss.
-    //
-    // This used to be an absolutely-positioned popover anchored INSIDE the
-    // identity-card button, nested inside #sidebar. #sidebar has its own
-    // overflow-y: auto (for the nav list when it's taller than the
-    // viewport), and an ancestor with any non-"visible" overflow clips an
-    // absolutely-positioned descendant to its own box regardless of
-    // z-index -- confirmed live 2026-10-27: with the sidebar collapsed,
-    // the popover's #shell.collapsed-only 200px width badly overflowed the
-    // 56px collapsed sidebar, which also forces overflow-x: auto per the
-    // CSS overflow spec (an ancestor with overflow-y set and overflow-x
-    // still "visible" computes overflow-x as "auto" too) -- so the menu
-    // rendered clipped/behind the page with a stray horizontal scrollbar
-    // in the sidebar. Reusing the existing openModal()/closeModal()
-    // machinery (appended straight to document.body, position: fixed,
-    // immune to any ancestor's overflow) sidesteps the whole class of bug
-    // instead of hand-rolling a portal-positioned popover.
-    const card = el("button", {
-      class: "identity-card", title: active ? active.handle : "",
-      onclick: (e) => {
-        if (!hasDropdownContent) return;
-        e.stopPropagation();
-        openIdentitySwitchModal(otherIdentities);
-      },
-    }, cardChildren);
-    bar.appendChild(card);
+      active ? (active.display_name || active.handle) : "…",
+      active ? active.handle : "",
+      hasDropdownContent ? () => openIdentitySwitchModal(otherIdentities) : null,
+    ));
   }
 
   function openIdentitySwitchModal(otherIdentities) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Switch identity" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
-    const list = el("div", { class: "list" });
+    const body = modalBody("Switch identity");
+    const list = el("div", { class: "menu-list" });
     otherIdentities.forEach((i) => {
       list.appendChild(el("button", {
-        class: "nav-item", text: i.display_name || i.handle,
+        class: "nav-item", type: "button",
         onclick: () => {
           closeModal();
           api("/widget/api/identities/switch", { method: "POST", body: { room_id: roomId, username: i.username } })
             .then(() => loadContext()).catch((e2) => toast(e2.message, false));
         },
-      }));
+      }, [icon("user-profile"), el("span", { class: "label", text: i.display_name || i.handle })]));
     });
     if (ctx.custom_identities_enabled) {
       list.appendChild(el("button", {
-        class: "nav-item", text: "+ New identity",
+        class: "nav-item", type: "button",
         onclick: () => { closeModal(); openCreateIdentity(); },
-      }));
+      }, [icon("plus"), el("span", { class: "label", text: "New identity" })]));
     }
     body.appendChild(list);
     openModal(body);
@@ -2568,90 +2121,56 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function renderCreateIdentityPage(app) {
-    app.appendChild(el("button", {
-      class: "back-link", text: "← Back",
-      onclick: () => { createIdentityView = false; render(); },
-    }));
-    const page = el("div", { class: "profile-page" });
-    page.appendChild(el("h2", { text: "New identity" }));
-    page.appendChild(el("div", { class: "sub", text: "Pick an id for this identity -- letters, numbers, and underscores only. This becomes your fediverse handle: id@" + (ctx.domain || "") + "." }));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
+    const page = bleedPage(() => { createIdentityView = false; render(); });
+    const error = errorBox();
     const input = el("input", {
-      type: "text", placeholder: "id",
+      type: "text",
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); submitBtn.click(); } },
     });
-    const submitBtn = primaryButton("\u{2713}", "Create", () => {
-        errorBox.style.display = "none";
-        submitBtn.disabled = true;
-        createNewIdentity(input.value)
-          .then((data) => {
-            if (data && data.ok === false) {
-              errorBox.textContent = data.message || "Could not create that identity.";
-              errorBox.style.display = "";
-              return;
-            }
-            toast("Identity created.", true);
-            createIdentityView = false;
-            return loadContext();
-          })
-          .catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
-          .finally(() => { submitBtn.disabled = false; });
+    const submitBtn = primaryButton("Create", () => {
+      error.hide();
+      submitBtn.disabled = true;
+      createNewIdentity(input.value)
+        .then((data) => {
+          if (data && data.ok === false) { error.show(data.message || "Could not create that identity."); return; }
+          toast("Identity created.", true);
+          createIdentityView = false;
+          return loadContext();
+        })
+        .catch((e) => error.show(e.message))
+        .finally(() => { submitBtn.disabled = false; });
     });
-    page.appendChild(el("div", { class: "row" }, [input, submitBtn]));
-    page.appendChild(errorBox);
+    page.appendChild(el("div", { class: "pad" }, [
+      el("h2", { text: "New identity" }),
+      el("div", { class: "sub", text: "Pick an id for this identity: letters, numbers, and underscores only. This becomes your fediverse handle: id@" + (ctx.domain || "") + "." }),
+      el("div", { class: "row" }, [field("id", input), submitBtn]),
+      error,
+    ]));
     app.appendChild(page);
     setTimeout(() => input.focus(), 0);
   }
 
   function renderSidebar() {
-    const shell = document.getElementById("shell");
-    shell.classList.toggle("collapsed", sidebarCollapsed);
-    shell.classList.toggle("mobile-menu-open", mobileMenuOpen);
-    const bar = document.getElementById("sidebar");
+    document.getElementById("shell").classList.toggle("mobile-menu-open", mobileMenuOpen);
+    const bar = document.getElementById("sidebar-nav");
     bar.innerHTML = "";
     if (!ctx) return;
-    if (mobileMenuOpen) {
-      bar.appendChild(el("button", {
-        class: "nav-item", title: "Close menu",
-        onclick: () => { mobileMenuOpen = false; render(); },
-      }, [
-        el("span", { class: "icon", text: "✕" }),
-        el("span", { class: "label", text: "Close" }),
-      ]));
-    }
+    bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || channelView || communityView || groupView);
     NAV_ITEMS.forEach((t) => {
       if (t.id === "admin" && !ctx.is_admin) return;
       if (t.id === "channels" && !ctx.peertube_channels_enabled) return;
       if (t.id === "communities" && !ctx.lemmy_community_hosting_enabled) return;
       if (t.id === "groups" && !ctx.groups_enabled) return;
-      bar.appendChild(el("button", {
-        class: "nav-item" + (!anyOverlayShowing && t.id === currentTab ? " active" : ""),
-        title: t.label,
-        onclick: () => {
-          currentTab = t.id;
-          profileView = null; threadView = null; createIdentityView = false; channelView = null; communityView = null;
-          groupView = null;
-          mobileMenuOpen = false;
-          render();
-        },
-      }, [
-        el("span", { class: "icon", text: t.icon }),
-        el("span", { class: "label", text: t.label }),
-      ]));
+      bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab, () => {
+        currentTab = t.id;
+        profileView = null; threadView = null; createIdentityView = false; channelView = null; communityView = null;
+        groupView = null;
+        mobileMenuOpen = false;
+        render();
+      }));
     });
     renderIdentityCard(bar);
-    bar.appendChild(el("button", {
-      id: "sidebar-toggle", class: "nav-item", title: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
-      onclick: () => {
-        sidebarCollapsed = !sidebarCollapsed;
-        try { localStorage.setItem("fediverse-bridge-sidebar-collapsed", sidebarCollapsed ? "1" : "0"); } catch (e) {}
-        renderSidebar();
-      },
-    }, [
-      el("span", { class: "icon", text: sidebarCollapsed ? "»" : "«" }),
-      el("span", { class: "label", text: "Collapse" }),
-    ]));
   }
 
   function placeholder(app, text) {
@@ -2691,36 +2210,6 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   // -- Home: fediverse timeline -------------------------------------------
-
-  function timeAgo(iso) {
-    if (!iso) return "";
-    const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-    if (diff < 60) return "now";
-    if (diff < 3600) return Math.floor(diff / 60) + "m";
-    if (diff < 86400) return Math.floor(diff / 3600) + "h";
-    if (diff < 86400 * 7) return Math.floor(diff / 86400) + "d";
-    return new Date(iso).toLocaleDateString();
-  }
-
-  function fullDateTime(iso) {
-    if (!iso) return "";
-    try {
-      return new Date(iso).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" });
-    } catch (e) {
-      return new Date(iso).toString();
-    }
-  }
-
-  function renderSkeletonCard() {
-    return el("div", { class: "skel-card" }, [
-      el("div", { class: "avatar skel" }),
-      el("div", { class: "skel-lines" }, [
-        el("div", { class: "skel", style: "width:40%" }),
-        el("div", { class: "skel", style: "width:90%" }),
-        el("div", { class: "skel", style: "width:65%" }),
-      ]),
-    ]);
-  }
 
   function importPost(post, btn, onDone) {
     if (btn) btn.disabled = true;
@@ -2764,130 +2253,37 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderPostCard(post, onChange, opts) {
     const focused = !!(opts && opts.focused);
-    const children = [];
-    if (post.boosted_by) {
-      const b = post.boosted_by;
-      const canOpenBooster = !!(b.actor_id || b.handle);
-      const line = document.createElement("div");
-      line.className = "boosted-by" + (canOpenBooster ? " clickable" : "");
-      line.appendChild(document.createTextNode("\u{1F501} "));
-      line.appendChild(nameNode("span", "", b.display_name || b.handle, b.display_name_html, null));
-      line.appendChild(document.createTextNode(" reposted"));
-      if (canOpenBooster) line.addEventListener("click", (e) => { e.stopPropagation(); openAccountProfile(b.actor_id, b.handle); });
-      children.push(line);
-    }
+    const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id);
+    // A Misskey-family author has no actor id in a timeline (see
+    // _misskey_actor_id): openAccountProfile looks it up from the handle.
+    const opener = (who) => (who.actor_id || who.handle) ? () => openAccountProfile(who.actor_id, who.handle) : null;
+    const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
-      const replyLine = el("div", {
-        class: "reply-to-line",
-        text: "↩ Reply to " + (hint ? hint + "'s post" : "a post"),
-        onclick: (e) => { e.stopPropagation(); openThreadView(post.uri, null, post.local_id); },
-      });
-      children.push(replyLine);
-    }
-    // A Misskey-family remote author has no cross-instance actor id the
-    // timeline/home feed can give us up front (see _misskey_actor_id's
-    // own docstring) -- openAccountProfile falls back to a live WebFinger
-    // lookup off the handle in that case, same resolution the search box's
-    // own exact "@user@host" lookup already does, rather than leaving the
-    // avatar/name dead with no way into that profile at all (confirmed
-    // live 2026-10-28: this is why clicking worked from a thread view,
-    // which always resolves a real actor id via its own AS2 fetch, but
-    // not from the feed).
-    const hasAuthorProfile = !!(post.author.actor_id || post.author.handle);
-    const openAuthor = (e) => { if (e) e.stopPropagation(); if (hasAuthorProfile) openAccountProfile(post.author.actor_id, post.author.handle); };
-    const headerLeft = el("div", { class: "post-header-left" }, [
-      nameNode("span", "name" + (hasAuthorProfile ? " clickable" : ""), post.author.display_name, post.author.display_name_html, openAuthor),
-      el("span", { class: "handle" + (hasAuthorProfile ? " clickable" : ""), text: post.author.handle, onclick: openAuthor }),
-    ]);
-    const headerRightChildren = [];
-    if (!focused) {
-      // A real <a> (not a click handler on a <span>) so right-click ->
-      // "Copy Link" works too, not just a left-click open -- the ↗ button
-      // right next to it only ever supported the latter.
-      headerRightChildren.push(el("a", {
-        class: "time", text: timeAgo(post.created_at), title: fullDateTime(post.created_at),
-        href: post.url, target: "_blank", rel: "noopener",
-      }));
-    }
-    headerRightChildren.push(el("button", {
-      class: "view-icon-btn", text: "↗", title: "Open on " + (post.instance || "their instance"),
-      onclick: (e) => { e.stopPropagation(); window.open(post.url, "_blank", "noopener"); },
-    }));
-    const header = el("div", { class: "post-header" }, [headerLeft, el("div", { class: "post-header-right" }, headerRightChildren)]);
-    const content = el("div", { class: "post-content" });
-    content.innerHTML = post.content_html || "";
-    children.push(header, content);
-    if (post.media && post.media.length) {
-      const mediaItems = post.media.slice(0, 4);
-      // A single attachment gets its own full-width, uncropped layout
-      // (see the .post-media.single CSS) instead of sitting cramped in
-      // one half of a 2-column grid meant for multiple items -- that
-      // grid shape made even a single large image render as a small
-      // postage stamp with half the row left empty.
-      const mediaClass = "post-media" + (mediaItems.length === 1 ? " single" : "");
-      children.push(el("div", { class: mediaClass }, mediaItems.map((m) => {
-        if (m.type === "video") return el("video", { src: m.url, controls: "", preload: "metadata" });
-        if (m.type === "audio") return el("audio", { class: "post-media-audio", src: m.url, controls: "" });
-        // full_url is the real, full-resolution file -- "url" here may be
-        // a smaller preview/thumbnail chosen for fast feed loading (see
-        // _normalize_status's own comment), so the link target and the
-        // thumbnail shown aren't always the same URL.
-        return el("a", { href: m.full_url || m.url, target: "_blank", rel: "noopener" }, [
-          el("img", { src: m.url, alt: m.description || "", loading: "lazy" }),
-        ]);
-      })));
-    }
-    if (focused) {
-      children.push(el("div", { class: "post-timestamp-full", text: fullDateTime(post.created_at) }));
+      relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", open));
     }
     const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
-    children.push(el("div", { class: "post-counts" }, [
-      el("span", { class: "count-item", text: "\u{1F4AC} " + counts.replies, title: "Replies" }),
-      el("span", { class: "count-item", text: "\u{1F501} " + counts.reblogs, title: "Reposts" }),
-      el("span", { class: "count-item", text: "⭐ " + counts.favourites, title: "Favourites" }),
-    ]));
-    if (post.reactions && post.reactions.length) {
-      children.push(el("div", { class: "post-reactions" }, post.reactions.map((r) => {
-        const chip = el("span", { class: "reaction-chip" });
-        chip.appendChild(r.url ? el("img", { class: "emoji", src: r.url, alt: r.name }) : document.createTextNode(r.name));
-        chip.appendChild(document.createTextNode(" " + r.count));
-        return chip;
-      })));
-    }
-    const actions = el("div", { class: "post-actions" });
-    if (post.already_imported) {
-      // A real <a>, not a button+window.open -- the document-level
-      // matrix.to click listener (MSC2931 navigate) only intercepts
-      // actual anchor clicks; the post-card's own click-to-thread
-      // handler already ignores anything matching closest("a"), so this
-      // needs no onclick of its own at all.
-      actions.appendChild(el("a", {
-        class: "imported", text: "View on Matrix",
-        href: matrixToUrl(post.matrix_room_id, post.matrix_event_id),
-        target: "_blank", rel: "noopener",
-      }));
-    } else {
-      actions.appendChild(el("button", {
-        text: "⬇ Import", title: "Import", "aria-label": "Import",
-        onclick: (e) => { e.stopPropagation(); importPost(post, e.target, onChange); },
-      }));
-    }
-    children.push(actions);
-    const card = el("div", { class: "post-card" }, [
-      avatarEl(post.author.avatar_url, post.author.display_name, hasAuthorProfile ? "clickable" : "", "", openAuthor),
-      el("div", { class: "post-body" }, children),
-    ]);
-    // The whole card opens this post's thread -- except a real link inside
-    // the content (a mention, a URL) or anything with its own handler
-    // (avatar/name, the view/import buttons, a reaction chip's image),
-    // which should do its own thing instead.
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("a, button, .clickable")) return;
-      openThreadView(post.uri, opts && opts.knownChildUri, post.local_id);
+    const b = post.boosted_by;
+    return postCard({
+      avatar: post.author.avatar_url, name: post.author.display_name, nameHtml: post.author.display_name_html,
+      handle: post.author.handle, onAuthor: opener(post.author),
+      repostedBy: b ? { avatar: b.avatar_url, name: b.display_name || b.handle, nameHtml: b.display_name_html, handle: b.handle, onclick: opener(b) } : null,
+      time: post.created_at, url: post.url, openTitle: "Open on " + (post.instance || "their instance"),
+      relations: relations, html: post.content_html, focused: focused, onOpen: open,
+      // full_url is the full-resolution file; url may be a smaller preview.
+      media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description })),
+      counts: [
+        { icon: "reply", count: counts.replies, title: "Replies" },
+        { icon: "restart", count: counts.reblogs, title: "Reposts" },
+        { icon: "thumb-up", count: counts.favourites, title: "Favourites" },
+      ],
+      reactions: post.reactions,
+      // A real link: the matrix.to click listener (MSC2931 navigate) only
+      // handles those.
+      actions: [post.already_imported
+        ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
+        : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
     });
-    card.classList.add("open-thread");
-    return card;
   }
 
   let homeState = null;
@@ -2940,40 +2336,29 @@ _WIDGET_HTML = r"""<!doctype html>
     try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, domain); } catch (e) {}
   }
 
-  // Merges the homeserver + admin shortlist (bridge.default_timeline_domains,
-  // see widget_context's own comment) + the user's own remembered instances
-  // into one deduplicated option list, in that priority order, plus a
-  // trailing "+ Add instance" action-option.
-  function browseInstanceOptions(selectedDomain) {
+  // The homeserver, the admin's shortlist (bridge.default_timeline_domains)
+  // and the user's own instances, then "Add instance".
+  function browseInstanceOptions(selectedDomain, onAdded) {
     const seen = new Set();
     const options = [{ value: "", label: "All Instances" }];
-    function addDomain(d, suffix) {
+    function addDomain(d, note) {
       if (!d || seen.has(d)) return;
       seen.add(d);
-      options.push({ value: d, label: d + (suffix || "") });
+      options.push({ value: d, label: d, note: note });
     }
-    addDomain(ctx.domain, " (your homeserver)");
+    addDomain(ctx.domain, "Your homeserver");
     (ctx.default_timeline_domains || []).forEach((d) => addDomain(d));
     loadUserBrowseInstances().forEach((d) => addDomain(d));
-    // A domain picked via "+ Add instance" that isn't actually saved (the
-    // user cancelled, or it failed to persist) still needs to show up as
-    // the selected option right now, or the <select> would silently fall
-    // back to its first option instead.
+    // One picked through "Add instance" but not saved still shows as chosen.
     addDomain(selectedDomain);
-    options.push({ value: "__add__", label: "+ Add instance…" });
+    options.push({ value: "__add__", label: "Add instance…", separated: true, action: () => openAddBrowseInstanceModal(onAdded) });
     return options;
   }
 
   function openAddBrowseInstanceModal(onAdded) {
-    const body = el("div", { class: "card profile-modal" });
+    const body = modalBody("Add an instance to browse");
     const domainInput = el("input", { type: "text", placeholder: "instance.example" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Add an instance to browse" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
-    body.appendChild(el("div", { class: "row" }, [domainInput]));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    body.appendChild(errorBox);
+    body.appendChild(el("div", { class: "row" }, [field("Instance", domainInput)]));
     function submit() {
       const domain = normalizeDomain(domainInput.value);
       if (!domain) return;
@@ -2982,7 +2367,7 @@ _WIDGET_HTML = r"""<!doctype html>
       onAdded(domain);
     }
     domainInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
-    body.appendChild(el("div", { class: "row modal-actions" }, [primaryButton("\u{2795}", "Add", submit)]));
+    body.appendChild(modalActions([primaryButton("Add", submit)]));
     openModal(body);
     setTimeout(() => domainInput.focus(), 0);
   }
@@ -3004,15 +2389,11 @@ _WIDGET_HTML = r"""<!doctype html>
       .catch(() => { removeUserBrowseInstance(domain); onRemoved(); });
   }
   function openRemoveInstanceWarningModal(domain, onRemoved) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Remove " + domain + "?" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Remove " + domain + "?");
     body.appendChild(el("div", { class: "sub", text: "You're signed into " + domain + " -- removing it from this list will also sign you out there." }));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      plainButton("\u{2715}", "Cancel", closeModal),
-      dangerButton("\u{1F5D1}\u{FE0F}", "Remove and sign out", (e) => {
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton("Remove and sign out", (e) => {
         e.target.disabled = true;
         removeUserBrowseInstance(domain);
         api("/widget/api/browse/login/logout", { method: "POST", body: { domain: domain } })
@@ -3039,7 +2420,8 @@ _WIDGET_HTML = r"""<!doctype html>
     }
     const state = homeState;
 
-    const searchInput = el("input", { type: "text", placeholder: "Search @user@instance.org, a name, or paste a post link to import" });
+    const search = searchField("Search @user@instance.org, a name, or paste a post link to import", () => runSearchOrImport());
+    const searchInput = search.input;
     const searchResults = el("div", { class: "list" });
     function switchToDomain(d) {
       state.mode = d ? "instance" : "home";
@@ -3049,33 +2431,13 @@ _WIDGET_HTML = r"""<!doctype html>
       saveBrowseChoice(d);
       render();
     }
-    const domainSelect = el("select", {
-      onchange: () => {
-        const v = domainSelect.value;
-        if (v === "__add__") {
-          openAddBrowseInstanceModal(switchToDomain);
-          domainSelect.value = state.domain || ""; // revert until/unless the modal actually adds one
-          return;
-        }
-        switchToDomain(v);
-      },
-    }, browseInstanceOptions(state.domain).map((o) => {
-      const attrs = { value: o.value, text: o.label };
-      if (o.value === (state.domain || "")) attrs.selected = "selected";
-      return el("option", attrs);
-    }));
-
-    function scopeBtn(icon, title, value) {
-      return el("button", {
-        class: state.scope === value ? "active" : "", text: title, title: title, "aria-label": title,
-        onclick: () => {
-          if (state.scope === value) return;
-          state.scope = value;
-          state.posts = []; state.cursor = ""; state.done = false; state.unsupported = false;
-          state.needsLogin = false; state.needsLoginDomains = []; state.timedOutDomains = []; state.scrollY = 0;
-          render();
-        },
-      });
+    const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain), state.domain || "", switchToDomain, "Instance");
+    function setScope(value) {
+      if (state.scope === value) return;
+      state.scope = value;
+      state.posts = []; state.cursor = ""; state.done = false; state.unsupported = false;
+      state.needsLogin = false; state.needsLoginDomains = []; state.timedOutDomains = []; state.scrollY = 0;
+      render();
     }
 
     async function runSearchOrImport() {
@@ -3094,10 +2456,8 @@ _WIDGET_HTML = r"""<!doctype html>
         const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(state.domain || ctx.domain));
         if (!data.accounts.length) { searchResults.appendChild(el("div", { class: "muted", text: "No accounts found." })); return; }
         data.accounts.forEach((a) => {
-          searchResults.appendChild(el("div", {
-            class: "account-card clickable", onclick: () => openAccountProfile(a.actor_id),
-          }, [
-            avatarEl(a.avatar_url, a.display_name, "sm"),
+          searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
+            avatarEl(a.avatar_url, a.display_name),
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: a.display_name }),
               el("div", { class: "handle", text: a.handle }),
@@ -3106,45 +2466,29 @@ _WIDGET_HTML = r"""<!doctype html>
         });
       } catch (err) { toast(err.message, false); }
     }
-    searchInput.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearchOrImport(); });
-
-    // One box, two jobs: a handle/name looks accounts up (as before); a
-    // pasted https:// link is instead handed straight to the existing
-    // import action -- "pull in anything from a link or handle" without
-    // needing a separate "Import a post" card.
-    const goBtn = primaryButton("\u{1F50D}", "Go", runSearchOrImport);
-    const browseRow = [
-      domainSelect,
-      el("div", { class: "scope-toggle" }, [
-        scopeBtn("\u{1F3E0}", "Local", "local"),
-        scopeBtn("\u{1F310}", "Federated", "federated"),
-      ]),
-    ];
-    // Only ever offered for an instance the user added themselves -- never
-    // the homeserver (not this bridge's to remove) or one of the admin's
-    // own bridge.default_timeline_domains (an admin decision, not a
-    // per-user one) -- see removeBrowseInstance's own docstring.
+    // One box, two jobs: a handle or name looks accounts up, a pasted link
+    // opens that post.
+    const browseRow = [domainSelect];
+    // Only for an instance the user added: never the homeserver or one of
+    // the admin's (see removeBrowseInstance).
     if (state.mode === "instance" && state.domain && loadUserBrowseInstances().includes(state.domain)) {
-      browseRow.push(dangerButton("\u{1F5D1}\u{FE0F}", "Remove", () => removeBrowseInstance(state.domain, () => switchToDomain(""))));
+      browseRow.push(dangerButton("Remove", () => removeBrowseInstance(state.domain, () => switchToDomain(""))));
     }
-    const controlsChildren = [
-      el("h2", { text: "Browse the fediverse" }),
-      el("div", { class: "row" }, [searchInput, goBtn]),
-      searchResults,
-      el("div", { class: "row" }, browseRow),
-    ];
+    app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearchOrImport)]));
+    app.appendChild(searchResults);
+    app.appendChild(el("div", { class: "row" }, browseRow));
     if (state.mode === "instance") {
-      controlsChildren.push(el("div", { class: "sub" }, [
-        el("span", { text: "Browsing " + state.domain + " (" + state.scope + ") — " }),
-        el("a", {
-          href: "#", text: "back to All Instances",
-          onclick: (e) => { e.preventDefault(); switchToDomain(""); },
-        }),
+      app.appendChild(el("div", { class: "sub small" }, [
+        "Browsing " + state.domain + " (" + state.scope + "). ",
+        el("button", { class: "link-btn", type: "button", text: "Back to All Instances", onclick: () => switchToDomain("") }),
       ]));
     }
-    app.appendChild(el("div", { class: "card" }, controlsChildren));
+    app.appendChild(lineTabs([
+      { label: "Local", active: state.scope === "local", onclick: () => setScope("local") },
+      { label: "Federated", active: state.scope === "federated", onclick: () => setScope("federated") },
+    ]));
 
-    const feed = el("div", { class: "card" });
+    const feed = el("div", { class: "feed" });
     app.appendChild(feed);
     const sentinel = el("div");
     app.appendChild(sentinel);
@@ -3163,10 +2507,10 @@ _WIDGET_HTML = r"""<!doctype html>
       if (state.needsLogin && state.mode === "instance") {
         const retry = () => { state.done = false; state.needsLogin = false; loadMore(); };
         feed.appendChild(el("div", { class: "placeholder" }, [
-          el("div", { text: state.domain + " needs you to be signed in to view this.", style: "margin-bottom:10px" }),
-          primaryButton("\u{1F511}", "Sign in with OAuth", (e) => startOAuthLogin(state.domain, e.target, retry)),
-          el("div", { style: "margin-top:8px" }, [
-            plainButton("\u{1F510}", "Use username/password instead", () => openPasswordLoginForm(state.domain, retry)),
+          el("div", { class: "sub", text: state.domain + " needs you to be signed in to view this." }),
+          el("div", { class: "row" }, [
+            primaryButton("Sign in with OAuth", (e) => startOAuthLogin(state.domain, e.currentTarget, retry)),
+            plainButton("Use username/password instead", () => openPasswordLoginForm(state.domain, retry)),
           ]),
         ]));
         return;
@@ -3175,25 +2519,25 @@ _WIDGET_HTML = r"""<!doctype html>
       if (state.mode === "home" && state.needsLoginDomains.length) {
         sourceNoticeShown = true;
         const retry = () => { state.done = false; state.needsLoginDomains = []; loadMore(); };
-        feed.appendChild(el("div", { class: "placeholder browse-source-notice" }, [
-          el("div", { text: "Some of your feed sources need you to be signed in:", style: "margin-bottom:10px" }),
-          ...state.needsLoginDomains.map((d) => el("div", { class: "row", style: "justify-content:center" }, [
-            el("span", { text: d, style: "align-self:center" }),
-            primaryButton("\u{1F511}", "Sign in", () => openSignInModal(d, retry)),
+        feed.appendChild(el("div", { class: "source-notice" }, [
+          el("div", { class: "sub", text: "Some of your feed sources need you to be signed in:" }),
+          ...state.needsLoginDomains.map((d) => el("div", { class: "list-item" }, [
+            el("span", { class: "grow name", text: d }),
+            small(primaryButton("Sign in", () => openSignInModal(d, retry))),
           ])),
         ]));
       }
       if (state.mode === "home" && state.timedOutDomains.length) {
         sourceNoticeShown = true;
         const retry = () => { state.done = false; state.timedOutDomains = []; loadMore(); };
-        feed.appendChild(el("div", { class: "placeholder browse-source-notice" }, [
+        feed.appendChild(el("div", { class: "source-notice" }, [
           el("div", {
+            class: "sub",
             text: (state.timedOutDomains.length === 1
               ? state.timedOutDomains[0] + " didn't respond in time."
               : "These sources didn't respond in time: " + state.timedOutDomains.join(", ")),
-            style: "margin-bottom:10px",
           }),
-          plainButton("\u{1F504}", "Retry", retry),
+          small(plainButton("Retry", retry)),
         ]));
       }
       if (!state.posts.length && !state.loading) {
@@ -3207,7 +2551,7 @@ _WIDGET_HTML = r"""<!doctype html>
         return;
       }
       state.posts.forEach((p) => feed.appendChild(renderPostCard(p, renderFeedList)));
-      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(renderSkeletonCard()); }
+      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(skeletonCard()); }
     }
 
     async function loadMore() {
@@ -3303,39 +2647,10 @@ _WIDGET_HTML = r"""<!doctype html>
   // currentTab itself never changes while this is showing (see render()),
   // so "Back" always returns to wherever you came from.
 
-  function profileBanner(bannerUrl, onUpload) {
-    const wrap = el("div", { class: "profile-banner-wrap" + (bannerUrl ? "" : " profile-banner-empty") });
-    if (bannerUrl) wrap.appendChild(el("img", { class: "profile-banner-img", src: bannerUrl, alt: "" }));
-    if (onUpload) {
-      const fileInput = el("input", { type: "file", accept: "image/*", style: "display:none" });
-      fileInput.addEventListener("change", () => { if (fileInput.files[0]) onUpload(fileInput.files[0]); });
-      wrap.appendChild(el("button", { class: "banner-edit-btn", text: "✎", title: "Change banner", onclick: () => fileInput.click() }));
-      wrap.appendChild(fileInput);
-    }
-    return wrap;
-  }
-
-  function appendProfileIdentity(page, avatarUrl, name, handle, actionsNode) {
-    page.appendChild(el("div", { class: "profile-header-row" }, [
-      avatarEl(avatarUrl, name, "profile-avatar-xl"),
-      actionsNode || el("div", {}),
-    ]));
-    page.appendChild(el("div", { class: "profile-name", text: name }));
-    page.appendChild(el("div", { class: "profile-handle" }, [
-      el("span", { text: handle }),
-      el("button", {
-        class: "copy-btn", text: "⧉", title: "Copy handle",
-        onclick: () => { try { navigator.clipboard.writeText(handle); toast("Copied.", true); } catch (e) {} },
-      }),
-    ]));
-  }
-
   function renderProfilePostFeed(page, actorId, author) {
-    page.appendChild(el("h2", { text: "Posts" }));
-    const feed = el("div", {});
+    const feed = el("div", { class: "feed" });
     const sentinel = el("div");
-    page.appendChild(feed);
-    page.appendChild(sentinel);
+    page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
     let cursor = "", loading = false, done = false;
     function loadMorePosts() {
       if (loading || done) return;
@@ -3356,15 +2671,11 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function openImportFollowsModal(targetRoomId) {
     const fileInput = el("input", { type: "file", accept: ".csv,.txt" });
-    const body = el("div", { class: "card profile-modal" }, [
-      el("div", { class: "row" }, [
-        el("h2", { text: "Import a follows list", style: "margin:0;" }),
-        el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-      ]),
-      el("div", { class: "sub", text: "A Pleroma/Akkoma export (one @user@instance.org per line) or a Mastodon follows CSV." }),
-      el("div", { class: "row" }, [fileInput]),
-      el("div", { class: "row modal-actions" }, [
-        primaryButton("\u{1F4E5}", "Import follows", async (e) => {
+    const body = modalBody("Import a follows list");
+    body.appendChild(el("div", { class: "sub", text: "A Pleroma/Akkoma export (one @user@instance.org per line) or a Mastodon follows CSV." }));
+    body.appendChild(el("div", { class: "row" }, [fileInput]));
+    body.appendChild(modalActions([
+        primaryButton("Import follows", async (e) => {
           const file = fileInput.files[0];
           if (!file) { toast("Choose a file first.", false); return; }
           e.target.disabled = true;
@@ -3380,8 +2691,7 @@ _WIDGET_HTML = r"""<!doctype html>
             e.target.disabled = false;
           }
         }),
-      ]),
-    ]);
+    ]));
     openModal(body);
   }
 
@@ -3424,7 +2734,8 @@ _WIDGET_HTML = r"""<!doctype html>
   // (dispatched from render() like Settings/Admin), not an overlay --
   // no "← Back", nowhere to go back TO from a top-level tab.
   function renderOwnProfileTab(app) {
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(null);
+    page.appendChild(loadingNote());
     app.appendChild(page);
 
     function refresh() {
@@ -3432,53 +2743,48 @@ _WIDGET_HTML = r"""<!doctype html>
     }
     function renderOwn(s) {
       page.innerHTML = "";
-      if (!s) { page.appendChild(el("div", { class: "muted", text: "No identity yet." })); return; }
-      page.appendChild(profileBanner(s.banner_url, async (file) => {
-        try {
-          await api("/widget/api/upload_banner?room_id=" + encodeURIComponent(s.room_id), {
-            method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, raw: file,
-          });
-          toast("Banner updated.", true);
-          refresh();
-        } catch (err) { toast(err.message, false); }
-      }));
-      const followingStat = el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count + "  ›" });
-      followingStat.addEventListener("click", openFollowingList);
-      const statsBox = el("div", { class: "profile-stats" }, [
-        el("div", { class: "profile-stat", text: "Followers: " + s.followers_count }),
-        followingStat,
-      ]);
-      appendProfileIdentity(page, s.icon_url, s.display_name || s.handle, s.handle, statsBox);
-      if (s.summary) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = s.summary; page.appendChild(bio); }
-
-      function visAction(btn, which, hidden, value) {
-        btn.disabled = true;
-        const payload = { username: s.username, which: which };
-        if (hidden !== undefined) payload.hidden = hidden;
-        if (value !== undefined) payload.value = value;
-        api("/widget/api/visibility", { method: "POST", body: payload })
-          .then(() => { toast("Done.", true); refresh(); })
-          .catch((e) => toast(e.message, false))
-          .finally(() => { btn.disabled = false; });
+      if (!s) { page.appendChild(loadingNote("No identity yet.")); return; }
+      function visibility(which, body, input) {
+        input.disabled = true;
+        api("/widget/api/visibility", { method: "POST", body: Object.assign({ username: s.username, which: which }, body) })
+          .then(() => { toast("Done.", true); return refresh(); })
+          .catch((e) => { toast(e.message, false); input.checked = !input.checked; })
+          .finally(() => { input.disabled = false; });
       }
-      page.appendChild(el("div", { class: "row" }, [
-        toggleButton(s.hide_followers ? "\u{1F648}" : "\u{1F441}\u{FE0F}", s.hide_followers ? "Followers: hidden" : "Followers: visible", s.hide_followers, (e) => visAction(e.target, "followers", !s.hide_followers, undefined)),
-        toggleButton(s.hide_following ? "\u{1F648}" : "\u{1F441}\u{FE0F}", s.hide_following ? "Following: hidden" : "Following: visible", s.hide_following, (e) => visAction(e.target, "following", !s.hide_following, undefined)),
-        toggleButton("\u{1F310}", s.discoverable ? "Discoverable" : "Not discoverable", s.discoverable, (e) => visAction(e.target, "discoverable", undefined, !s.discoverable)),
-      ]));
-      if (s.public_url) page.appendChild(el("div", { class: "sub" }, [el("a", { href: s.public_url, target: "_blank", text: "View public profile →" })]));
-
+      const extra = [
+        toggleRow("Hide followers", "", s.hide_followers, (on, input) => visibility("followers", { hidden: on }, input)),
+        toggleRow("Hide following", "", s.hide_following, (on, input) => visibility("following", { hidden: on }, input)),
+        toggleRow("Discoverable", "", s.discoverable, (on, input) => visibility("discoverable", { value: on }, input)),
+      ];
+      if (s.public_url) extra.push(el("a", { href: s.public_url, target: "_blank", rel: "noopener", text: "View public profile" }));
+      page.appendChild(profileHeader({
+        banner: s.banner_url, avatar: s.icon_url, name: s.display_name || s.handle, handle: s.handle, bio: s.summary, extra: extra,
+        onBanner: async (file) => {
+          try {
+            await api("/widget/api/upload_banner?room_id=" + encodeURIComponent(s.room_id), {
+              method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, raw: file,
+            });
+            toast("Banner updated.", true);
+            refresh();
+          } catch (err) { toast(err.message, false); }
+        },
+        top: [el("div", { class: "profile-stats" }, [
+          el("div", { class: "profile-stat", text: "Followers: " + s.followers_count }),
+          el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count, title: "Following", onclick: openFollowingList }),
+        ])],
+      }));
       renderProfilePostFeed(page, s.actor_id, { actor_id: s.actor_id, display_name: s.display_name || s.handle, handle: s.handle, avatar_url: s.icon_url, url: s.public_url });
     }
     refresh().catch(() => {
       page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: "Couldn't load your profile." }));
+      page.appendChild(loadingNote("Couldn't load your profile."));
     });
   }
 
   function renderProfilePage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { profileView = null; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { profileView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
 
     // remote account
@@ -3487,34 +2793,35 @@ _WIDGET_HTML = r"""<!doctype html>
       if (btn) btn.disabled = true;
       api(path, { method: "POST", body: { room_id: roomId, handle: p.handle } })
         .then(() => { toast("Done.", true); return refresh(); })
-        .catch((e) => toast(e.message, false))
+        .catch((e) => { toast(e.message, false); if (btn && btn.type === "checkbox") btn.checked = !btn.checked; })
         .finally(() => { if (btn) btn.disabled = false; });
     }
     function renderRemote(p) {
-      page.innerHTML = "";
-      page.appendChild(profileBanner(p.banner_url, null));
-      const actions = el("div", { class: "row" }, [
-        p.is_following
-          ? dangerButton("\u{2796}", "Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.target))
-          : primaryButton("\u{2795}", "Follow", (e) => profileAction("/widget/api/follow", p, e.target)),
-        plainButton("\u{2709}\u{FE0F}", "DM", (e) => profileAction("/widget/api/dm", p, e.target)),
-        plainButton("\u{1F4AC}", "Chat", (e) => profileAction("/widget/api/chat", p, e.target)),
-      ]);
-      appendProfileIdentity(page, p.avatar_url, p.display_name, p.handle, actions);
-      if (p.bio_html) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = p.bio_html; page.appendChild(bio); }
-      page.appendChild(el("div", { class: "row" }, [
-        toggleButton("\u{1F507}", p.is_muted ? "Muted" : "Mute", p.is_muted, (e) =>
-          profileAction(p.is_muted ? "/widget/api/unmute" : "/widget/api/mute", p, e.target)),
-        p.is_blocked
-          ? plainButton("\u{1F513}", "Unblock", (e) => profileAction("/widget/api/unblock", p, e.target))
-          : dangerButton("\u{1F6AB}", "Block", withConfirm(
-              "Block this account? This cuts any follow and kicks you from their rooms.",
-              (btn) => profileAction("/widget/api/block", p, btn)
-            )),
-      ]));
-      page.appendChild(el("div", { class: "sub" }, [el("a", { href: p.url, target: "_blank", text: "View on their instance →" })]));
+      content.innerHTML = "";
+      content.appendChild(profileHeader({
+        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: p.handle, bio: p.bio_html,
+        top: [
+          small(plainButton("DM", (e) => profileAction("/widget/api/dm", p, e.currentTarget))),
+          small(plainButton("Chat", (e) => profileAction("/widget/api/chat", p, e.currentTarget))),
+          small(p.is_following
+            ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
+            : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))),
+        ],
+        extra: [
+          toggleRow("Mute", "", p.is_muted, (on, input) => profileAction(on ? "/widget/api/mute" : "/widget/api/unmute", p, input)),
+          el("div", { class: "row" }, [
+            small(p.is_blocked
+              ? plainButton("Unblock", (e) => profileAction("/widget/api/unblock", p, e.currentTarget))
+              : dangerButton("Block", withConfirm(
+                  "Block this account? This cuts any follow and kicks you from their rooms.",
+                  (btn) => profileAction("/widget/api/block", p, btn)
+                ))),
+          ]),
+          el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on their instance" }),
+        ],
+      }));
       if (p.has_posts) {
-        renderProfilePostFeed(page, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url });
+        renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url });
       }
     }
     function refresh() {
@@ -3535,32 +2842,29 @@ _WIDGET_HTML = r"""<!doctype html>
       });
     }
     (actorId ? refresh() : resolveThenRefresh()).catch(() => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: "Couldn't load that profile." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote("Couldn't load that profile."));
     });
   }
 
   // -- thread view (ancestors up to the root, the post, its replies) -------
 
   function renderThreadPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { threadView = null; render(); } }));
-    const page = el("div", { class: "profile-page thread-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { threadView = null; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
 
     const qs = "uri=" + encodeURIComponent(view.uri) +
       (view.knownChildUri ? "&known_child_uri=" + encodeURIComponent(view.knownChildUri) : "") +
       (view.localId ? "&local_id=" + encodeURIComponent(view.localId) : "");
     api("/widget/api/browse/thread?" + qs).then((data) => {
-      page.innerHTML = "";
-      if (!data.post) {
-        page.appendChild(el("div", { class: "muted", text: "Couldn't load that post." }));
-        return;
-      }
-      // Ancestors + the focused post form one connected chain, lines
-      // running avatar-to-avatar up to the thread root (or as far back
-      // as this bridge could resolve).
-      const rootChain = el("div", { class: "thread-chain" });
+      content.innerHTML = "";
+      if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
+      // Ancestors + the focused post form one connected chain, up to the
+      // thread root (or as far back as this bridge could resolve).
       const chain = (data.ancestors || []).concat([data.post]);
+      const cards = [];
       chain.forEach((p, i) => {
         const isFocus = i === chain.length - 1;
         // The next link down this SAME chain is a real, already-known
@@ -3576,60 +2880,39 @@ _WIDGET_HTML = r"""<!doctype html>
         if (knownChildUri && p.counts && (p.counts.replies || 0) < 1) {
           p.counts = Object.assign({}, p.counts, { replies: 1 });
         }
-        const card = renderLiveCard(p, { focused: isFocus, knownChildUri: knownChildUri });
-        card.classList.add(isFocus ? "thread-focus" : "thread-ancestor");
-        if (!isFocus) card.classList.add("chain-link");
-        rootChain.appendChild(card);
+        cards.push(renderLiveCard(p, { focused: isFocus, knownChildUri: knownChildUri }));
       });
-      page.appendChild(rootChain);
-
-      if (data.replies && data.replies.length) {
-        page.appendChild(el("h2", { text: "Replies" }));
-        // Each direct reply is its own card (or pair of cards, line-
-        // connected) -- NOT one shared list -- so a reply the focused
-        // post's author continued replying to reads as its own
-        // conversation branch, not a flat series.
-        data.replies.forEach((reply) => {
-          const branch = el("div", { class: "card" });
-          const replyCard = renderLiveCard(reply);
-          if (reply.op_reply) {
-            replyCard.classList.add("chain-link");
-            branch.appendChild(replyCard);
-            branch.appendChild(renderLiveCard(reply.op_reply));
-          } else {
-            branch.appendChild(replyCard);
-          }
-          page.appendChild(branch);
-        });
-      }
+      const focus = cards.pop();
+      content.appendChild(threadLayout(cards, focus, (data.replies || []).map((reply) => ({
+        post: renderLiveCard(reply),
+        // The focused post's author went on answering this reply.
+        answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null,
+      }))));
     }).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that thread." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that thread."));
     });
   }
 
   function openFollowingList() {
-    const body = el("div", { class: "card profile-modal" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const body = modalBody("Following");
+    const content = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    body.appendChild(content);
     openModal(body);
     function load() {
       api("/widget/api/following").then((data) => {
-        body.innerHTML = "";
-        body.appendChild(el("div", { class: "row" }, [
-          el("h2", { text: "Following", style: "margin:0;" }),
-          el("button", {
-            class: "modal-close", text: "\u{2B07} Import Follows", title: "Import Follows", "aria-label": "Import Follows", style: "margin-left:auto;font-size:13px;",
-            onclick: () => openImportFollowsModal(identityState.active && identityState.active.room_id),
-          }),
-          el("button", { class: "modal-close", text: "✕", onclick: closeModal }),
+        content.innerHTML = "";
+        content.appendChild(el("div", { class: "row" }, [
+          small(plainButton("Import Follows", () => openImportFollowsModal(identityState.active && identityState.active.room_id))),
         ]));
-        if (!data.following.length) { body.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
-        body.appendChild(el("div", { class: "list" }, data.following.map((f) =>
+        if (!data.following.length) { content.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
+        content.appendChild(el("div", { class: "list" }, data.following.map((f) =>
           el("div", { class: "list-item" }, [
-            el("span", { class: "clickable", text: f.display_name || f.handle, onclick: () => openAccountProfile(f.actor_id) }),
-            plainButton("\u{2796}", "Unfollow", (e) => doAction("/widget/api/unfollow", { handle: f.handle }, e.target).then(load)),
+            el("span", { class: "grow name clickable", text: f.display_name || f.handle, onclick: () => { closeModal(); openAccountProfile(f.actor_id); } }),
+            small(plainButton("Unfollow", (e) => doAction("/widget/api/unfollow", { handle: f.handle }, e.currentTarget).then(load))),
           ])
         )));
-      }).catch(() => { body.innerHTML = ""; body.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
+      }).catch(() => { content.innerHTML = ""; content.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
     load();
   }
@@ -3683,34 +2966,26 @@ _WIDGET_HTML = r"""<!doctype html>
   // in a popup instead, reusing startOAuthLogin/openPasswordLoginForm
   // verbatim rather than a second, parallel sign-in implementation.
   function openSignInModal(domain, onDone) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Sign in to " + domain }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
+    const body = modalBody("Sign in to " + domain);
+    body.appendChild(modalActions([
+      primaryButton("Sign in with OAuth", (e) => startOAuthLogin(domain, e.target, () => { closeModal(); if (onDone) onDone(); })),
     ]));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      primaryButton("\u{1F511}", "Sign in with OAuth", (e) => startOAuthLogin(domain, e.target, () => { closeModal(); if (onDone) onDone(); })),
-    ]));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      plainButton("\u{1F510}", "Use username/password instead", () => { closeModal(); openPasswordLoginForm(domain, onDone); }),
+    body.appendChild(modalActions([
+      plainButton("Use username/password instead", () => { closeModal(); openPasswordLoginForm(domain, onDone); }),
     ]));
     openModal(body);
   }
 
   function openPasswordLoginForm(domain, onDone) {
-    const body = el("div", { class: "card profile-modal" });
+    const body = modalBody("Sign in with username & password");
     const domainInput = el("input", { type: "text", value: domain || "", placeholder: "instance.example" });
     const userInput = el("input", { type: "text", placeholder: "username" });
     const passInput = el("input", { type: "password", placeholder: "password" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Sign in with username & password" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
     body.appendChild(el("div", { class: "sub", text: "Prefer OAuth above when the instance supports it -- your password goes directly to that instance over HTTPS and is never stored here, only the resulting access token is." }));
-    body.appendChild(el("div", { class: "row" }, [domainInput]));
-    body.appendChild(el("div", { class: "row" }, [userInput, passInput]));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      primaryButton("\u{2713}", "Sign in", (e) => {
+    body.appendChild(el("div", { class: "row" }, [field("Instance", domainInput)]));
+    body.appendChild(el("div", { class: "row" }, [field("Username", userInput), field("Password", passInput)]));
+    body.appendChild(modalActions([
+      primaryButton("Sign in", (e) => {
         if (!domainInput.value.trim() || !userInput.value || !passInput.value) return;
         e.target.disabled = true;
         api("/widget/api/browse/login/password", {
@@ -3727,37 +3002,31 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderInstanceLoginsCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    // The "sign in to a new instance" row is always the LAST item in this
-    // same .list, not a separate row below it, so its input/button line up
-    // with every existing login's own .list-item (domain text on the
-    // left, one action button on the right) instead of reading as a
-    // disconnected form stacked underneath.
-    const domainInput = el("input", { type: "text", placeholder: "instance.example", style: "flex:1;min-width:120px;" });
+    const domainInput = el("input", { type: "text", placeholder: "instance.example" });
     function loadLogins() {
       api("/widget/api/browse/login/list").then((data) => {
         list.innerHTML = "";
         if (!data.logins.length) list.appendChild(el("div", { class: "muted", text: "Not signed into any instance yet." }));
         data.logins.forEach((l) => {
           list.appendChild(el("div", { class: "list-item" }, [
-            el("span", { text: l.domain + (l.account_handle ? " (" + l.account_handle + ")" : "") + " — " + l.auth_method }),
-            plainButton("\u{1F6AA}", "Log out", (e) => doAction("/widget/api/browse/login/logout", { domain: l.domain }, e.target).then(loadLogins)),
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: l.domain }),
+              el("div", { class: "handle", text: (l.account_handle ? l.account_handle + " · " : "") + l.auth_method }),
+            ]),
+            small(plainButton("Log out", (e) => doAction("/widget/api/browse/login/logout", { domain: l.domain }, e.currentTarget).then(loadLogins))),
           ]));
         });
         list.appendChild(el("div", { class: "list-item" }, [
           domainInput,
-          primaryButton("\u{1F511}", "Sign in", () => {
+          primaryButton("Sign in", () => {
             const domain = domainInput.value.trim();
             if (!domain) { toast("Enter an instance domain first.", false); return; }
-            // Same OAuth-vs-password choice popup used elsewhere (see
-            // openSignInModal) instead of two separate buttons inline --
-            // this card is narrow, same reasoning that popup's own
-            // docstring already gives for the Whole Known Network notice.
             openSignInModal(domain, () => { domainInput.value = ""; loadLogins(); });
           }),
         ]));
       }).catch(() => {});
     }
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Instance sign-ins" }),
       el("div", { class: "sub", text: "Sign in to view a locked-down instance's timeline or search in the Browse/Home tabs." }),
       list,
@@ -3780,7 +3049,7 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderRoomRecoveryCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
       el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself." }),
       list,
@@ -3791,29 +3060,25 @@ _WIDGET_HTML = r"""<!doctype html>
         list.innerHTML = "";
         _RECOVERY_ROWS.forEach((row) => {
           const info = data[row.kind] || { room_id: null, status: "not_created" };
-          const meta = el("div", { style: "min-width:0;" }, [
-            el("div", { text: row.label, style: "font-weight:600;font-size:13px;" }),
+          const meta = el("div", { class: "meta" }, [
+            el("div", { class: "name", text: row.label }),
+            info.room_id ? el("div", { class: "mono muted", text: info.room_id }) : null,
           ]);
-          if (info.room_id) {
-            meta.appendChild(el("div", {
-              class: "muted", text: info.room_id,
-              style: "font-size:11px;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-            }));
-          }
           let actionBtn;
           if (info.status === "open") {
-            actionBtn = linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(info.room_id, null));
+            actionBtn = linkButton("Open", matrixToUrl(info.room_id, null));
           } else if (info.status === "not_created") {
-            actionBtn = el("button", { disabled: "disabled", text: "Not Created", title: "Not created yet", "aria-label": "Not created yet" });
+            actionBtn = plainButton("Not Created");
+            actionBtn.disabled = true;
           } else {
-            actionBtn = plainButton("\u{1F504}", "Rejoin", (e) => {
+            actionBtn = plainButton("Rejoin", (e) => {
               e.target.disabled = true;
               api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind, room_id: roomId } })
                 .then(() => { toast("Invited -- check your rooms.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
           }
-          list.appendChild(el("div", { class: "list-item" }, [meta, actionBtn]));
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn)]));
         });
       }).catch(() => {
         list.innerHTML = "";
@@ -3830,9 +3095,9 @@ _WIDGET_HTML = r"""<!doctype html>
   // Profile": account-wide, not-room-bound, not identity-display tools.
 
   function renderSettingsTab(app) {
-    app.appendChild(el("div", { class: "row" }, [
-      toggleButton("\u{1F514}", "Notifications", settingsSubTab === "notifications", () => { settingsSubTab = "notifications"; render(); }),
-      toggleButton("\u{2699}\u{FE0F}", "General", settingsSubTab === "general", () => { settingsSubTab = "general"; render(); }),
+    app.appendChild(pillTabs([
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
+      { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
@@ -3841,7 +3106,7 @@ _WIDGET_HTML = r"""<!doctype html>
   // Settings > Notifications: which of the bot's notifications you get,
   // and whether they mention you. One toggle per preference, as ";set".
   function renderNotificationSettings(app) {
-    const card = el("div", { class: "card" }, [
+    const card = el("div", { class: "section" }, [
       el("h2", { text: "Notifications" }),
       el("div", { class: "sub", text: "What the bot tells you about in your Fediverse Notifications room. The same settings as \"" + (ctx.command_prefix || ";") + "set\"." }),
       el("div", { class: "muted", text: "Loading…" }),
@@ -3852,7 +3117,7 @@ _WIDGET_HTML = r"""<!doctype html>
 
   // Settings > General: preferences that aren't about notifications.
   function renderPreferencesCard(app) {
-    const card = el("div", { class: "card" }, [el("h2", { text: "Posting" })]);
+    const card = el("div", { class: "section" }, [el("h2", { text: "Posting" })]);
     app.appendChild(card);
     renderToggles(card, "/widget/api/general_settings", 1, "Couldn't load your settings.");
   }
@@ -3868,15 +3133,13 @@ _WIDGET_HTML = r"""<!doctype html>
           return;
         }
         for (const s of data.settings) {
-          card.appendChild(el("div", { class: "row" }, [
-            toggleButton(s.value ? "\u{2705}" : "\u{1F6AB}", s.label + ": " + (s.value ? "on" : "off"), s.value, (e) => {
-              e.target.disabled = true;
-              api(path, { method: "POST", body: { key: s.key, value: !s.value } })
-                .then(() => { toast("Done.", true); load(); })
-                .catch((err) => { toast(err.message, false); e.target.disabled = false; });
-            }),
-          ]));
-          card.appendChild(el("div", { class: "sub", text: s.description }));
+          card.appendChild(toggleRow(s.label, s.description, s.value, (on, input) => {
+            input.disabled = true;
+            api(path, { method: "POST", body: { key: s.key, value: on } })
+              .then(() => toast("Done.", true))
+              .catch((err) => { toast(err.message, false); input.checked = !on; })
+              .finally(() => { input.disabled = false; });
+          }));
         }
       }).catch((e) => {
         clear();
@@ -3888,11 +3151,11 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "Get started" }),
         el("div", { class: "sub", text: "You don't have a fediverse profile yet." }),
         el("div", { class: "row" }, [
-          primaryButton("\u{1FAAA}", "Create my profile", (e) => doAction("/widget/api/create_profile", {}, e.target)),
+          primaryButton("Create my profile", (e) => doAction("/widget/api/create_profile", {}, e.target)),
         ]),
       ]));
       return;
@@ -3903,11 +3166,11 @@ _WIDGET_HTML = r"""<!doctype html>
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);
 
-    const leaveCard = el("div", { class: "card" }, [
+    const leaveCard = el("div", { class: "section" }, [
       el("h2", { text: "Leave unfollowed rooms" }),
       el("div", { class: "sub", text: "Remove yourself from every Remote User Room for an account none of your identities follow." }),
       el("div", { class: "row" }, [
-        plainButton("\u{1F441}\u{FE0F}", "Preview", async (e) => {
+        plainButton("Preview", async (e) => {
           e.target.disabled = true;
           try {
             const data = await api("/widget/api/leave_unfollowed/preview");
@@ -3930,8 +3193,7 @@ _WIDGET_HTML = r"""<!doctype html>
                 result.appendChild(el("div", { class: "muted", text: "...and " + (data.rooms.length - shown.length) + " more" }));
               }
               result.appendChild(el("div", { class: "row" }, [
-                dangerButton(
-                  "\u{1F6AA}", "Leave " + data.rooms.length + " unfollowed room" + (data.rooms.length === 1 ? "" : "s"),
+                dangerButton("Leave " + data.rooms.length + " unfollowed room" + (data.rooms.length === 1 ? "" : "s"),
                   withConfirm(
                     "Remove yourself from " + data.rooms.length + " room(s)? This cannot be undone.",
                     async (btn) => {
@@ -3978,19 +3240,15 @@ _WIDGET_HTML = r"""<!doctype html>
     const idInput = el("input", { type: "text", placeholder: "id (e.g. my-show)" });
     const nameInput = el("input", { type: "text", placeholder: "Display name (optional)" });
     const identitySelect = identityState.identities.length > 1
-      ? el("select", {}, identityState.identities.map((i) => el("option", { value: i.username, text: i.display_name || i.handle })))
+      ? dropdown(identityState.identities.map((i) => ({ value: i.username, label: i.display_name || i.handle })), identityState.identities[0].username, null, "Identity")
       : null;
     const row = [idInput, nameInput];
     if (identitySelect) row.push(identitySelect);
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: title }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody(title);
     body.appendChild(el("div", { class: "sub", text: sub }));
     body.appendChild(el("div", { class: "row" }, row));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      primaryButton("\u{2795}", "Create", (e) => {
+    body.appendChild(modalActions([
+      primaryButton("Create", (e) => {
         if (!idInput.value.trim()) return;
         doAction(createPath, {
           id: idInput.value.trim(),
@@ -4003,24 +3261,19 @@ _WIDGET_HTML = r"""<!doctype html>
     setTimeout(() => idInput.focus(), 0);
   }
 
-  function entityListItem(e, onOpen) {
-    return el("div", { class: "list-item clickable", onclick: onOpen }, [
-      avatarEl(e.icon_url, e.display_name || e.username, "sm"),
-      el("div", { class: "meta", style: "flex:1;min-width:0;" }, [
-        el("div", { class: "name", text: e.display_name || e.username }),
-        el("div", { class: "handle", text: "@" + e.handle }),
-      ]),
-      linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(e.room_id, null)),
-    ]);
+  function entityTile(e, onOpen) {
+    return tile({
+      avatar: e.icon_url, banner: e.banner_url, name: e.display_name || e.username || e.handle, handle: "@" + e.handle,
+      foot: e.foot, action: small(linkButton("Open", matrixToUrl(e.room_id, null))),
+    }, onOpen);
   }
 
   function renderChannelsTab(app) {
     if (!ctx.peertube_channels_enabled) { placeholder(app, "PeerTube channels aren't enabled on this bridge."); return; }
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [
-      el("div", { class: "row", style: "justify-content:space-between;align-items:center;flex-wrap:nowrap;" }, [
-        el("h2", { text: "PeerTube Channels", style: "margin:0;" }),
-        primaryButton("\u{2795}", "Create Channel", () => openCreateEntityModal(
+    const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
+      sectionHead("PeerTube Channels", [
+        primaryButton("Create Channel", () => openCreateEntityModal(
           "Create a channel", "Hosts a PeerTube-compatible video channel as a Matrix room.",
           "/widget/api/channels/create", () => render(),
         )),
@@ -4031,22 +3284,17 @@ _WIDGET_HTML = r"""<!doctype html>
       list.innerHTML = "";
       if (!data.channels.length) { list.appendChild(el("div", { class: "muted", text: "No channels yet." })); return; }
       data.channels.forEach((c) => {
-        const row = entityListItem(c, (ev) => {
-          if (ev.target.closest("a")) return; // "Open" handles its own click
-          openChannelPage(c.username);
-        });
-        list.appendChild(row);
+        list.appendChild(entityTile(c, () => openChannelPage(c.username)));
       });
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
 
   function renderCommunitiesTab(app) {
     if (!ctx.lemmy_community_hosting_enabled) { placeholder(app, "Lemmy communities aren't enabled on this bridge."); return; }
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [
-      el("div", { class: "row", style: "justify-content:space-between;align-items:center;flex-wrap:nowrap;" }, [
-        el("h2", { text: "Lemmy Communities", style: "margin:0;" }),
-        primaryButton("\u{2795}", "Create Community", () => openCreateEntityModal(
+    const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
+      sectionHead("Lemmy Communities", [
+        primaryButton("Create Community", () => openCreateEntityModal(
           "Create a community", "Hosts a Lemmy-compatible community as a Matrix room.",
           "/widget/api/communities/create", () => render(),
         )),
@@ -4057,11 +3305,7 @@ _WIDGET_HTML = r"""<!doctype html>
       list.innerHTML = "";
       if (!data.communities.length) { list.appendChild(el("div", { class: "muted", text: "No communities yet." })); return; }
       data.communities.forEach((c) => {
-        const row = entityListItem(c, (ev) => {
-          if (ev.target.closest("a")) return;
-          openCommunityPage(c.username);
-        });
-        list.appendChild(row);
+        list.appendChild(entityTile(c, () => openCommunityPage(c.username)));
       });
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
@@ -4074,16 +3318,12 @@ _WIDGET_HTML = r"""<!doctype html>
   // recognizes a remote FEP-1b12 Group and mirrors it.
 
   function openJoinGroupModal(onJoined) {
-    const body = el("div", { class: "card profile-modal" });
+    const body = modalBody("Join a group");
     const handleInput = el("input", { type: "text", placeholder: "@user@instance.example or a group URL" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Join a group" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
     body.appendChild(el("div", { class: "sub", text: "Paste the group's fediverse handle or profile URL." }));
-    body.appendChild(el("div", { class: "row" }, [handleInput]));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      primaryButton("\u{1F517}", "Join", (e) => {
+    body.appendChild(el("div", { class: "row" }, [field("Group", handleInput)]));
+    body.appendChild(modalActions([
+      primaryButton("Join", (e) => {
         if (!handleInput.value.trim()) return;
         doAction("/widget/api/follow", { handle: handleInput.value.trim(), room_id: roomId }, e.target)
           .then(() => { closeModal(); if (onJoined) onJoined(); });
@@ -4095,18 +3335,17 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderGroupsTab(app) {
     if (!ctx.groups_enabled) { placeholder(app, "Groups aren't enabled on this bridge."); return; }
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
     const headerButtons = [
-      primaryButton("\u{2795}", "Create Group", () => openCreateEntityModal(
+      primaryButton("Create Group", () => openCreateEntityModal(
         "Create a group", "Hosts a flat-chat FEP-1b12 group as a Matrix room -- just post a message to send it.",
         "/widget/api/groups/create", () => render(),
       )),
-      primaryButton("\u{1F517}", "Join a Group", () => openJoinGroupModal(() => render())),
+      primaryButton("Join a Group", () => openJoinGroupModal(() => render())),
     ];
-    app.appendChild(el("div", { class: "card" }, [
-      el("div", { class: "row", style: "justify-content:space-between;align-items:center;flex-wrap:nowrap;" }, [
-        el("h2", { text: "Groups", style: "margin:0;" }),
-        el("div", { class: "row", style: "flex-wrap:nowrap;" }, headerButtons),
+    app.appendChild(el("div", { class: "section" }, [
+      sectionHead("Groups", [
+        ...headerButtons,
       ]),
       list,
     ]));
@@ -4114,11 +3353,10 @@ _WIDGET_HTML = r"""<!doctype html>
       list.innerHTML = "";
       if (!data.groups.length) { list.appendChild(el("div", { class: "muted", text: "No groups yet." })); return; }
       data.groups.forEach((g) => {
-        const row = entityListItem(g, (ev) => {
-          if (ev.target.closest("a")) return; // "Open" handles its own click
-          if (g.kind === "hosted") openGroupPage(g.username);
-        });
-        list.appendChild(row);
+        list.appendChild(entityTile(
+          Object.assign({ foot: g.kind === "hosted" ? "Hosted here" : "Joined" }, g),
+          g.kind === "hosted" ? () => openGroupPage(g.username) : null,
+        ));
       });
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
@@ -4130,50 +3368,47 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function renderGroupPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { groupView = null; currentTab = "groups"; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { groupView = null; currentTab = "groups"; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     api("/widget/api/groups/" + encodeURIComponent(view.username)).then((g) => {
-      page.innerHTML = "";
-      page.appendChild(profileBanner(g.banner_url, null));
-      const actions = el("div", { class: "row" }, [
-        linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(g.room_id, null)),
-        el("a", { class: "link-button", text: "View public page", title: "View public page", "aria-label": "View public page", href: g.public_url, target: "_blank", rel: "noopener" }),
-      ]);
-      appendProfileIdentity(page, g.icon_url, g.display_name || g.handle, "@" + g.handle, actions);
-      if (g.summary) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = g.summary; page.appendChild(bio); }
+      const extra = [];
       if (g.is_owner) {
-        page.appendChild(el("div", { class: "sub", text: "You created this group. Just post a message in its room to send it -- no title, no special formatting." }));
+        extra.push(el("div", { class: "sub", text: "You created this group. Just post a message in its room to send it: no title, no special formatting." }));
       }
       if (g.is_owner || ctx.is_admin) {
-        page.appendChild(el("div", { class: "row" }, [
-          dangerButton("\u{1F5D1}\u{FE0F}", "Delete group", () => openDeleteGroupModal(g, () => { groupView = null; currentTab = "groups"; render(); })),
-        ]));
+        extra.push(small(dangerButton("Delete group", () => openDeleteGroupModal(g, () => { groupView = null; currentTab = "groups"; render(); }))));
       }
+      content.innerHTML = "";
+      content.appendChild(profileHeader({
+        banner: g.banner_url, avatar: g.icon_url, name: g.display_name || g.handle, handle: "@" + g.handle, bio: g.summary,
+        top: [
+          small(linkButton("View public page", g.public_url)),
+          small(linkButton("Open", matrixToUrl(g.room_id, null))),
+        ],
+        extra: extra,
+      }));
     }).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that group." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that group."));
     });
   }
 
   function openDeleteGroupModal(group, onDeleted) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Delete " + (group.display_name || group.handle) + "?" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Delete " + (group.display_name || group.handle) + "?");
     body.appendChild(el("div", { class: "sub" }, [
       el("p", { text: "This cannot be undone. Deleting this group will:" }),
-      el("ul", { style: "margin:0 0 8px 0;padding-left:20px;" }, [
+      el("ul", {}, [
         el("li", { text: "Notify its followers with a signed Delete, so their side actually cleans up." }),
         el("li", { text: "Rename this room to end in \" (Deleted)\"." }),
         el("li", { text: "Permanently erase its fediverse identity -- keys, followers, all of it." }),
       ]),
       el("p", { text: "This room itself is left alone -- it can keep being used as an ordinary Matrix room, or be left whenever you like." }),
     ]));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      plainButton("\u{2715}", "Cancel", closeModal),
-      dangerButton("\u{1F5D1}\u{FE0F}", "Delete permanently", (e) => {
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton("Delete permanently", (e) => {
         e.target.disabled = true;
         api("/widget/api/groups/" + encodeURIComponent(group.username) + "/delete", { method: "POST", body: {} })
           .then(() => { toast("Group deleted.", true); })
@@ -4190,44 +3425,36 @@ _WIDGET_HTML = r"""<!doctype html>
   //    ;refresh guild invite. ----------------------------------------
 
   function openJoinGuildModal(onJoined) {
-    const body = el("div", { class: "card profile-modal" });
+    const body = modalBody("Join a guild");
     const codeInput = el("input", { type: "text", placeholder: "Invite code" });
     const domainInput = el("input", { type: "text", placeholder: "guild.example.com" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Join a guild" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
     body.appendChild(el("div", { class: "sub", text: "Paste the invite code someone shared with you, and the guild's own domain." }));
     body.appendChild(el("div", { class: "row" }, [codeInput]));
-    body.appendChild(el("div", { class: "row" }, [domainInput]));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    body.appendChild(errorBox);
-    const submitBtn = primaryButton("\u{1F517}", "Join", () => {
-      errorBox.style.display = "none";
+    body.appendChild(el("div", { class: "row" }, [field("Guild domain", domainInput)]));
+    const error = errorBox();
+    body.appendChild(error);
+    const submitBtn = primaryButton("Join", () => {
+      error.hide();
       const code = codeInput.value.trim();
       const domain = domainInput.value.trim();
-      if (!code || !domain) { errorBox.textContent = "Both a code and a domain are required."; errorBox.style.display = ""; return; }
+      if (!code || !domain) { error.show("Both a code and a domain are required."); return; }
       submitBtn.disabled = true;
       api("/widget/api/guilds/join", { method: "POST", body: { code: code, domain: domain, room_id: roomId } })
         .then(() => { toast("Join request sent -- you'll be notified once it's confirmed.", true); closeModal(); if (onJoined) onJoined(); })
-        .catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
+        .catch((e) => { error.show(e.message); })
         .finally(() => { submitBtn.disabled = false; });
     });
-    body.appendChild(el("div", { class: "row modal-actions" }, [submitBtn]));
+    body.appendChild(modalActions([submitBtn]));
     openModal(body);
     setTimeout(() => codeInput.focus(), 0);
   }
 
   function openLeaveGuildModal(guild, onLeft) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Leave " + guild.name + "?" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Leave " + guild.name + "?");
     body.appendChild(el("div", { class: "sub", text: "This drops it on this bridge's own side. Its Space and Channel rooms are untouched -- leave them yourself in Matrix if you don't want them anymore." }));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      plainButton("\u{2715}", "Cancel", closeModal),
-      dangerButton("\u{1F6AA}", "Leave", (e) => {
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton("Leave", (e) => {
         e.target.disabled = true;
         api("/widget/api/guilds/leave", { method: "POST", body: { guild_actor_id: guild.guild_actor_id } })
           .then((data) => { toast((data && data.message) || "Left.", true); })
@@ -4239,51 +3466,46 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function openGuildInviteCodeModal(guild) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Invite code -- " + guild.name }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Invite code: " + guild.name);
     body.appendChild(el("div", { class: "sub", text: "Setting this lets anyone who joins this guild's Matrix Space (or one of its Channel rooms) join the guild over ActivityPub automatically -- no “Join Guild” needed from them. Also resyncs any current member who hasn't joined yet." }));
     const codeInput = el("input", { type: "text", placeholder: "Invite code" });
     const domainInput = el("input", { type: "text", placeholder: "guild.example.com", value: guild.guild_actor_id ? (new URL(guild.guild_actor_id)).hostname : "" });
     const loadingNote = el("div", { class: "sub", text: "Loading current code…" });
     body.appendChild(loadingNote);
     body.appendChild(el("div", { class: "row" }, [codeInput]));
-    body.appendChild(el("div", { class: "row" }, [domainInput]));
+    body.appendChild(el("div", { class: "row" }, [field("Guild domain", domainInput)]));
     api("/widget/api/guilds/invite_code?guild_actor_id=" + encodeURIComponent(guild.guild_actor_id))
       .then((data) => {
         loadingNote.remove();
         if (data.code) { codeInput.value = data.code; domainInput.value = data.domain || domainInput.value; }
       })
       .catch(() => { loadingNote.textContent = "Couldn't load the current code."; });
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    body.appendChild(errorBox);
-    const submitBtn = primaryButton("\u{1F4BE}", "Save", () => {
-      errorBox.style.display = "none";
+    const error = errorBox();
+    body.appendChild(error);
+    const submitBtn = primaryButton("Save", () => {
+      error.hide();
       const code = codeInput.value.trim();
       const domain = domainInput.value.trim();
-      if (!code || !domain) { errorBox.textContent = "Both a code and a domain are required."; errorBox.style.display = ""; return; }
+      if (!code || !domain) { error.show("Both a code and a domain are required."); return; }
       submitBtn.disabled = true;
       api("/widget/api/guilds/invite_code", {
         method: "POST", body: { guild_actor_id: guild.guild_actor_id, code: code, domain: domain },
       }).then((data) => {
-        if (data && data.ok === false) { errorBox.textContent = data.message || "Could not set that invite code."; errorBox.style.display = ""; return; }
+        if (data && data.ok === false) { error.show(data.message || "Could not set that invite code."); return; }
         toast(data.message || "Saved.", true);
         closeModal();
-      }).catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
+      }).catch((e) => { error.show(e.message); })
         .finally(() => { submitBtn.disabled = false; });
     });
-    body.appendChild(el("div", { class: "row modal-actions" }, [submitBtn]));
+    body.appendChild(modalActions([submitBtn]));
     openModal(body);
   }
 
   function renderGuildsTab(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
-    app.appendChild(el("div", { class: "card" }, [
-      el("div", { class: "row", style: "justify-content:space-between;align-items:center;flex-wrap:nowrap;" }, [
-        el("h2", { text: "Guilds", style: "margin:0;" }),
-        primaryButton("\u{1F517}", "Join Guild", () => openJoinGuildModal(loadGuilds)),
+    app.appendChild(el("div", { class: "section" }, [
+      sectionHead("Guilds", [
+        primaryButton("Join Guild", () => openJoinGuildModal(loadGuilds)),
       ]),
       list,
     ]));
@@ -4294,15 +3516,13 @@ _WIDGET_HTML = r"""<!doctype html>
         list.innerHTML = "";
         if (!data.guilds.length) { list.appendChild(el("div", { class: "muted", text: "Not a member of any guilds yet." })); return; }
         data.guilds.forEach((g) => {
-          const actions = [plainButton("\u{1F6AA}", "Leave", () => openLeaveGuildModal(g, loadGuilds))];
-          if (data.is_admin) actions.unshift(plainButton("\u{1F39F}\u{FE0F}", "Invite Code", () => openGuildInviteCodeModal(g)));
-          if (g.space_room_id) actions.unshift(linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(g.space_room_id, null)));
-          list.appendChild(el("div", { class: "list-item" }, [
-            avatarEl(g.icon_url, g.name, "sm"),
-            el("div", { class: "meta", style: "flex:1;min-width:0;" }, [
-              el("div", { class: "name", text: g.name }),
-            ]),
-            el("div", { class: "row", style: "margin:0;flex-wrap:nowrap;" }, actions),
+          const actions = [small(plainButton("Leave", () => openLeaveGuildModal(g, loadGuilds)))];
+          if (data.is_admin) actions.unshift(small(plainButton("Invite Code", () => openGuildInviteCodeModal(g))));
+          if (g.space_room_id) actions.unshift(small(linkButton("Open", matrixToUrl(g.space_room_id, null))));
+          list.appendChild(el("div", { class: "list-item stack" }, [
+            avatarEl(g.icon_url, g.name),
+            el("div", { class: "meta" }, [el("div", { class: "name", text: g.name })]),
+            el("div", { class: "actions" }, actions),
           ]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
@@ -4319,55 +3539,46 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function renderVideoTile(v, channelUsername, isOwner, onChanged) {
-    const tile = el("div", { class: "video-tile" });
-    const thumbWrap = el("div", { class: "video-tile-thumb" });
-    if (v.thumbnail_url) thumbWrap.appendChild(el("img", { src: v.thumbnail_url, alt: "" }));
-    else thumbWrap.appendChild(el("div", { class: "video-tile-thumb-empty", text: "\u{1F3A5}" }));
-    if (v.sensitive) thumbWrap.appendChild(el("span", { class: "video-tile-badge", text: "Sensitive" }));
-    tile.appendChild(thumbWrap);
-    tile.appendChild(el("div", { class: "video-tile-title", text: v.name }));
     const metaBits = [];
     if (v.published) metaBits.push(timeAgo(v.published));
     if (v.tags && v.tags.length) metaBits.push(v.tags.slice(0, 3).join(", "));
-    tile.appendChild(el("div", { class: "video-tile-meta", text: metaBits.join(" · ") }));
-    const links = el("div", { class: "video-tile-links" });
-    if (v.matrix_room_id) {
-      links.appendChild(el("a", {
-        class: "video-tile-link", text: "View in room",
-        href: matrixToUrl(v.matrix_room_id, v.matrix_event_id), target: "_blank", rel: "noopener",
-      }));
-    }
-    tile.appendChild(links);
-    if (isOwner) {
-      tile.appendChild(el("div", { class: "row video-tile-actions" }, [
-        plainButton("\u{270F}\u{FE0F}", "Edit", () => openEditVideoModal(channelUsername, v, onChanged)),
-        dangerButton("\u{1F5D1}\u{FE0F}", "Delete", () => openDeleteVideoModal(channelUsername, v, onChanged)),
-      ]));
-    }
-    return tile;
+    return el("div", { class: "video-tile" }, [
+      el("div", { class: "video-tile-thumb" }, [
+        v.thumbnail_url ? el("img", { src: v.thumbnail_url, alt: "" }) : icon("video-call"),
+        v.sensitive ? el("span", { class: "video-tile-badge", text: "Sensitive" }) : null,
+      ]),
+      el("div", { class: "video-tile-info" }, [
+        el("div", { class: "name", text: v.name }),
+        el("div", { class: "meta", text: metaBits.join(" · ") }),
+        v.matrix_room_id ? el("a", {
+          text: "View in room", href: matrixToUrl(v.matrix_room_id, v.matrix_event_id), target: "_blank", rel: "noopener",
+        }) : null,
+        isOwner ? el("div", { class: "row" }, [
+          small(plainButton("Edit", () => openEditVideoModal(channelUsername, v, onChanged))),
+          small(dangerButton("Delete", () => openDeleteVideoModal(channelUsername, v, onChanged))),
+        ]) : null,
+      ]),
+    ]);
   }
 
   function renderChannelPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { channelView = null; currentTab = "channels"; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { channelView = null; currentTab = "channels"; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     api("/widget/api/channels/" + encodeURIComponent(view.username)).then((c) => {
-      page.innerHTML = "";
-      page.appendChild(profileBanner(c.banner_url, null));
-      const actions = el("div", { class: "row" }, [
-        linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(c.room_id, null)),
-        el("a", { class: "link-button", text: "View public page", title: "View public page", "aria-label": "View public page", href: c.public_url, target: "_blank", rel: "noopener" }),
-      ]);
-      appendProfileIdentity(page, c.icon_url, c.display_name || c.handle, "@" + c.handle, actions);
-      if (c.summary) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = c.summary; page.appendChild(bio); }
-      if (c.is_owner) {
-        page.appendChild(el("div", { class: "row" }, [
-          primaryButton("\u{1F4E4}", "Publish Video", () => openPublishVideoModal(c.username, () => { loadVideos(); })),
-        ]));
-      }
-      page.appendChild(el("h2", { text: "Videos" }));
+      const extra = c.is_owner ? [primaryButton("Publish Video", () => openPublishVideoModal(c.username, () => { loadVideos(); }))] : [];
+      content.innerHTML = "";
+      content.appendChild(profileHeader({
+        banner: c.banner_url, avatar: c.icon_url, name: c.display_name || c.handle, handle: "@" + c.handle, bio: c.summary,
+        top: [
+          small(linkButton("View public page", c.public_url)),
+          small(linkButton("Open", matrixToUrl(c.room_id, null))),
+        ],
+        extra: extra,
+      }));
       const grid = el("div", { class: "video-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
-      page.appendChild(grid);
+      content.appendChild(el("div", { class: "profile-body" }, [el("h2", { text: "Videos" }), grid]));
       function loadVideos() {
         grid.innerHTML = "";
         api("/widget/api/channels/" + encodeURIComponent(view.username) + "/videos").then((data) => {
@@ -4378,8 +3589,8 @@ _WIDGET_HTML = r"""<!doctype html>
       }
       loadVideos();
     }).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that channel." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that channel."));
     });
   }
 
@@ -4392,25 +3603,27 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function renderCommunityPage(app, view) {
-    app.appendChild(el("button", { class: "back-link", text: "← Back", onclick: () => { communityView = null; currentTab = "communities"; render(); } }));
-    const page = el("div", { class: "profile-page" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const page = bleedPage(() => { communityView = null; currentTab = "communities"; render(); });
+    const content = el("div", {}, [loadingNote()]);
+    page.appendChild(content);
     app.appendChild(page);
     api("/widget/api/communities/" + encodeURIComponent(view.username)).then((c) => {
-      page.innerHTML = "";
-      page.appendChild(profileBanner(c.banner_url, null));
-      const actions = el("div", { class: "row" }, [
-        linkButton("\u{2197}\u{FE0F}", "Open", matrixToUrl(c.room_id, null)),
-        el("a", { class: "link-button", text: "View public page", title: "View public page", "aria-label": "View public page", href: c.public_url, target: "_blank", rel: "noopener" }),
-      ]);
-      appendProfileIdentity(page, c.icon_url, c.display_name || c.handle, "@" + c.handle, actions);
-      if (c.summary) { const bio = el("div", { class: "profile-bio" }); bio.innerHTML = c.summary; page.appendChild(bio); }
-      page.appendChild(el("div", { class: "sub", text: c.moderator_count + " moderator" + (c.moderator_count === 1 ? "" : "s") }));
+      const extra = [el("div", { class: "sub", text: c.moderator_count + " moderator" + (c.moderator_count === 1 ? "" : "s") })];
       if (c.is_owner) {
-        page.appendChild(el("div", { class: "sub", text: "You created this community. Manage posts, moderators, and settings from its room." }));
+        extra.push(el("div", { class: "sub", text: "You created this community. Manage posts, moderators, and settings from its room." }));
       }
+      content.innerHTML = "";
+      content.appendChild(profileHeader({
+        banner: c.banner_url, avatar: c.icon_url, name: c.display_name || c.handle, handle: "@" + c.handle, bio: c.summary,
+        top: [
+          small(linkButton("View public page", c.public_url)),
+          small(linkButton("Open", matrixToUrl(c.room_id, null))),
+        ],
+        extra: extra,
+      }));
     }).catch((e) => {
-      page.innerHTML = "";
-      page.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load that community." }));
+      content.innerHTML = "";
+      content.appendChild(loadingNote(e.message || "Couldn't load that community."));
     });
   }
 
@@ -4480,11 +3693,7 @@ _WIDGET_HTML = r"""<!doctype html>
   }
 
   function openPublishVideoModal(channelUsername, onDone) {
-    const body = el("div", { class: "card profile-modal publish-video-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Publish a video" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Publish a video", true);
 
     // The file picked here is only read into memory and staged -- nothing
     // is sent to the homeserver until Publish is actually clicked (see
@@ -4497,30 +3706,27 @@ _WIDGET_HTML = r"""<!doctype html>
     let selectedFileMeta = null;
     const mxcInput = el("input", { type: "text", placeholder: "mxc://... (paste an existing one)" });
     const fileInput = el("input", { type: "file", accept: "video/*" });
-    const filePreview = el("div", { class: "file-preview", style: "display:none" });
+    const filePreview = el("div", { class: "file-preview hidden" });
 
     function clearFile() {
       selectedFile = null;
       selectedFileMeta = null;
       fileInput.value = "";
-      filePreview.style.display = "none";
+      filePreview.classList.add("hidden");
       filePreview.innerHTML = "";
-      fileInput.style.display = "";
+      fileInput.classList.remove("hidden");
       mxcInput.disabled = false;
     }
     function showFilePreview(file) {
       filePreview.innerHTML = "";
-      filePreview.style.display = "";
-      filePreview.appendChild(el("span", { class: "file-preview-icon", text: "\u{1F3AC}" }));
-      filePreview.appendChild(el("div", { class: "file-preview-meta" }, [
-        el("div", { class: "file-preview-name", text: file.name }),
-        el("div", { class: "file-preview-size muted", text: formatFileSize(file.size) }),
+      filePreview.classList.remove("hidden");
+      filePreview.appendChild(icon("video-call"));
+      filePreview.appendChild(el("div", { class: "grow" }, [
+        el("div", { class: "name", text: file.name }),
+        el("div", { class: "size", text: formatFileSize(file.size) }),
       ]));
-      filePreview.appendChild(el("button", {
-        class: "file-preview-remove", text: "✕", title: "Remove",
-        onclick: (e) => { e.preventDefault(); clearFile(); },
-      }));
-      fileInput.style.display = "none";
+      filePreview.appendChild(iconButton("close", "Remove", (e) => { e.preventDefault(); clearFile(); }));
+      fileInput.classList.add("hidden");
     }
     fileInput.addEventListener("change", () => {
       const file = fileInput.files[0];
@@ -4552,28 +3758,25 @@ _WIDGET_HTML = r"""<!doctype html>
     // same as before this feature existed).
     let thumbnailFile = null;
     const thumbnailInput = el("input", { type: "file", accept: "image/*" });
-    const thumbnailPreview = el("div", { class: "file-preview", style: "display:none" });
+    const thumbnailPreview = el("div", { class: "file-preview hidden" });
     function clearThumbnail() {
       thumbnailFile = null;
       thumbnailInput.value = "";
-      thumbnailPreview.style.display = "none";
+      thumbnailPreview.classList.add("hidden");
       thumbnailPreview.innerHTML = "";
-      thumbnailInput.style.display = "";
+      thumbnailInput.classList.remove("hidden");
     }
     function showThumbnailPreview(file) {
       thumbnailPreview.innerHTML = "";
-      thumbnailPreview.style.display = "";
-      const img = el("img", { class: "file-preview-thumb-img", src: URL.createObjectURL(file), alt: "" });
+      thumbnailPreview.classList.remove("hidden");
+      const img = el("img", { src: URL.createObjectURL(file), alt: "" });
       thumbnailPreview.appendChild(img);
-      thumbnailPreview.appendChild(el("div", { class: "file-preview-meta" }, [
-        el("div", { class: "file-preview-name", text: file.name }),
-        el("div", { class: "file-preview-size muted", text: formatFileSize(file.size) }),
+      thumbnailPreview.appendChild(el("div", { class: "grow" }, [
+        el("div", { class: "name", text: file.name }),
+        el("div", { class: "size", text: formatFileSize(file.size) }),
       ]));
-      thumbnailPreview.appendChild(el("button", {
-        class: "file-preview-remove", text: "✕", title: "Remove",
-        onclick: (e) => { e.preventDefault(); clearThumbnail(); },
-      }));
-      thumbnailInput.style.display = "none";
+      thumbnailPreview.appendChild(iconButton("close", "Remove", (e) => { e.preventDefault(); clearThumbnail(); }));
+      thumbnailInput.classList.add("hidden");
     }
     thumbnailInput.addEventListener("change", () => {
       const file = thumbnailInput.files[0];
@@ -4586,39 +3789,36 @@ _WIDGET_HTML = r"""<!doctype html>
     body.appendChild(thumbnailPreview);
 
     const nameInput = el("input", { type: "text", placeholder: "Title" });
-    const descInput = el("textarea", { class: "form-textarea", placeholder: "Description (optional)", rows: "3" });
+    const descInput = el("textarea", { placeholder: "Description (optional)", rows: "3" });
     const tagsInput = el("input", { type: "text", placeholder: "Tags, comma-separated (optional)" });
-    const categorySelect = el("select", {}, [el("option", { value: "", text: "(no category)" })]);
-    const licenseSelect = el("select", {}, [el("option", { value: "", text: "(no license)" })]);
+    const categorySelect = dropdown([{ value: "", label: "(no category)" }], "", null, "Category");
+    const licenseSelect = dropdown([{ value: "", label: "(no license)" }], "", null, "License");
     const languageInput = el("input", { type: "text", placeholder: "Language code, e.g. en (optional)" });
-    const sensitiveCheck = el("input", { type: "checkbox" });
-    const commentsCheck = el("input", { type: "checkbox", checked: "checked" });
+    const sensitiveCheck = checkRow("Sensitive content", false).input;
+    const commentsCheck = checkRow("Comments enabled", true).input;
 
     api("/widget/api/video_options").then((opts) => {
-      opts.categories.forEach((c) => categorySelect.appendChild(el("option", { value: c, text: c })));
-      opts.licences.forEach((l) => licenseSelect.appendChild(el("option", { value: l, text: l })));
+      categorySelect.setOptions([{ value: "", label: "(no category)" }].concat(opts.categories));
+      licenseSelect.setOptions([{ value: "", label: "(no license)" }].concat(opts.licences));
     }).catch(() => {});
 
     body.appendChild(el("div", { class: "row" }, [nameInput]));
     body.appendChild(el("div", { class: "row" }, [descInput]));
     body.appendChild(el("div", { class: "row" }, [tagsInput]));
     body.appendChild(el("div", { class: "row" }, [categorySelect, licenseSelect, languageInput]));
-    body.appendChild(el("div", { class: "row" }, [
-      el("label", { class: "checkbox-label" }, [sensitiveCheck, el("span", { text: " Sensitive content" })]),
-      el("label", { class: "checkbox-label" }, [commentsCheck, el("span", { text: " Comments enabled" })]),
-    ]));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    body.appendChild(errorBox);
+    body.appendChild(sensitiveCheck.closest(".control-row"));
+    body.appendChild(commentsCheck.closest(".control-row"));
+    const error = errorBox();
+    body.appendChild(error);
 
-    const submitBtn = primaryButton("\u{1F4E4}", "Publish", () => {
-      errorBox.style.display = "none";
+    const submitBtn = primaryButton("Publish", () => {
+      error.hide();
       const pastedMxc = (mxcInput.value || "").trim();
       if (!selectedFile && !pastedMxc.startsWith("mxc://")) {
-        errorBox.textContent = "Paste an mxc:// or choose a video file first.";
-        errorBox.style.display = "";
+        error.show("Paste an mxc:// or choose a video file first.");
         return;
       }
-      if (!nameInput.value.trim()) { errorBox.textContent = "A title is required."; errorBox.style.display = ""; return; }
+      if (!nameInput.value.trim()) { error.show("A title is required."); return; }
       submitBtn.disabled = true;
       const originalTitle = submitBtn.title;
 
@@ -4662,7 +3862,7 @@ _WIDGET_HTML = r"""<!doctype html>
             comments_enabled: commentsCheck.checked,
           },
         }).then((data) => {
-          if (data && data.ok === false) { errorBox.textContent = data.message || "Could not publish that video."; errorBox.style.display = ""; return; }
+          if (data && data.ok === false) { error.show(data.message || "Could not publish that video."); return; }
           toast(data.message || "Submitted.", true);
           closeModal();
           if (onDone) onDone();
@@ -4692,22 +3892,18 @@ _WIDGET_HTML = r"""<!doctype html>
         publishPromise = resolveThumbnailMxc().then((thumbnailMxc) => doPublish(pastedMxc, "", "", null, thumbnailMxc, null));
       }
       publishPromise
-        .catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
+        .catch((e) => { error.show(e.message); })
         .finally(() => { submitBtn.disabled = false; submitBtn.title = originalTitle; });
     });
-    body.appendChild(el("div", { class: "row modal-actions" }, [submitBtn]));
+    body.appendChild(modalActions([submitBtn]));
     openModal(body);
   }
 
   // -- Edit / delete a published video -----------------------------------
 
   function openEditVideoModal(channelUsername, video, onDone) {
-    const modalBody = el("div", { class: "card profile-modal publish-video-modal" });
-    modalBody.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Edit video" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
-    modalBody.appendChild(el("div", { class: "sub", text: "The video file itself can't be changed here -- everything else can." }));
+    const body = modalBody("Edit video", true);
+    body.appendChild(el("div", { class: "sub", text: "The video file itself can't be changed here -- everything else can." }));
 
     // Thumbnail: shows the current one (if any); picking a new file
     // replaces it, otherwise it's left exactly as it was (see
@@ -4715,24 +3911,21 @@ _WIDGET_HTML = r"""<!doctype html>
     // never be read as "clear it").
     let thumbnailFile = null;
     const thumbnailInput = el("input", { type: "file", accept: "image/*" });
-    const thumbnailPreview = el("div", { class: "file-preview", style: video.thumbnail_url ? "" : "display:none" });
+    const thumbnailPreview = el("div", { class: "file-preview" + (video.thumbnail_url ? "" : " hidden") });
     function clearThumbnail() {
       thumbnailFile = null;
       thumbnailInput.value = "";
-      thumbnailPreview.style.display = "none";
+      thumbnailPreview.classList.add("hidden");
       thumbnailPreview.innerHTML = "";
-      thumbnailInput.style.display = "";
+      thumbnailInput.classList.remove("hidden");
     }
     function showThumbnailPreview(srcUrl, label) {
       thumbnailPreview.innerHTML = "";
-      thumbnailPreview.style.display = "";
-      thumbnailPreview.appendChild(el("img", { class: "file-preview-thumb-img", src: srcUrl, alt: "" }));
-      thumbnailPreview.appendChild(el("div", { class: "file-preview-meta" }, [el("div", { class: "file-preview-name", text: label })]));
-      thumbnailPreview.appendChild(el("button", {
-        class: "file-preview-remove", text: "✕", title: "Remove",
-        onclick: (e) => { e.preventDefault(); clearThumbnail(); },
-      }));
-      thumbnailInput.style.display = "none";
+      thumbnailPreview.classList.remove("hidden");
+      thumbnailPreview.appendChild(el("img", { src: srcUrl, alt: "" }));
+      thumbnailPreview.appendChild(el("div", { class: "grow" }, [el("div", { class: "name", text: label })]));
+      thumbnailPreview.appendChild(iconButton("close", "Remove", (e) => { e.preventDefault(); clearThumbnail(); }));
+      thumbnailInput.classList.add("hidden");
     }
     if (video.thumbnail_url) showThumbnailPreview(video.thumbnail_url, "Current thumbnail");
     thumbnailInput.addEventListener("change", () => {
@@ -4741,40 +3934,38 @@ _WIDGET_HTML = r"""<!doctype html>
       thumbnailFile = file;
       showThumbnailPreview(URL.createObjectURL(file), file.name);
     });
-    modalBody.appendChild(el("div", { class: "sub", text: "Thumbnail" }));
-    modalBody.appendChild(el("div", { class: "row" }, [thumbnailInput]));
-    modalBody.appendChild(thumbnailPreview);
+    body.appendChild(el("div", { class: "sub", text: "Thumbnail" }));
+    body.appendChild(el("div", { class: "row" }, [thumbnailInput]));
+    body.appendChild(thumbnailPreview);
 
     const nameInput = el("input", { type: "text", placeholder: "Title", value: video.name || "" });
-    const descInput = el("textarea", { class: "form-textarea", placeholder: "Description (optional)", rows: "3", text: video.description || "" });
+    const descInput = el("textarea", { placeholder: "Description (optional)", rows: "3", text: video.description || "" });
     const tagsInput = el("input", { type: "text", placeholder: "Tags, comma-separated (optional)", value: (video.tags || []).join(", ") });
-    const categorySelect = el("select", {}, [el("option", { value: "", text: "(no category)" })]);
-    const licenseSelect = el("select", {}, [el("option", { value: "", text: "(no license)" })]);
+    const categorySelect = dropdown([{ value: "", label: "(no category)" }], "", null, "Category");
+    const licenseSelect = dropdown([{ value: "", label: "(no license)" }], "", null, "License");
     const languageInput = el("input", { type: "text", placeholder: "Language code, e.g. en (optional)", value: video.language || "" });
-    const sensitiveCheck = el("input", Object.assign({ type: "checkbox" }, video.sensitive ? { checked: "checked" } : {}));
-    const commentsCheck = el("input", Object.assign({ type: "checkbox" }, video.comments_enabled !== false ? { checked: "checked" } : {}));
+    const sensitiveCheck = checkRow("Sensitive content", video.sensitive).input;
+    const commentsCheck = checkRow("Comments enabled", video.comments_enabled !== false).input;
 
     api("/widget/api/video_options").then((opts) => {
-      opts.categories.forEach((c) => categorySelect.appendChild(el("option", { value: c, text: c })));
-      opts.licences.forEach((l) => licenseSelect.appendChild(el("option", { value: l, text: l })));
+      categorySelect.setOptions([{ value: "", label: "(no category)" }].concat(opts.categories));
+      licenseSelect.setOptions([{ value: "", label: "(no license)" }].concat(opts.licences));
       categorySelect.value = video.category || "";
       licenseSelect.value = video.license || "";
     }).catch(() => {});
 
-    modalBody.appendChild(el("div", { class: "row" }, [nameInput]));
-    modalBody.appendChild(el("div", { class: "row" }, [descInput]));
-    modalBody.appendChild(el("div", { class: "row" }, [tagsInput]));
-    modalBody.appendChild(el("div", { class: "row" }, [categorySelect, licenseSelect, languageInput]));
-    modalBody.appendChild(el("div", { class: "row" }, [
-      el("label", { class: "checkbox-label" }, [sensitiveCheck, el("span", { text: " Sensitive content" })]),
-      el("label", { class: "checkbox-label" }, [commentsCheck, el("span", { text: " Comments enabled" })]),
-    ]));
-    const errorBox = el("div", { class: "form-error", style: "display:none" });
-    modalBody.appendChild(errorBox);
+    body.appendChild(el("div", { class: "row" }, [nameInput]));
+    body.appendChild(el("div", { class: "row" }, [descInput]));
+    body.appendChild(el("div", { class: "row" }, [tagsInput]));
+    body.appendChild(el("div", { class: "row" }, [categorySelect, licenseSelect, languageInput]));
+    body.appendChild(sensitiveCheck.closest(".control-row"));
+    body.appendChild(commentsCheck.closest(".control-row"));
+    const error = errorBox();
+    body.appendChild(error);
 
-    const submitBtn = primaryButton("\u{1F4BE}", "Save Changes", () => {
-      errorBox.style.display = "none";
-      if (!nameInput.value.trim()) { errorBox.textContent = "A title is required."; errorBox.style.display = ""; return; }
+    const submitBtn = primaryButton("Save Changes", () => {
+      error.hide();
+      if (!nameInput.value.trim()) { error.show("A title is required."); return; }
       submitBtn.disabled = true;
       const originalTitle = submitBtn.title;
 
@@ -4794,7 +3985,7 @@ _WIDGET_HTML = r"""<!doctype html>
             comments_enabled: commentsCheck.checked,
           },
         }).then((data) => {
-          if (data && data.ok === false) { errorBox.textContent = data.message || "Could not save those changes."; errorBox.style.display = ""; return; }
+          if (data && data.ok === false) { error.show(data.message || "Could not save those changes."); return; }
           toast(data.message || "Submitted.", true);
           closeModal();
           if (onDone) onDone();
@@ -4807,23 +3998,19 @@ _WIDGET_HTML = r"""<!doctype html>
           }).then((data) => doEdit(data.mxc))
         : doEdit("");
       editPromise
-        .catch((e) => { errorBox.textContent = e.message; errorBox.style.display = ""; })
+        .catch((e) => { error.show(e.message); })
         .finally(() => { submitBtn.disabled = false; submitBtn.title = originalTitle; });
     });
-    modalBody.appendChild(el("div", { class: "row modal-actions" }, [submitBtn]));
-    openModal(modalBody);
+    body.appendChild(modalActions([submitBtn]));
+    openModal(body);
   }
 
   function openDeleteVideoModal(channelUsername, video, onDone) {
-    const body = el("div", { class: "card profile-modal" });
-    body.appendChild(el("div", { class: "row" }, [
-      el("h2", { text: "Delete \"" + video.name + "\"?" }),
-      el("button", { class: "modal-close", text: "✕", onclick: closeModal, style: "margin-left:auto" }),
-    ]));
+    const body = modalBody("Delete \"" + video.name + "\"?");
     body.appendChild(el("div", { class: "sub", text: "This retracts the video from federation. The underlying Matrix video message is left untouched, so you can publish it again afterward." }));
-    body.appendChild(el("div", { class: "row modal-actions" }, [
-      plainButton("\u{2715}", "Cancel", closeModal),
-      dangerButton("\u{1F5D1}\u{FE0F}", "Delete", (e) => {
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton("Delete", (e) => {
         e.target.disabled = true;
         api("/widget/api/channels/" + encodeURIComponent(channelUsername) + "/videos/" + encodeURIComponent(video.id) + "/unpublish", { method: "POST", body: {} })
           .then((data) => { toast((data && data.message) || "Submitted.", true); })
@@ -4837,11 +4024,9 @@ _WIDGET_HTML = r"""<!doctype html>
   // -- Admin ------------------------------------------------------------------
 
   function renderAdminTab(app) {
-    app.appendChild(el("div", { class: "row" }, [
-      toggleButton("\u{1F511}", "Access", adminSubTab === "access", () => { adminSubTab = "access"; render(); }),
-      toggleButton("\u{1FAAA}", "Identities", adminSubTab === "identities", () => { adminSubTab = "identities"; render(); }),
-      toggleButton("\u{1F6AA}", "Rooms", adminSubTab === "rooms", () => { adminSubTab = "rooms"; render(); }),
-      toggleButton("\u{2699}\u{FE0F}", "Settings", adminSubTab === "settings", () => { adminSubTab = "settings"; render(); }),
+    const tab = (id, label, iconName) => ({ label: label, icon: iconName, active: adminSubTab === id, onclick: () => { adminSubTab = id; render(); } });
+    app.appendChild(pillTabs([
+      tab("access", "Access", "key"), tab("identities", "Identities", "user-profile"), tab("rooms", "Rooms", "room"), tab("settings", "Settings", "settings"),
     ]));
     if (adminSubTab === "identities") renderAdminIdentitiesSubTab(app);
     else if (adminSubTab === "rooms") renderAdminRoomsSubTab(app);
@@ -4851,22 +4036,20 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderAdminAccessSubTab(app) {
     const RULE_TYPES = ["mxid", "homeserver", "room"];
-    const selectStyle = "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;";
-    const typeSelect = el("select", { style: selectStyle }, RULE_TYPES.map((t) => el("option", { value: t, text: t })));
-    const tierSelect = el("select", { style: selectStyle }, ["shadow", "full"].map((t) => el("option", { value: t, text: t })));
+    const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
+    const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
     const valueInput = el("input", {
       type: "text",
       placeholder: "@user:example.org, example.org, !room:example.org, or #alias:example.org",
     });
 
     function syncTierVisibility() {
-      tierSelect.style.display = typeSelect.value === "room" ? "none" : "";
+      tierSelect.classList.toggle("hidden", typeSelect.value === "room");
     }
-    typeSelect.addEventListener("change", syncTierVisibility);
     syncTierVisibility();
 
     const statusLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function loadGrants() {
       api("/widget/api/admin/grants").then((data) => {
@@ -4878,24 +4061,25 @@ _WIDGET_HTML = r"""<!doctype html>
         }
         data.grants.forEach((g) => {
           list.appendChild(el("div", { class: "list-item" }, [
-            el("div", {}, [
-              el("div", { style: "font-weight:600;", text: g.rule_type + ": " + g.value }),
-              el("div", { class: "muted", style: "font-size:12px;margin-top:2px;", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
+            el("div", { class: "meta" }, [
+              el("div", { class: "name", text: g.rule_type + ": " + g.value }),
+              el("div", { class: "note", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
             ]),
-            dangerButton("\u{1F5D1}\u{FE0F}", "Revoke", (e) =>
-              doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.target).then(loadGrants)),
+            small(dangerButton("Revoke", (e) =>
+              doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
           ]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
       el("div", { class: "sub", text: "Let a user, homeserver, or a single already-bridged room's passive content use this bridge." }),
       statusLine,
+      el("div", { class: "row" }, [typeSelect, tierSelect]),
       el("div", { class: "row" }, [
-        typeSelect, valueInput, tierSelect,
-        primaryButton("\u{2705}", "Grant", (e) => {
+        valueInput,
+        primaryButton("Grant", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
           if (typeSelect.value !== "room") body.tier = tierSelect.value;
@@ -4910,7 +4094,7 @@ _WIDGET_HTML = r"""<!doctype html>
         // Same /widget/api/admin/disallow endpoint and _handle_disallow
         // logic "Revoke" already uses (mxid -> persisted ban, homeserver/
         // room -> plain removal), just reachable without a row to click.
-        dangerButton("\u{1F6AB}", "Disallow", (e) => {
+        dangerButton("Disallow", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
           doAction("/widget/api/admin/disallow", body, e.target)
@@ -4924,11 +4108,10 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderAdminIdentitiesSubTab(app) {
     let allItems = [];
-    const filterInput = el("input", { type: "text", placeholder: "Filter by username, owner, display name…" });
-    const kindSelect = el("select", { style: "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;" },
-      ["all", "profile", "channel", "community", "group"].map((k) => el("option", { value: k, text: k === "all" ? "All kinds" : k })));
+    const filterInput = el("input", { type: "search", placeholder: "Filter by username, owner, display name…" });
+    const kindSelect = dropdown(["all", "profile", "channel", "community", "group"].map((k) => ({ value: k, label: k === "all" ? "All kinds" : k })), "all", () => renderList(), "Kind");
     const countLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function renderList() {
       const q = filterInput.value.trim().toLowerCase();
@@ -4945,33 +4128,21 @@ _WIDGET_HTML = r"""<!doctype html>
         return;
       }
       filtered.forEach((it) => {
-        const badgeRow = [el("span", { class: "badge", text: it.kind })];
-        if (it.tier) {
-          badgeRow.push(el("span", {
-            class: "badge",
-            style: (it.tier === "shadow" ? "background:var(--hover);color:var(--text);" : "") + "margin-left:4px;",
-            text: it.tier,
-          }));
-        }
-        if (it.is_third_party) {
-          badgeRow.push(el("span", { class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;", text: "third-party" }));
-        }
+        const badges = [badge(it.kind, true)];
+        if (it.tier) badges.push(badge(it.tier, it.tier !== "shadow"));
+        if (it.is_third_party) badges.push(badge("third-party"));
         list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:4px;flex-wrap:wrap;" }, badgeRow.concat([
-              el("span", { style: "font-weight:600;word-break:break-all;", text: it.handle }),
-            ])),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;word-break:break-all;",
-              text: "owner: " + it.owner_matrix_id + (it.room_id ? " · room: " + it.room_id : " · no room yet") }),
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, badges.concat([el("span", { text: it.handle })])),
+            el("div", { class: "note", text: "owner: " + it.owner_matrix_id + (it.room_id ? " · room: " + it.room_id : " · no room yet") }),
           ]),
         ]));
       });
     }
 
     filterInput.addEventListener("input", renderList);
-    kindSelect.addEventListener("change", renderList);
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Identities" }),
       el("div", { class: "sub", text: "Every ActivityPub identity this bridge hosts -- profiles, channels, communities, and groups." }),
       el("div", { class: "row" }, [filterInput, kindSelect]),
@@ -4987,11 +4158,10 @@ _WIDGET_HTML = r"""<!doctype html>
 
   function renderAdminRoomsSubTab(app) {
     let allItems = [];
-    const filterInput = el("input", { type: "text", placeholder: "Filter by room id, maps to, owner…" });
-    const kindSelect = el("select", { style: "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;" },
-      [el("option", { value: "all", text: "All kinds" })]);
+    const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
+    const kindSelect = dropdown([{ value: "all", label: "All kinds" }], "all", () => renderList(), "Kind");
     const countLine = el("div", { class: "sub", text: "" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function renderList() {
       const q = filterInput.value.trim().toLowerCase();
@@ -5009,13 +4179,9 @@ _WIDGET_HTML = r"""<!doctype html>
       }
       filtered.forEach((it) => {
         list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [
-              el("span", { class: "badge", text: it.kind }),
-              el("span", { style: "font-weight:600;word-break:break-all;", text: it.room_id }),
-            ]),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;word-break:break-all;",
-              text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "— shared, no single owner —") }),
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
+            el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "(shared, no single owner)") }),
           ]),
         ]));
       });
@@ -5023,8 +4189,8 @@ _WIDGET_HTML = r"""<!doctype html>
 
     filterInput.addEventListener("input", renderList);
 
-    const backstageBody = el("div", { class: "muted", text: "Loading…" });
-    app.appendChild(el("div", { class: "card" }, [
+    const backstageBody = el("div", {}, [el("div", { class: "muted", text: "Loading…" })]);
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Backstage space" }),
       el("div", { class: "sub", text: "A single shared space every ghost joins once, so eligible rooms (Remote User/Profile/Group/Lemmy community, never DM/Chat/Notifications) can let them self-join instead of being invited every time." }),
       backstageBody,
@@ -5036,9 +4202,9 @@ _WIDGET_HTML = r"""<!doctype html>
         backstageBody.appendChild(el("div", { class: "muted", text: "Disabled (bridge.backstage_space_enabled is off)." + (data.room_id ? " Room ID from before it was disabled: " + data.room_id : "") }));
         return;
       }
-      backstageBody.appendChild(el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" }, [
-        el("span", { style: "font-weight:600;word-break:break-all;", text: data.room_id || "(not created yet)" }),
-        plainButton("", "Receive Invite",
+      backstageBody.appendChild(el("div", { class: "row" }, [
+        el("span", { class: "mono grow", text: data.room_id || "(not created yet)" }),
+        plainButton("Receive Invite",
           withConfirm("Receive an invite to the backstage space?", (btn) => {
             return api("/widget/api/admin/backstage_space/invite", { method: "POST", body: {} })
               .then(() => toast("Invited, check your invites.", true))
@@ -5048,7 +4214,7 @@ _WIDGET_HTML = r"""<!doctype html>
       ]));
     }).catch(() => { backstageBody.innerHTML = ""; backstageBody.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Mapped rooms" }),
       el("div", { class: "sub", text: "Every Matrix room this bridge has mapped to something ActivityPub-side." }),
       el("div", { class: "row" }, [filterInput, kindSelect]),
@@ -5059,8 +4225,7 @@ _WIDGET_HTML = r"""<!doctype html>
     api("/widget/api/admin/rooms").then((data) => {
       allItems = data.rooms;
       const kinds = Array.from(new Set(allItems.map((it) => it.kind))).sort();
-      kinds.forEach((k) => kindSelect.appendChild(el("option", { value: k, text: k })));
-      kindSelect.addEventListener("change", renderList);
+      kindSelect.setOptions([{ value: "all", label: "All kinds" }].concat(kinds));
       renderList();
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
@@ -5073,34 +4238,24 @@ _WIDGET_HTML = r"""<!doctype html>
     // (see widget_admin_settings), so there's nothing to accidentally
     // render here even by mistake.
     let allItems = [];
-    const selectStyle = "font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;";
-    const filterInput = el("input", { type: "text", placeholder: "Filter by key, label, description…" });
-    const sectionSelect = el("select", { style: selectStyle }, [el("option", { value: "all", text: "All sections" })]);
+    const filterInput = el("input", { type: "search", placeholder: "Filter by key, label, description…" });
+    const sectionSelect = dropdown([{ value: "all", label: "All sections" }], "all", () => renderList(), "Section");
     const countLine = el("div", { class: "sub", text: "" });
-    const banner = el("div", { class: "muted", style: "display:none;margin-top:4px;" });
-    const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
+    const banner = el("div", { class: "source-notice hidden" });
+    const list = el("div", { class: "list divided" }, [el("div", { class: "muted", text: "Loading…" })]);
 
     function valueControl(item) {
       if (item.sensitive) {
-        return el("div", { class: "muted", style: "font-size:12px;", text: "\u{1F512} Set in config.yaml -- not shown here." });
+        return el("div", { class: "row note" }, [icon("lock"), el("span", { text: "Set in config.yaml, not shown here." })]);
       }
-      if (item.type === "bool") {
-        return el("input", Object.assign({ type: "checkbox" }, item.value ? { checked: "checked" } : {}, item.editable ? {} : { disabled: "disabled" }));
-      }
+      if (item.type === "bool") return toggleRow("", "", item.value, null, !item.editable);
       if (item.type === "enum") {
-        return el("select", Object.assign({ style: selectStyle }, item.editable ? {} : { disabled: "disabled" }),
-          (item.enum_choices || []).map((choice) =>
-            el("option", Object.assign({ value: choice, text: choice }, choice === item.value ? { selected: "selected" } : {}))));
+        const choice = dropdown(item.enum_choices || [], item.value, null, item.label);
+        choice.disabled = !item.editable;
+        return choice;
       }
       if (item.type === "list_str") {
-        return el("textarea", Object.assign(
-          {
-            rows: "3",
-            style: "width:100%;font:inherit;font-size:13px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:var(--radius-inner);padding:8px 10px;",
-          },
-          item.editable ? {} : { disabled: "disabled" },
-          { text: (item.value || []).join("\n") },
-        ));
+        return el("textarea", { rows: "3", disabled: item.editable ? null : "disabled", text: (item.value || []).join("\n") });
       }
       const inputType = (item.type === "int" || item.type === "float") ? "number" : "text";
       return el("input", Object.assign(
@@ -5111,7 +4266,7 @@ _WIDGET_HTML = r"""<!doctype html>
     }
 
     function coerceValue(item, control) {
-      if (item.type === "bool") return control.checked;
+      if (item.type === "bool") return control.input.checked;
       if (item.type === "int") {
         const n = parseInt(control.value, 10);
         if (Number.isNaN(n)) throw new Error("Enter a whole number.");
@@ -5144,41 +4299,30 @@ _WIDGET_HTML = r"""<!doctype html>
       }
       filtered.forEach((it) => {
         const control = valueControl(it);
-        const badges = [el("span", { class: "badge", text: it.section })];
-        if (it.sensitive) {
-          badges.push(el("span", { class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;", text: "secret" }));
-        } else if (!it.editable) {
-          badges.push(el("span", { class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;", text: "config.yaml only" }));
-        } else {
-          badges.push(el("span", {
-            class: "badge", style: "background:var(--hover);color:var(--text);margin-left:4px;",
-            text: it.source === "database" ? "database override" : "config.yaml",
-          }));
-        }
+        const badges = [badge(it.section, true), badge(
+          it.sensitive ? "secret" : !it.editable ? "config.yaml only" : it.source === "database" ? "database override" : "config.yaml")];
 
         const actions = [];
         if (it.editable) {
-          actions.push(primaryButton("\u{1F4BE}", "Save", (e) => {
+          actions.push(small(primaryButton("Save", (e) => {
             let value;
             try { value = coerceValue(it, control); } catch (err) { toast(err.message, false); return; }
-            doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key), { value: value }, e.target).then(loadSettings);
-          }));
+            doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key), { value: value }, e.currentTarget).then(loadSettings);
+          })));
           if (it.source === "database") {
-            actions.push(plainButton("\u{21A9}\u{FE0F}", "Reset to config.yaml value", (e) =>
-              doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key) + "/reset", {}, e.target).then(loadSettings)));
+            actions.push(small(plainButton("Reset to config.yaml value", (e) =>
+              doAction("/widget/api/admin/settings/" + encodeURIComponent(it.key) + "/reset", {}, e.currentTarget).then(loadSettings))));
           }
         }
 
-        list.appendChild(el("div", { class: "list-item" }, [
-          el("div", { style: "flex:1;min-width:0;" }, [
-            el("div", { style: "display:flex;align-items:center;gap:4px;flex-wrap:wrap;" }, badges.concat([
-              el("span", { style: "font-weight:600;word-break:break-all;margin-left:4px;", text: it.label }),
-            ])),
-            el("div", { class: "muted", style: "font-size:11px;margin-top:2px;word-break:break-all;font-family:monospace;", text: it.key }),
-            el("div", { class: "muted", style: "font-size:12px;margin-top:2px;", text: it.description }),
-            el("div", { style: "margin-top:6px;max-width:320px;" }, [control]),
+        list.appendChild(el("div", { class: "list-item stack" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name wrap" }, [el("span", { text: it.label })].concat(badges)),
+            el("div", { class: "mono muted", text: it.key }),
+            el("div", { class: "note", text: it.description }),
+            el("div", { class: "value" }, [control]),
           ]),
-          el("div", { class: "row" }, actions),
+          el("div", { class: "actions" }, actions),
         ]));
       });
     }
@@ -5186,21 +4330,18 @@ _WIDGET_HTML = r"""<!doctype html>
     function loadSettings() {
       api("/widget/api/admin/settings").then((data) => {
         allItems = data.settings;
-        banner.style.display = data.overrides_enabled ? "none" : "";
+        banner.classList.toggle("hidden", !!data.overrides_enabled);
         banner.textContent = data.overrides_enabled ? "" :
-          "Database setting overrides are disabled for this deployment (bridge.allow_db_setting_overrides: false) -- every setting below is config.yaml only.";
+          "Database setting overrides are disabled for this deployment (bridge.allow_db_setting_overrides: false): every setting below is config.yaml only.";
         const sections = Array.from(new Set(allItems.map((it) => it.section))).sort();
-        sectionSelect.innerHTML = "";
-        sectionSelect.appendChild(el("option", { value: "all", text: "All sections" }));
-        sections.forEach((s) => sectionSelect.appendChild(el("option", { value: s, text: s })));
-        sectionSelect.addEventListener("change", renderList);
+        sectionSelect.setOptions([{ value: "all", label: "All sections" }].concat(sections));
         renderList();
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
     }
 
     filterInput.addEventListener("input", renderList);
 
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Settings" }),
       el("div", { class: "sub", text: "Every bridge setting, documented here whether or not it can be changed from this page." }),
       banner,
@@ -5210,56 +4351,6 @@ _WIDGET_HTML = r"""<!doctype html>
     ]));
 
     loadSettings();
-  }
-
-  // Visible text is back (the `icon` argument every call site passes is
-  // now unused -- left in place rather than touching every one of these
-  // call sites again) -- every button still carries its own label as a
-  // title/aria-label tooltip too, from the icon-only pass this replaces.
-  function primaryButton(icon, title, handler) {
-    return el("button", { class: "primary", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function plainButton(icon, title, handler) {
-    return el("button", { onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function dangerButton(icon, title, handler) {
-    return el("button", { class: "danger", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-  function toggleButton(icon, title, on, handler) {
-    return el("button", { class: on ? "toggle-on" : "", onclick: handler, title: title, "aria-label": title, text: title });
-  }
-
-  // Replaces window.confirm() for a destructive action's click handler --
-  // confirmed live 2026-10-24 that a native confirm() dialog produces NO
-  // visible prompt and NO subsequent request at all when the widget runs
-  // inside Haven Desktop's iframe (sandboxed without allow-modals, the
-  // standard reason an embedded widget can't use blocking browser dialogs
-  // -- every OTHER confirm()-gated button in this file had the exact same
-  // silent-no-op bug, not just the one reported). Clicking the trigger
-  // button disables it and inserts an inline "message [Yes] [Cancel]" row
-  // right after it instead of blocking on a native dialog; "Yes" runs
-  // `run(btn)` (expected to handle its own busy-state via doAction/
-  // profileAction, which already disable+relabel btn while in flight).
-  function withConfirm(message, run) {
-    return (e) => {
-      const btn = e.target;
-      if (btn.dataset.confirmPending === "1") return;
-      btn.dataset.confirmPending = "1";
-      btn.disabled = true;
-      const row = el("div", { class: "confirm-row" }, [
-        el("span", { class: "muted", text: message }),
-        dangerButton("\u{2713}", "Yes", () => {
-          row.remove();
-          Promise.resolve(run(btn)).finally(() => { delete btn.dataset.confirmPending; });
-        }),
-        plainButton("\u{2715}", "Cancel", () => {
-          row.remove();
-          btn.disabled = false;
-          delete btn.dataset.confirmPending;
-        }),
-      ]);
-      btn.insertAdjacentElement("afterend", row);
-    };
   }
 
   // Whatever's specific to the room the widget happens to be embedded in
@@ -5273,45 +4364,45 @@ _WIDGET_HTML = r"""<!doctype html>
     const kind = ctx.room.kind;
     const r = ctx.room;
     if (kind === "profile") {
-      const card = el("div", { class: "card" }, [el("h2", { text: "This room: your profile" })]);
+      const card = el("div", { class: "section" }, [el("h2", { text: "This room: your profile" })]);
       if (r.is_owner) {
         card.appendChild(el("div", { class: "row" }, [
-          plainButton("\u{1F501}", "Replace this room", withConfirm(
+          plainButton("Replace this room", withConfirm(
             "Create a fresh replacement room and retire this one?",
             (btn) => doAction("/widget/api/replace_room", {}, btn)
           )),
-          dangerButton("\u{2702}\u{FE0F}", "Unlink profile", withConfirm(
+          dangerButton("Unlink profile", withConfirm(
             "Detach this room from your identity? You can relink later.",
             (btn) => doAction("/widget/api/unlink_profile", {}, btn)
           )),
-          dangerButton("\u{1F5D1}\u{FE0F}", "Delete profile", withConfirm(
+          dangerButton("Delete profile", withConfirm(
             "Permanently delete your fediverse identity and notify followers? This cannot be undone.",
             (btn) => doAction("/widget/api/delete_profile", {}, btn)
           )),
         ]));
       } else {
         card.appendChild(el("div", { class: "row" }, [
-          plainButton("\u{1F517}", "Link this room to my profile", (e) => doAction("/widget/api/link_profile", {}, e.target)),
+          plainButton("Link this room to my profile", (e) => doAction("/widget/api/link_profile", {}, e.target)),
         ]));
       }
       app.appendChild(card);
     } else if (kind === "remote_actor") {
-      const card = el("div", { class: "card" }, [
+      const card = el("div", { class: "section" }, [
         el("h2", { text: "This room: " + (r.display_name || "Fediverse account") }),
         el("div", { class: "row" }, [
-          plainButton("\u{1F441}\u{FE0F}", "View full profile", () => openAccountProfile(r.actor_id)),
-          r.is_following ? el("span", { class: "badge", text: "Following" }) : null,
+          plainButton("View full profile", () => openAccountProfile(r.actor_id)),
+          r.is_following ? badge("Following", true) : null,
         ].filter(Boolean)),
       ]);
       const backfillRow = el("div", { class: "row" }, [
-        primaryButton("\u{2B07}\u{FE0F}", "Backfill latest " + ctx.backfill_default_count + " posts", (e) => doAction("/widget/api/backfill", {}, e.target)),
+        primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", (e) => doAction("/widget/api/backfill", {}, e.target)),
       ]);
       if (ctx.is_admin) {
         const countInput = el("input", { type: "number", min: "1", placeholder: "custom count" });
         backfillRow.appendChild(countInput);
-        backfillRow.appendChild(plainButton("\u{2B07}\u{FE0F}", "Backfill custom amount", (e) =>
+        backfillRow.appendChild(plainButton("Backfill custom amount", (e) =>
           doAction("/widget/api/backfill", { count: parseInt(countInput.value || "0", 10) }, e.target)));
-        backfillRow.appendChild(plainButton("\u{1F501}", "Replace this room", withConfirm(
+        backfillRow.appendChild(plainButton("Replace this room", withConfirm(
           "Create a fresh replacement room for this account and retire this one?",
           (btn) => doAction("/widget/api/replace_room", {}, btn)
         )));
@@ -5319,18 +4410,18 @@ _WIDGET_HTML = r"""<!doctype html>
       card.appendChild(backfillRow);
       app.appendChild(card);
     } else if (kind === "dm" || kind === "chat") {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: " + (kind === "dm" ? "Direct message" : "Chat") }),
         el("div", { class: "row" }, [
-          plainButton("\u{1F507}", "Mute", (e) => doAction("/widget/api/mute", {}, e.target)),
-          dangerButton("\u{1F6AB}", "Block", withConfirm(
+          plainButton("Mute", (e) => doAction("/widget/api/mute", {}, e.target)),
+          dangerButton("Block", withConfirm(
             "Block this account?",
             (btn) => doAction("/widget/api/block", {}, btn)
           )),
         ]),
       ]));
     } else if (kind === "notifications") {
-      app.appendChild(el("div", { class: "card" }, [
+      app.appendChild(el("div", { class: "section" }, [
         el("h2", { text: "This room: Notifications" }),
         el("div", { class: "sub", text: "Your Fediverse Notifications DM with the bridge bot -- nothing to configure here." }),
       ]));
@@ -5353,30 +4444,27 @@ _WIDGET_HTML = r"""<!doctype html>
   function showConnectErrorState(message) {
     const app = document.getElementById("app");
     app.innerHTML = "";
-    app.appendChild(el("div", { class: "card" }, [
+    app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Couldn't connect" }),
       el("div", { class: "sub", text: message }),
-      el("div", { class: "row" }, [primaryButton("\u{1F504}", "Retry", () => start())]),
+      el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
     ]));
   }
 
   function showConnectingState() {
     const app = document.getElementById("app");
     app.innerHTML = "";
-    const cancelBtn = plainButton("\u{2715}", "Cancel", () => {
+    const cancelBtn = plainButton("Cancel", () => {
       startGeneration++;
       showConnectErrorState("Cancelled.");
     });
-    cancelBtn.style.display = "none";
-    app.appendChild(el("div", { class: "spinner" }, [
-      el("div", { text: "Connecting…" }),
-      el("div", { style: "margin-top:12px" }, [cancelBtn]),
-    ]));
+    cancelBtn.classList.add("hidden");
+    app.appendChild(el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]));
     // Not shown immediately -- a normal connection is near-instant, and
     // a button that flashes for a fraction of a second on every load is
     // just noise. Still well before anyone would notice something's
     // actually wrong.
-    setTimeout(() => { cancelBtn.style.display = ""; }, 3000);
+    setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
   }
 
   async function start() {
@@ -5398,31 +4486,14 @@ _WIDGET_HTML = r"""<!doctype html>
     }
   }
 
-  // Shows once scrolled down a little, on any view -- Element/Haven-style
-  // round "^" button, independent of whichever tab/profile/thread is
-  // currently showing.
-  (function initScrollTopButton() {
-    const btn = document.getElementById("scroll-top-btn");
-    if (!btn) return;
-    btn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-    window.addEventListener("scroll", () => {
-      btn.classList.toggle("visible", window.scrollY > 300);
-    });
-  })();
-
-  // Opens the mobile full-page nav menu (see the #shell.mobile-menu-open
-  // CSS) -- a static, always-present button (hidden below the mobile
-  // breakpoint via CSS alone), same wiring convention as scroll-top-btn
-  // just above: one listener attached once here, not recreated by render().
-  (function initMobileMenuButton() {
-    const btn = document.getElementById("mobile-menu-btn");
-    if (!btn) return;
-    btn.addEventListener("click", () => { mobileMenuOpen = true; render(); });
-  })();
+  let collapsedBefore = false;
+  try { collapsedBefore = localStorage.getItem("fediverse-bridge-sidebar-collapsed") === "1"; } catch (e) {}
+  initSidebar("fediverse-bridge-sidebar-width", collapsedBefore);
+  initFloatingButtons(() => { mobileMenuOpen = true; render(); });
 
   start();
 })();
 </script>
 </body>
 </html>
-"""
+""")

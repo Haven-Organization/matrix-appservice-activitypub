@@ -410,6 +410,7 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
                     ),
                 ),
                 "handle": booster.get("acct") or "",
+                "avatar_url": booster.get("avatar") or booster.get("avatar_static"),
             }
             if booster is not None else None
         ),
@@ -567,6 +568,7 @@ def _normalize_misskey_note(note: dict[str, Any], *, instance_domain: str) -> di
                 "display_name": booster_name,
                 "display_name_html": _display_name_html(booster_name, _misskey_emoji_map(booster)),
                 "handle": _misskey_handle(booster, instance_domain=instance_domain),
+                "avatar_url": booster.get("avatarUrl") if isinstance(booster.get("avatarUrl"), str) else None,
             }
             if booster is not None else None
         ),

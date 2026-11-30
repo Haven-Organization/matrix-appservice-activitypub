@@ -1,0 +1,671 @@
+
+  // Shared by the three bridges' widgets: see widget_ui/__init__.py. Runs
+  // inside each page's own script, before its screens.
+
+  // -- elements ------------------------------------------------------------
+
+  // A div or span with a click handler also works from the keyboard.
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach((k) => {
+      const value = attrs[k];
+      if (value === undefined || value === null || value === false) return;
+      if (k === "text") node.textContent = value;
+      else if (k === "class") node.className = value;
+      else if (k.indexOf("on") === 0) node.addEventListener(k.slice(2), value);
+      else node.setAttribute(k, value === true ? "" : value);
+    });
+    if (attrs && attrs.onclick && (tag === "div" || tag === "span")) keyboardClick(node);
+    (children || []).forEach((c) => { if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return node;
+  }
+  function keyboardClick(node) {
+    node.setAttribute("tabindex", "0");
+    node.setAttribute("role", "button");
+    node.addEventListener("keydown", (e) => {
+      if (e.target !== node || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      node.click();
+    });
+  }
+
+  function icon(name, extraClass) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("aria-hidden", "true");
+    (ICONS[name] || []).forEach((p) => {
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("d", p[0]);
+      if (p[1]) { path.setAttribute("fill-rule", "evenodd"); path.setAttribute("clip-rule", "evenodd"); }
+      svg.appendChild(path);
+    });
+    const holder = el("span", { class: "icon" + (extraClass ? " " + extraClass : "") });
+    holder.appendChild(svg);
+    return holder;
+  }
+
+  // An <img> for url, or an initial-letter circle when there is none or it
+  // fails to load.
+  function avatarEl(url, label, extraClass, onclick) {
+    const cls = "avatar" + (extraClass ? " " + extraClass : "");
+    const initial = ((label || "").trim().charAt(0) || "?").toUpperCase();
+    const fallback = () => el("div", { class: cls + " avatar-fallback", text: initial, onclick: onclick });
+    if (!url) return fallback();
+    const img = el("img", { class: cls, src: url, alt: "", onclick: onclick });
+    img.addEventListener("error", () => { img.replaceWith(fallback()); }, { once: true });
+    return img;
+  }
+
+  // Server-made HTML, its links opening outside the widget's frame.
+  function setHtml(node, html) {
+    node.innerHTML = html || "";
+    node.querySelectorAll("a[href]:not([target])").forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
+    return node;
+  }
+
+  // A display name that may carry inline custom emoji as HTML.
+  function nameNode(tag, cls, plain, nameHtml, onclick) {
+    const node = el(tag, { class: cls, onclick: onclick });
+    if (nameHtml) node.innerHTML = nameHtml; else node.textContent = plain;
+    return node;
+  }
+
+  // The colors Element gives names, picked the way Haven does.
+  function nameColorClass(id) {
+    let sum = 0;
+    for (let i = 0; i < (id || "").length; i++) sum += id.charCodeAt(i);
+    return "name-" + (sum % 6 + 1);
+  }
+
+  // -- buttons ---------------------------------------------------------------
+
+  function button(kind, title, handler) {
+    return el("button", { class: "btn" + (kind ? " " + kind : ""), type: "button", onclick: handler, title: title, text: title });
+  }
+  function primaryButton(title, handler) { return button("primary", title, handler); }
+  function plainButton(title, handler) { return button("", title, handler); }
+  function dangerButton(title, handler) { return button("danger", title, handler); }
+  function small(node) { node.classList.add("small"); return node; }
+  function linkButton(title, href) {
+    return el("a", { class: "btn", text: title, title: title, href: href, target: "_blank", rel: "noopener" });
+  }
+  function iconButton(name, title, handler, extraClass) {
+    return el("button", { class: "icon-btn" + (extraClass ? " " + extraClass : ""), type: "button", title: title, "aria-label": title, onclick: handler }, [icon(name)]);
+  }
+  function copyButton(text, title) {
+    return iconButton("copy", title, () => { try { navigator.clipboard.writeText(text); toast("Copied.", true); } catch (e) {} });
+  }
+
+  // Asks inline before running run(btn): the widget's frame is sandboxed, so
+  // the browser's own confirm() does nothing there.
+  function withConfirm(message, run) {
+    return (e) => {
+      const btn = e.currentTarget;
+      if (btn.dataset.confirmPending === "1") return;
+      btn.dataset.confirmPending = "1";
+      btn.disabled = true;
+      const yes = small(dangerButton("Yes", () => {
+        row.remove();
+        Promise.resolve(run(btn)).finally(() => { delete btn.dataset.confirmPending; });
+      }));
+      const row = el("div", { class: "confirm-row" }, [
+        el("span", { class: "muted", text: message }),
+        small(plainButton("Cancel", () => {
+          row.remove();
+          btn.disabled = false;
+          delete btn.dataset.confirmPending;
+        })),
+        yes,
+      ]);
+      (btn.closest(".list-item") || btn.closest(".row, .profile-top") || btn).insertAdjacentElement("afterend", row);
+      yes.focus();
+    };
+  }
+
+  // -- switches, checkboxes, fields --------------------------------------------
+
+  let controlIds = 0;
+  function controlRow(cls, label, help, on, disabled, onchange) {
+    const id = "control-" + (++controlIds);
+    const input = el("input", { type: "checkbox", id: id, checked: on ? "checked" : null, disabled: disabled ? "disabled" : null });
+    if (cls === "switch") input.setAttribute("role", "switch");
+    const ui = el("span", { class: "ui" }, cls === "check" ? [icon("check").firstChild] : []);
+    if (onchange) input.addEventListener("change", () => onchange(input.checked, input));
+    const row = el("div", { class: "control-row" }, [
+      el("span", { class: cls }, [input, ui]),
+      label ? el("div", { class: "grow" }, [
+        el("label", { for: id, text: label }),
+        help ? el("div", { class: "help", text: help }) : null,
+      ]) : null,
+    ]);
+    row.input = input;
+    return row;
+  }
+  // onchange(checked, input). Returns the row, whose .input is the checkbox.
+  function toggleRow(label, help, on, onchange, disabled) { return controlRow("switch", label, help, on, disabled, onchange); }
+  function checkRow(label, on, onchange, disabled) { return controlRow("check", label, "", on, disabled, onchange); }
+
+  // An input with its label on the border, as in Element's dialogs.
+  function field(label, input) {
+    if (!input.id) input.id = "control-" + (++controlIds);
+    if (!input.placeholder) input.placeholder = " ";
+    return el("div", { class: "field" }, [input, el("label", { for: input.id, text: label })]);
+  }
+  function searchField(placeholder, onsubmit) {
+    const input = el("input", { type: "text", placeholder: placeholder, "aria-label": placeholder });
+    if (onsubmit) input.addEventListener("keydown", (e) => { if (e.key === "Enter") onsubmit(); });
+    const node = el("div", { class: "search-field" }, [input, iconButton("search", "Search", () => { if (onsubmit) onsubmit(); else input.focus(); })]);
+    node.input = input;
+    return node;
+  }
+  function errorBox() {
+    const node = el("div", { class: "form-error hidden", role: "alert" });
+    node.show = (message) => { node.textContent = message; node.classList.remove("hidden"); };
+    node.hide = () => node.classList.add("hidden");
+    return node;
+  }
+
+  // -- dropdown -------------------------------------------------------------------
+
+  // Element's dropdown. options: [{value, label, note, separated, heading}]
+  // (a heading is a title shown above that option). The node
+  // it returns has .value, .disabled, setOptions() and fires "change". With
+  // an option's action, picking it calls that and leaves the value alone.
+  function dropdown(options, value, onchange, label) {
+    const node = el("div", { class: "dropdown" });
+    const text = el("span", { class: "text" });
+    const btn = el("button", { class: "dropdown-btn", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": label }, [text, icon("chevron-down")]);
+    node.appendChild(btn);
+    let opts = [], current, menu = null, highlighted = 0;
+
+    function show() {
+      const found = opts.find((o) => o.value === current);
+      text.textContent = found ? found.label : (current || "");
+      btn.title = text.textContent;
+    }
+    function close(refocus) {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      btn.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", closeNow);
+      window.removeEventListener("scroll", onScroll, true);
+      if (refocus) btn.focus();
+    }
+    function closeNow() { close(false); }
+    function onScroll(e) { if (menu && !menu.contains(e.target)) close(false); }
+    function outside(e) { if (!node.contains(e.target) && !menu.contains(e.target)) close(false); }
+    function highlight(i) {
+      if (!opts.length) return;
+      highlighted = (i + opts.length) % opts.length;
+      const items = [...menu.querySelectorAll("[role=option]")];
+      items.forEach((li, n) => li.classList.toggle("current", n === highlighted));
+      items[highlighted].scrollIntoView({ block: "nearest" });
+    }
+    function pick(o) {
+      close(true);
+      if (o.action) { o.action(); return; }
+      if (o.value === current) return;
+      current = o.value;
+      show();
+      node.dispatchEvent(new Event("change"));
+      if (onchange) onchange(current, node);
+    }
+    function open() {
+      if (menu || btn.disabled) return;
+      menu = el("ul", { class: "dropdown-menu", role: "listbox" });
+      opts.forEach((o, i) => {
+        if (o.heading) menu.appendChild(el("li", { class: "heading", role: "presentation", text: o.heading }));
+        menu.appendChild(el("li", {
+        role: "option", "aria-selected": o.value === current ? "true" : "false", class: o.separated ? "separated" : "",
+        onclick: () => pick(o), onmouseenter: () => highlight(i),
+      }, [
+        el("span", { class: "text", text: o.label }),
+        o.note ? el("span", { class: "note", text: o.note }) : null,
+        o.value === current ? icon("check", "push") : null,
+      ]));
+      });
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < Math.min(menu.scrollHeight, 200) && above > below;
+      menu.style.maxHeight = Math.min(up ? above : below, 360) + "px";
+      menu.style.minWidth = r.width + "px";
+      menu.style.maxWidth = "calc(100vw - 16px)";
+      menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - Math.max(menu.offsetWidth, r.width) - 8)) + "px";
+      if (up) menu.style.bottom = (window.innerHeight - r.top + 2) + "px";
+      else menu.style.top = (r.bottom + 2) + "px";
+      btn.setAttribute("aria-expanded", "true");
+      highlight(Math.max(0, opts.findIndex((o) => o.value === current)));
+      document.addEventListener("pointerdown", outside, true);
+      window.addEventListener("resize", closeNow);
+      window.addEventListener("scroll", onScroll, true);
+    }
+    btn.addEventListener("click", () => { if (menu) close(true); else open(); });
+    btn.addEventListener("keydown", (e) => {
+      if (!menu) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(); }
+        return;
+      }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+      else if (e.key === "Tab") close(false);
+      else if (e.key === "ArrowDown") { e.preventDefault(); highlight(highlighted + 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); highlight(highlighted - 1); }
+      else if (e.key === "Home") { e.preventDefault(); highlight(0); }
+      else if (e.key === "End") { e.preventDefault(); highlight(opts.length - 1); }
+      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (opts[highlighted]) pick(opts[highlighted]); }
+      else if (e.key.length === 1) {
+        const found = opts.findIndex((o, i) => i > highlighted && o.label.toLowerCase().startsWith(e.key.toLowerCase()));
+        const first = opts.findIndex((o) => o.label.toLowerCase().startsWith(e.key.toLowerCase()));
+        if (found !== -1 || first !== -1) highlight(found !== -1 ? found : first);
+      }
+    });
+    Object.defineProperty(node, "value", { get: () => current, set: (v) => { current = v; show(); } });
+    Object.defineProperty(node, "disabled", { get: () => btn.disabled, set: (v) => { btn.disabled = v; } });
+    node.setOptions = (list) => {
+      opts = list.map((o) => (typeof o === "string" ? { value: o, label: o } : o));
+      if (!opts.some((o) => o.value === current) && opts.length) current = opts[0].value;
+      show();
+    };
+    current = value;
+    node.setOptions(options);
+    return node;
+  }
+
+  // -- tabs ---------------------------------------------------------------------------
+
+  // items: [{label, icon, active, onclick}]
+  function pillTabs(items) {
+    return el("div", { class: "pill-tabs", role: "tablist" }, items.map((t) => el("button", {
+      class: "pill-tab" + (t.active ? " active" : ""), type: "button", role: "tab", "aria-selected": t.active ? "true" : "false", onclick: t.onclick,
+    }, [t.icon ? icon(t.icon) : null, el("span", { text: t.label })])));
+  }
+  function lineTabs(items) {
+    return el("div", { class: "line-tabs", role: "tablist" }, items.map((t) => el("button", {
+      class: "line-tab" + (t.active ? " active" : ""), type: "button", role: "tab", "aria-selected": t.active ? "true" : "false", text: t.label, onclick: t.onclick,
+    })));
+  }
+
+  // -- sections, rows, tiles ---------------------------------------------------------------
+
+  function section(title, children) {
+    return el("div", { class: "section" }, [title ? el("h2", { text: title }) : null].concat(children || []));
+  }
+  function sectionHead(title, actions) {
+    return el("div", { class: "section-head" }, [el("h2", { text: title }), el("div", { class: "row nowrap" }, actions)]);
+  }
+  function badge(text, accent) { return el("span", { class: "badge" + (accent ? " accent" : ""), text: text }); }
+  // Haven's group tile: banner, overlapping avatar, name, handle, a footer.
+  function tile(e, onclick) {
+    const node = el("div", { class: "tile" + (onclick ? "" : " static"), onclick: onclick ? (ev) => { if (!ev.target.closest("a, button")) onclick(ev); } : null }, [
+      el("div", { class: "tile-banner" }),
+      avatarEl(e.avatar, e.name),
+      el("div", { class: "tile-info" }, [
+        el("div", { class: "name", text: e.name, title: e.name }),
+        e.handle ? el("div", { class: "handle", text: e.handle, title: e.handle }) : null,
+        el("div", { class: "foot" }, [el("span", { text: e.foot || "" }), e.action || null]),
+      ]),
+    ]);
+    if (e.banner) node.firstChild.style.backgroundImage = 'url("' + encodeURI(e.banner) + '")';
+    return node;
+  }
+
+  // -- toast ------------------------------------------------------------------------------------
+
+  function toast(message, ok) {
+    const node = document.getElementById("toast");
+    node.textContent = "";
+    node.appendChild(icon(ok ? "check-circle-solid" : "error-solid"));
+    node.appendChild(el("span", { text: message }));
+    node.className = "toast " + (ok ? "ok" : "err");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { node.className = "toast"; }, 4000);
+  }
+
+  // -- dialogs --------------------------------------------------------------------------------------
+
+  let modalReturnFocus = null, modalKeys = null;
+
+  // A dialog's body: title, close button, and what's appended after.
+  function modalBody(title, wide) {
+    return el("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": title }, [
+      el("div", { class: "modal-head" }, [el("h2", { text: title })]),
+      iconButton("close", "Close", closeModal, "modal-close"),
+    ]);
+  }
+  function modalActions(buttons) { return el("div", { class: "row modal-actions" }, buttons); }
+  function openModal(body) {
+    const returnTo = modalReturnFocus || document.activeElement;
+    closeModal();
+    modalReturnFocus = returnTo;
+    // Labels on the fields' borders, from their placeholders.
+    body.querySelectorAll("input[type=text], input[type=password], input[type=number], textarea").forEach((input) => {
+      if (!input.placeholder.trim() || input.closest(".field, .search-field")) return;
+      const slot = document.createComment("");
+      input.replaceWith(slot);
+      const label = input.placeholder;
+      input.placeholder = " ";
+      slot.replaceWith(field(label, input));
+    });
+    const backdrop = el("div", { id: "modal-backdrop", class: "modal-backdrop" }, [el("div", { class: "modal-glass" }, [body])]);
+    backdrop.addEventListener("pointerdown", (e) => { if (e.target === backdrop || e.target === backdrop.firstChild) closeModal(); });
+    // On the document: a button that disables itself loses the focus.
+    modalKeys = (e) => {
+      if (e.key === "Escape" && !document.querySelector(".dropdown-menu")) { e.preventDefault(); closeModal(); return; }
+      if (e.key !== "Tab") return;
+      const all = [...backdrop.querySelectorAll("a[href], button, input, select, textarea, [tabindex='0']")].filter((n) => !n.disabled && n.offsetParent !== null);
+      if (!all.length) return;
+      const first = all[0], last = all[all.length - 1];
+      const outside = !backdrop.contains(document.activeElement);
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === body || outside)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || outside)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", modalKeys);
+    body.setAttribute("tabindex", "-1");
+    document.body.appendChild(backdrop);
+    document.body.style.overflow = "hidden";
+    body.focus();
+  }
+  function closeModal() {
+    const existing = document.getElementById("modal-backdrop");
+    if (!existing) return;
+    existing.remove();
+    document.removeEventListener("keydown", modalKeys);
+    document.body.style.overflow = "";
+    const returnTo = modalReturnFocus;
+    modalReturnFocus = null;
+    if (returnTo && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
+  }
+
+  // -- pages ------------------------------------------------------------------------------------------
+
+  // A page that reaches the column's edges, with Haven's "← Back" bar.
+  function bleedPage(onBack) {
+    return el("div", { class: "bleed" + (onBack ? "" : " no-back") }, [
+      onBack ? el("div", { class: "back-bar" }, [el("button", { type: "button", text: "← Back", onclick: onBack })]) : null,
+    ]);
+  }
+  function loadingNote(text) { return el("div", { class: "pad muted", text: text || "Loading…" }); }
+
+  function imageEditButton(title, onFile) {
+    const file = el("input", { type: "file", accept: "image/*", class: "hidden" });
+    file.addEventListener("change", () => { if (file.files[0]) onFile(file.files[0]); });
+    return el("div", {}, [
+      el("button", { class: "edit-btn", type: "button", title: title, "aria-label": title, onclick: () => file.click() }, [icon("edit")]),
+      file,
+    ]);
+  }
+  // Haven's profile header. p: {banner, onBanner, avatar, onAvatar, name,
+  // nameHtml, handle, id (a key or DID under it), top: [nodes], bio (HTML)
+  // or bioText, extra: [nodes]}
+  function profileHeader(p) {
+    const banner = el("div", { class: "profile-banner-wrap" }, [
+      p.banner ? el("img", { class: "profile-banner-img", src: p.banner, alt: "" }) : null,
+      p.onBanner ? imageEditButton("Change banner", p.onBanner) : null,
+    ]);
+    const bio = p.bio || p.bioText ? el("div", { class: "profile-bio" }) : null;
+    if (p.bio) setHtml(bio, p.bio);
+    else if (bio) { bio.textContent = p.bioText; bio.classList.add("plain"); }
+    const handles = [[p.handle, "Copy handle", ""], [p.id, "Copy ID", "mono"]].filter((h) => h[0]).map((h) =>
+      el("div", { class: "profile-handle" }, [el("span", { class: h[2], text: h[0] }), copyButton(h[0], h[1])]));
+    return el("div", {}, [
+      banner,
+      el("div", { class: "profile-header" }, [
+        el("div", { class: "profile-avatar-wrap" }, [avatarEl(p.avatar, p.name, "profile-avatar"), p.onAvatar ? imageEditButton("Change avatar", p.onAvatar) : null]),
+        p.top && p.top.length ? el("div", { class: "profile-top" }, p.top) : null,
+        nameNode("div", "profile-name", p.name, p.nameHtml),
+      ].concat(handles, [bio], (p.extra || []).length ? [el("div", { class: "profile-extra" }, p.extra)] : [])),
+    ]);
+  }
+
+  // -- posts -------------------------------------------------------------------------------------------
+
+  function timeAgo(iso) {
+    if (!iso) return "";
+    const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (diff < 60) return "just now";
+    if (diff < 3600) return Math.floor(diff / 60) + "m";
+    if (diff < 86400) return Math.floor(diff / 3600) + "h";
+    if (diff < 86400 * 7) return Math.floor(diff / 86400) + "d";
+    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  }
+  function fullDateTime(iso) {
+    if (!iso) return "";
+    try {
+      return new Date(iso).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" });
+    } catch (e) {
+      return new Date(iso).toString();
+    }
+  }
+  function skeletonCard() {
+    const line = (width) => { const n = el("div", { class: "skel" }); n.style.width = width; return n; };
+    return el("div", { class: "skel-card" }, [
+      el("div", { class: "avatar skel" }),
+      el("div", { class: "skel-lines" }, [line("40%"), line("90%"), line("65%")]),
+    ]);
+  }
+
+  // Up to four attachments, as Haven shows one: full width over a blurred
+  // copy of itself. Several share a two-column grid.
+  // items: [{type, url, full, description, poster}]. A "video-link" is a
+  // still that links to its video.
+  function mediaNodes(items) {
+    const shown = (items || []).slice(0, 4);
+    const image = (m) => el("a", { href: m.full || m.url, target: "_blank", rel: "noopener" }, [
+      el("img", { src: m.url, alt: m.description || "", loading: "lazy" }),
+      m.type === "video-link" ? el("span", { class: "play" }, [icon("play")]) : null,
+    ]);
+    const video = (m) => el("video", { src: m.url, controls: "", preload: "metadata", poster: m.poster });
+    if (!shown.length) return [];
+    if (shown.length === 1) {
+      const m = shown[0];
+      if (m.type === "audio") return [el("audio", { class: "post-audio", src: m.url, controls: "" })];
+      const backdrop = m.type === "video" ? m.poster : m.url;
+      return [el("div", { class: "media-frame" }, [
+        backdrop ? el("div", { class: "media-backdrop" }, [el("img", { src: backdrop, alt: "", loading: "lazy" })]) : null,
+        m.type === "video" ? video(m) : image(m),
+      ])];
+    }
+    return [el("div", { class: "media-grid" }, shown.map((m) =>
+      m.type === "video" ? video(m) : m.type === "audio" ? el("audio", { src: m.url, controls: "" }) : image(m)))];
+  }
+
+  // A quoted post. q: {avatar, name, handle, time, html, onclick}
+  function quoteCard(q) {
+    const content = setHtml(el("div", { class: "post-content" }), q.html);
+    return el("div", { class: "embed clickable", onclick: (e) => { e.stopPropagation(); q.onclick(); } }, [
+      el("div", { class: "embed-header" }, [
+        avatarEl(q.avatar, q.name, "sm"),
+        el("span", { class: "name", text: q.name }),
+        el("span", { class: "handle", text: q.handle }),
+        el("span", { class: "handle push", text: timeAgo(q.time) }),
+      ]),
+      content,
+    ]);
+  }
+  // A link's preview. x: {url, title, description, thumb}
+  function linkCard(x) {
+    let host = "";
+    try { host = new URL(x.url).hostname; } catch (e) {}
+    return el("a", { class: "embed link-card", href: x.url, target: "_blank", rel: "noopener" }, [
+      x.thumb ? el("img", { src: x.thumb, alt: "", loading: "lazy" }) : null,
+      el("span", { class: "host", text: host }),
+      el("span", { class: "title", text: x.title || x.url }),
+      x.description ? el("span", { class: "description", text: x.description }) : null,
+    ]);
+  }
+
+  function relationLine(glyph, verb, name, nameHtml, rest, onclick) {
+    const text = el("span", {}, [verb + (name || nameHtml ? " " : "")]);
+    if (name || nameHtml) text.appendChild(nameNode("strong", "", name, nameHtml));
+    if (rest) text.appendChild(document.createTextNode(rest));
+    return el("div", { class: "relation", onclick: onclick ? (e) => { e.stopPropagation(); onclick(); } : null }, [glyph + " ", text]);
+  }
+
+  // One post card. p: {avatar, name, nameHtml, handle, onAuthor, time, url,
+  // openTitle, relations: [nodes], html, media, counts: [{icon, count,
+  // title}], reactions: [{name, url, count}], actions: [nodes], focused,
+  // repostedBy: {avatar, name, nameHtml, handle, onclick}, embeds: [nodes],
+  // onOpen}
+  function postCard(p) {
+    const stop = (fn) => fn && ((e) => { e.stopPropagation(); fn(); });
+    const who = p.repostedBy || p;
+    const whoClick = stop(p.repostedBy ? p.repostedBy.onclick : p.onAuthor);
+    const right = el("div", { class: "post-header-right" });
+    if (!p.focused && p.time) {
+      right.appendChild(p.url
+        ? el("a", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time), href: p.url, target: "_blank", rel: "noopener" })
+        : el("span", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time) }));
+    }
+    if (p.url) right.appendChild(iconButton("pop-out", p.openTitle || "Open", (e) => { e.stopPropagation(); window.open(p.url, "_blank", "noopener"); }));
+    const header = el("div", { class: "post-header" }, [
+      avatarEl(who.avatar, who.name, whoClick ? "clickable" : "", whoClick),
+      el("div", { class: "post-sender" }, [
+        nameNode("span", "name " + nameColorClass(who.handle || who.name) + (whoClick ? " clickable" : ""), who.name, who.nameHtml, whoClick),
+        who.handle ? el("span", { class: "handle" + (whoClick ? " clickable" : ""), text: who.handle, title: who.handle, onclick: whoClick }) : null,
+      ]),
+      right,
+    ]);
+    const content = setHtml(el("div", { class: "post-content" }), p.html);
+    const inner = [].concat(p.relations || [], [content], mediaNodes(p.media), p.embeds || []);
+    const children = [header];
+    if (p.repostedBy) {
+      children.push(relationLine("\u{1F501}", "reposted", p.name, p.nameHtml, "'s post", p.onOpen));
+      children.push(el("div", { class: "embed" }, [
+        el("div", { class: "embed-header" }, [
+          avatarEl(p.avatar, p.name, "sm" + (p.onAuthor ? " clickable" : ""), stop(p.onAuthor)),
+          nameNode("span", "name" + (p.onAuthor ? " clickable" : ""), p.name, p.nameHtml, stop(p.onAuthor)),
+          p.handle ? el("span", { class: "handle" + (p.onAuthor ? " clickable" : ""), text: p.handle, title: p.handle, onclick: stop(p.onAuthor) }) : null,
+        ]),
+      ].concat(inner)));
+    } else {
+      children.push(...inner);
+    }
+    if (p.focused && p.time) children.push(el("div", { class: "post-time-full", text: fullDateTime(p.time) }));
+    if (p.reactions && p.reactions.length) {
+      children.push(el("div", { class: "post-reactions" }, p.reactions.map((r) => el("span", { class: "reaction-chip", title: r.name }, [
+        r.url ? el("img", { class: "emoji", src: r.url, alt: r.name }) : document.createTextNode(r.name),
+        el("span", { text: String(r.count) }),
+      ]))));
+    }
+    children.push(el("div", { class: "post-actions" }, (p.counts || []).map((c) => el("span", { class: "post-action", title: c.title + ": " + (c.count || 0) }, [
+      icon(c.icon), c.count ? el("span", { text: String(c.count) }) : null,
+    ])).concat(p.actions || [])));
+    const card = el("article", { class: "post-card" + (p.focused ? " focused" : "") }, children);
+    if (p.onOpen && !p.focused) {
+      card.classList.add("open-thread");
+      card.setAttribute("tabindex", "0");
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("a, button, video, audio, input, .clickable, .relation")) return;
+        if (String(window.getSelection())) return;
+        p.onOpen();
+      });
+      card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) p.onOpen(); });
+    }
+    return card;
+  }
+  function postAction(iconName, label, title, handler) {
+    return el("button", { class: "post-action push", type: "button", title: title, "aria-label": title, onclick: (e) => { e.stopPropagation(); handler(e); } }, [icon(iconName), el("span", { text: label })]);
+  }
+  function postActionLink(label, href) {
+    return el("a", { class: "post-action on push", text: label, href: href, target: "_blank", rel: "noopener" });
+  }
+
+  // A thread, laid out as Haven's: ancestors joined by a line, the focused
+  // post, then each reply (with the author's answer to it, if any).
+  // Each part is an already made post card.
+  function threadLayout(ancestors, focus, replies) {
+    const node = el("div", { class: "flat" });
+    if (ancestors.length) node.appendChild(el("div", { class: "thread-line" }, ancestors));
+    node.appendChild(el("div", { class: ancestors.length ? "thread-stub" : "" }, [focus]));
+    if (replies.length) {
+      node.appendChild(el("div", { class: "thread-replies" }, replies.map((r) => el("div", { class: "thread-reply" }, r.answer
+        ? [el("div", { class: "thread-line" }, [r.post]), el("div", { class: "thread-stub" }, [r.answer])]
+        : [r.post]))));
+    }
+    return node;
+  }
+
+  // -- sidebar ----------------------------------------------------------------------------------------------
+
+  const SIDEBAR_MAX = 240, SIDEBAR_MIN = 72, SIDEBAR_NARROW = 120;
+
+  function navItem(iconName, label, active, onclick, extraClass) {
+    return el("button", {
+      class: "nav-item" + (active ? " active" : "") + (extraClass ? " " + extraClass : ""), type: "button", title: label,
+      "aria-current": active ? "page" : null, onclick: onclick,
+    }, [icon(iconName), el("span", { class: "label", text: label })]);
+  }
+  function identityCard(avatar, name, handle, onclick, chevron) {
+    return el("button", { class: "identity-card", type: "button", title: handle || name, onclick: onclick || (() => {}) }, [
+      avatar,
+      el("div", { class: "identity-meta" }, [el("div", { class: "name", text: name }), handle ? el("div", { class: "handle", text: handle }) : null]),
+      onclick && handle && chevron !== false ? icon("chevron-down", "chevron") : null,
+    ]);
+  }
+
+  // Drag-to-resize, as Haven's sidebar: 72 to 240px, icons only below 120.
+  function initSidebar(storageKey, collapsedBefore) {
+    const shell = document.getElementById("shell");
+    const sidebar = document.getElementById("sidebar");
+    let width = collapsedBefore ? SIDEBAR_MIN : SIDEBAR_MAX;
+    try {
+      const saved = parseInt(localStorage.getItem(storageKey), 10);
+      if (!isNaN(saved)) width = saved;
+    } catch (e) {}
+    function apply(w) {
+      width = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(w)));
+      sidebar.style.setProperty("--sidebar-width", width + "px");
+      shell.classList.toggle("narrow", width < SIDEBAR_NARROW);
+      handle.setAttribute("aria-valuenow", String(width));
+    }
+    function save() { try { localStorage.setItem(storageKey, String(width)); } catch (e) {} }
+    const handle = el("div", {
+      id: "sidebar-resizer", role: "separator", "aria-orientation": "vertical", "aria-label": "Resize sidebar", tabindex: "0",
+      "aria-valuemin": String(SIDEBAR_MIN), "aria-valuemax": String(SIDEBAR_MAX),
+    });
+    handle.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      shell.classList.add("resizing");
+      const left = sidebar.getBoundingClientRect().left;
+      const move = (ev) => apply(ev.clientX - left);
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        shell.classList.remove("resizing");
+        save();
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+    handle.addEventListener("keydown", (e) => {
+      const step = e.key === "ArrowLeft" ? -24 : e.key === "ArrowRight" ? 24 : 0;
+      if (!step) return;
+      e.preventDefault();
+      apply(width + step);
+      save();
+    });
+    sidebar.appendChild(handle);
+    apply(width);
+  }
+
+  function initFloatingButtons(openMenu) {
+    const top = document.getElementById("scroll-top-btn");
+    top.appendChild(icon("chevron-up"));
+    top.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    window.addEventListener("scroll", () => { top.classList.toggle("visible", window.scrollY > 300); });
+    const menu = document.getElementById("mobile-menu-btn");
+    menu.appendChild(icon("menu"));
+    menu.addEventListener("click", openMenu);
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !document.getElementById("shell").classList.contains("mobile-menu-open")) return;
+      const close = document.querySelector(".menu-close");
+      if (close) close.click();
+    });
+  }
