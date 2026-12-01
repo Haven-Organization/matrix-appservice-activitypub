@@ -448,17 +448,41 @@
     ]);
   }
 
+  function startVideo(m) {
+    const box = el("div", { class: "video-box" });
+    if (m.aspect) box.style.aspectRatio = m.aspect;
+    const still = (message, control) => box.replaceChildren(...[
+      m.poster ? el("img", { src: m.poster, alt: m.description || "", loading: "lazy" }) : null,
+      control,
+      message ? el("span", { class: "video-message" }, [message]) : null,
+    ].filter(Boolean));
+    const fail = () => {
+      still("This video can't be played here. Press play to open it.", el("a", {
+        class: "play", href: m.full, target: "_blank", rel: "noopener", title: "Open the video", "aria-label": "Open the video",
+      }, [icon("play")]));
+    };
+    still(null, el("button", { class: "play", type: "button", title: "Play", "aria-label": "Play video", onclick: () => {
+      const video = el("video", { controls: "", playsinline: "", poster: m.poster, "aria-label": m.description || "Video" });
+      box.replaceChildren(video);
+      video.focus();
+      m.start(video, fail);
+    } }, [icon("play")]));
+    return box;
+  }
+
   // Up to four attachments, as Haven shows one: full width over a blurred
   // copy of itself. Several share a two-column grid.
-  // items: [{type, url, full, description, poster}]. A "video-link" is a
-  // still that links to its video.
+  // items: [{type, url, full, description, poster, aspect, start}]. A video
+  // with a start(video, fail) loads nothing until its play button is pressed:
+  // start then gives the new <video> its source, and calls fail if it can't
+  // be played. full is the page to open instead.
   function mediaNodes(items) {
     const shown = (items || []).slice(0, 4);
     const image = (m) => el("a", { href: m.full || m.url, target: "_blank", rel: "noopener" }, [
       el("img", { src: m.url, alt: m.description || "", loading: "lazy" }),
-      m.type === "video-link" ? el("span", { class: "play" }, [icon("play")]) : null,
     ]);
-    const video = (m) => el("video", { src: m.url, controls: "", preload: "metadata", poster: m.poster });
+    const video = (m) => m.start ? startVideo(m)
+      : el("video", { src: m.url, controls: "", preload: "metadata", poster: m.poster });
     if (!shown.length) return [];
     if (shown.length === 1) {
       const m = shown[0];
