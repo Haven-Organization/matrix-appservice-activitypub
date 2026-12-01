@@ -59,7 +59,7 @@ import re
 import time
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -1087,6 +1087,7 @@ async def _fetch_outbox_page(
 
 _THREAD_MAX_ANCESTORS = 15
 _THREAD_MAX_REPLIES = 15
+_THREAD_MAX_DESCENDANTS = _THREAD_MAX_REPLIES * 4
 _THREAD_MAX_NESTED_CANDIDATES = 3
 
 
@@ -1133,7 +1134,7 @@ async def _fetch_as2_note(request: Request, uri: str) -> dict[str, Any] | None:
         doc = await fetch_actor(request, uri)
     except RemoteActorFetchError:
         return None
-    return _unwrap_activity(doc)
+    return _unwrap_activity(doc) if isinstance(doc, dict) else None
 
 
 async def _fetch_reply_uris(request: Request, note_doc: dict[str, Any]) -> list[str]:
@@ -1194,60 +1195,70 @@ async def _fetch_direct_children(
     return []
 
 
-async def _fetch_context_descendant_pool(request: Request, *, origin_uri: str, fallback_object_id: str) -> list[dict[str, Any]]:
+async def _fetch_context_descendant_pool(
+    request: Request, *, origin_uri: str, fallback_object_id: str, local_id: str = ""
+) -> list[dict[str, Any]]:
     """The whole descendant subtree via the Mastodon-API ``/context``
     endpoint, for when a post's own AS2 ``replies`` collection is empty
-    or absent. Tries the ORIGINAL uri's own last path segment as a
-    Mastodon-API status id directly first -- a Mastodon/Pleroma/Akkoma
-    permalink (``/@user/<id>``, ``/notice/<id>``) literally IS that id in
-    its own URL, which works even when an instance's unauthenticated
-    ``/api/v1/search`` is disabled (confirmed live: blob.cat's Akkoma
-    returns ``{"error":"Not implemented"}`` for search, but
-    ``/api/v1/statuses/<id>/context`` with that same id works fine,
-    unauthenticated, and finds real descendants search alone would have
-    missed entirely). Falls back to ``_discover_mastodon_api_reply_notes``'s
-    own search-based resolution (needed when the uri's last segment isn't
-    a usable id -- an outbox-item URL, for instance) if that direct guess
-    doesn't pan out."""
+    or absent. Tries ``local_id`` first: the instance's own id for the
+    post, which a post opened from a feed comes with and which its uri
+    often doesn't contain (a Pleroma ``/objects/<uuid>``, which poa.st
+    answers with an error). Then the ORIGINAL uri's own last path segment:
+    a Mastodon/Pleroma/Akkoma permalink (``/@user/<id>``, ``/notice/<id>``)
+    literally IS that id in its own URL, which works even when an
+    instance's unauthenticated ``/api/v1/search`` is disabled (confirmed
+    live: blob.cat's Akkoma returns ``{"error":"Not implemented"}`` for
+    search, but ``/api/v1/statuses/<id>/context`` with that same id works
+    fine, unauthenticated, and finds real descendants search alone would
+    have missed entirely). Falls back to
+    ``_discover_mastodon_api_reply_notes``'s own search-based resolution
+    (needed when the uri's last segment isn't a usable id, an outbox-item
+    URL for instance) if neither pans out."""
     http_client = request.app.state.http_client
     parsed = urlparse(origin_uri)
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    candidate_id = origin_uri.rstrip("/").rsplit("/", 1)[-1]
-    if candidate_id:
+
+    async def fetch(status: Any) -> dict[str, Any] | None:
+        status_uri = status.get("uri") if isinstance(status, dict) else None
+        if not isinstance(status_uri, str):
+            return None
+        note = await _fetch_as2_note(request, status_uri)
+        if note is None or note.get("type") != "Note":
+            return None
+        # Stashes this status's own real Mastodon-API counts
+        # (replies_count/reblogs_count/favourites_count) onto the fetched
+        # AS2 doc: already fetched as part of discovering this reply at
+        # all, so this is free. _normalize_ap_item prefers these over the
+        # doc's own AS2 "replies"/"shares"/"likes" collection counts, which
+        # are exactly the field confirmed unreliable on Pleroma (see
+        # known_child_uri's own comment) for both this reply's OWN reply
+        # count and its like/repost counts alike.
+        note["_mastodon_counts"] = {
+            "replies": status.get("replies_count"),
+            "reblogs": status.get("reblogs_count"),
+            "favourites": status.get("favourites_count"),
+        }
+        return note
+
+    candidate_ids = [local_id, origin_uri.rstrip("/").rsplit("/", 1)[-1]]
+    for candidate_id in dict.fromkeys(c for c in candidate_ids if c):
         try:
-            resp = await http_client.get(f"{origin}/api/v1/statuses/{candidate_id}/context")
-            if resp.status_code == 200:
-                descendants = resp.json().get("descendants") or []
-                notes = []
-                for status in descendants:
-                    status_uri = status.get("uri") if isinstance(status, dict) else None
-                    if not isinstance(status_uri, str):
-                        continue
-                    note = await _fetch_as2_note(request, status_uri)
-                    if note is not None and note.get("type") == "Note":
-                        # Stashes this status's own real Mastodon-API
-                        # counts (replies_count/reblogs_count/
-                        # favourites_count) onto the fetched AS2 doc --
-                        # already fetched as part of discovering this
-                        # reply at all, so this is free. _normalize_ap_item
-                        # prefers these over the doc's own AS2 "replies"/
-                        # "shares"/"likes" collection counts, which are
-                        # exactly the field confirmed unreliable on
-                        # Pleroma (see known_child_uri's own comment
-                        # above) for both this reply's OWN reply count
-                        # and its like/repost counts alike.
-                        note["_mastodon_counts"] = {
-                            "replies": status.get("replies_count"),
-                            "reblogs": status.get("reblogs_count"),
-                            "favourites": status.get("favourites_count"),
-                        }
-                        notes.append(note)
-                if notes:
-                    return notes
+            resp = await http_client.get(f"{origin}/api/v1/statuses/{quote(candidate_id, safe='')}/context")
+            if resp.status_code != 200:
+                continue
+            context = resp.json()
         except (httpx.HTTPError, ValueError):
-            pass
+            continue
+        descendants = context.get("descendants") if isinstance(context, dict) else None
+        if not isinstance(descendants, list):
+            continue
+        fetched = await asyncio.gather(*(fetch(s) for s in descendants[:_THREAD_MAX_DESCENDANTS]))
+        notes = [note for note in fetched if note is not None]
+        # An id of another instance's could be some other post's here.
+        if any(note.get("inReplyTo") == fallback_object_id for note in notes):
+            return notes
     return await _discover_mastodon_api_reply_notes(
-        request, root_ap_object_id=fallback_object_id, limit=_THREAD_MAX_REPLIES * 4, already_seen=set()
+        request, root_ap_object_id=fallback_object_id, limit=_THREAD_MAX_DESCENDANTS, already_seen=set()
     )
 
 
@@ -1475,7 +1486,9 @@ async def browse_thread(request: Request, uri: str, known_child_uri: str = "", l
         # uuid) -- the original `uri` the caller passed (e.g. a /notice/
         # permalink) is a different string and would never match a
         # descendant's own inReplyTo.
-        descendant_pool = await _fetch_context_descendant_pool(request, origin_uri=uri, fallback_object_id=focus_id)
+        descendant_pool = await _fetch_context_descendant_pool(
+            request, origin_uri=uri, fallback_object_id=focus_id, local_id=local_id
+        )
         reply_docs = [d for d in descendant_pool if d.get("inReplyTo") == focus_id][:_THREAD_MAX_REPLIES]
 
     if known_child_uri and not any(d.get("id") == known_child_uri for d in reply_docs):
