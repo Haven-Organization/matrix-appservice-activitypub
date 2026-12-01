@@ -24,8 +24,7 @@ without it ``maybe_upgrade_join_rule`` would silently no-op on every room.
 
 ``--public-join`` trades a brief window of exposure for half the member
 events: instead of joining every ghost to the backstage space one at a time
-(an invite+join pair, or a single Admin API force-join when
-``bridge.use_synapse_admin_api`` is on), it flips the space's own
+(an invite+join pair), it flips the space's own
 ``join_rule`` to ``public`` just long enough for every ghost to self-join
 with one plain ``join`` event each, then locks the space back down to
 whatever it was before. During that window, anyone on this (or a

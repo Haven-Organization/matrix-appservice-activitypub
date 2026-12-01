@@ -106,8 +106,7 @@ async def open_backstage_space_publicly(synapse: SynapseClient, config, space_ro
     ``close_backstage_space`` once done). Used ONLY by the one-off backfill
     script's ``--public-join`` option: with the space public, every ghost
     can self-join it with a single ``join`` event instead of costing an
-    ``invite`` + ``join`` pair (or depending on
-    ``bridge.use_synapse_admin_api``) one ghost at a time, a real win when
+    ``invite`` + ``join`` pair one ghost at a time, a real win when
     joining thousands of ghosts in one pass, not worth it for the ordinary
     one-ghost-at-a-time runtime path (``join_ghost_to_backstage_space``),
     which never calls this.
@@ -139,28 +138,37 @@ async def close_backstage_space(synapse: SynapseClient, config, space_room_id: s
 
 async def join_ghost_to_backstage_space(
     synapse: SynapseClient, repository: ActorRepository, config, ghost_mxid: str,
-) -> None:
-    """Make ``ghost_mxid`` a member of the backstage space. No-op if the
-    feature is off. Uses the Admin API force-join (no invite round-trip at
-    all) when ``bridge.use_synapse_admin_api`` is on; otherwise falls back
-    to an ordinary bot-invite + ghost-join, same 2-event cost as today's
-    per-room invite, just paid once per ghost instead of once per room.
-    Idempotent, joining an already-joined room is a harmless no-op, so
-    this is safe to call on every ghost provisioning, not just the first."""
+) -> bool:
+    """Make ``ghost_mxid`` a member of the backstage space: the bot, which
+    made the space, invites and the ghost joins. Paid once per ghost
+    instead of once per room. Returns whether the ghost is a member
+    afterwards; False also when the feature is off. Safe to repeat.
+
+    Never Synapse's admin force-join: for a room that isn't public that
+    sends an invite as the admin token's owner, who would have to be in the
+    space."""
     if not config.bridge.backstage_space_enabled:
-        return
+        return False
     space_room_id = await ensure_backstage_space(synapse, repository, config)
     if space_room_id is None:
-        return
+        return False
 
+    bot = _bot_mxid(config)
     try:
-        if config.bridge.use_synapse_admin_api:
-            await synapse.admin_join_room(space_room_id, ghost_mxid)
-        else:
-            await synapse.invite_user(space_room_id, ghost_mxid, as_user_id=_bot_mxid(config))
-            await synapse.join_room(space_room_id, as_user_id=ghost_mxid)
+        member = await synapse.get_room_state(space_room_id, "m.room.member", ghost_mxid, as_user_id=bot)
+    except SynapseError:
+        member = {}  # never a member
+    membership = member.get("membership")
+    if membership == "join":
+        return True
+    try:
+        if membership != "invite":
+            await synapse.invite_user(space_room_id, ghost_mxid, as_user_id=bot)
+        await synapse.join_room(space_room_id, as_user_id=ghost_mxid)
     except SynapseError:
         logger.warning("Could not join ghost %s to backstage space", ghost_mxid, exc_info=True)
+        return False
+    return True
 
 
 async def maybe_fast_join_ghost(synapse: SynapseClient, config, *, room_id: str, ghost_mxid: str) -> bool:

@@ -806,19 +806,6 @@ class SynapseClient:
             json_body={"erase": erase},
         )
 
-    async def admin_join_room(self, room_id: str, user_id: str) -> None:
-        """Force ``user_id`` to join ``room_id`` via the Admin API, bypassing
-        that room's own ``join_rules`` entirely for this one membership
-        change, used by ``bridge.backstage_space`` to get a ghost into the
-        bridge's own backstage space without an invite round-trip, when
-        ``bridge.use_synapse_admin_api`` is on."""
-        await self._request(
-            "POST",
-            f"/_synapse/admin/v1/join/{room_id}",
-            token=self._admin_token,
-            json_body={"user_id": user_id},
-        )
-
     async def admin_is_server_admin(self, user_id: str) -> bool:
         """Whether ``user_id`` is flagged as a Synapse server admin (the
         ``admin`` field on the Admin API's user-details endpoint) -- used to
