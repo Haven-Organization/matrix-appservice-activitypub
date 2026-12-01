@@ -440,6 +440,15 @@
       return new Date(iso).toString();
     }
   }
+  // What the last visit knew, to draw the page with while connecting. Kept in
+  // this browser only.
+  function recall(key) {
+    try { return JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { return {}; }
+  }
+  function remember(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }
+
   // Makes parent's children exactly nodes, leaving the ones already there in
   // place: taking a card out and putting it back would stop its video.
   function syncChildren(parent, nodes) {

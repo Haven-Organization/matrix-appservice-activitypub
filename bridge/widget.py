@@ -1763,7 +1763,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 <body>
   <div id="shell">
     <nav id="sidebar"><div id="sidebar-nav"></div></nav>
-    <main id="content"><div id="app"><div class="spinner">Connecting&hellip;</div></div></main>
+    <main id="content"><div id="app"></div></main>
   </div>
   <div id="toast" class="toast" role="status"></div>
   <button id="scroll-top-btn" class="round-btn scroll-top-btn" type="button" title="Scroll to top" aria-label="Scroll to top"></button>
@@ -1929,8 +1929,13 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     return sessionRefreshPromise;
   }
 
+  // Requests made before sign-in finishes wait for it, so the page can be
+  // drawn meanwhile. Set by start().
+  let signIn = null;
+
   async function api(path, opts, _isRetry) {
     opts = opts || {};
+    if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
@@ -2005,6 +2010,13 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   }
 
   let ctx = null;
+  // Until ctx arrives, the parts of the last visit's that the page is drawn with.
+  const HINTS_STORAGE_KEY = "fediverse-bridge-hints";
+  const hints = recall(HINTS_STORAGE_KEY);
+  function known() { return ctx || hints; }
+  function rememberHints() {
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, domain: ctx.domain, default_timeline_domains: ctx.default_timeline_domains, peertube_channels_enabled: ctx.peertube_channels_enabled, lemmy_community_hosting_enabled: ctx.lemmy_community_hosting_enabled, groups_enabled: ctx.groups_enabled });
+  }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
     { id: "channels", label: "Channels", icon: "video-call" },
@@ -2050,7 +2062,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   let identityState = { identities: [], active: null };
 
   async function loadIdentityState() {
-    if (!ctx || !ctx.has_profile) { identityState = { identities: [], active: null }; return; }
+    if (!ctx.has_profile) { identityState = { identities: [], active: null }; return; }
     const data = await api("/widget/api/identities");
     identityState.identities = data.identities;
     const active = data.identities.find((i) => i.is_active) || data.identities[0];
@@ -2156,14 +2168,13 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     document.getElementById("shell").classList.toggle("mobile-menu-open", mobileMenuOpen);
     const bar = document.getElementById("sidebar-nav");
     bar.innerHTML = "";
-    if (!ctx) return;
     bar.appendChild(navItem("close", "Close", false, () => { mobileMenuOpen = false; render(); }, "menu-close"));
     const anyOverlayShowing = !!(profileView || threadView || createIdentityView || channelView || communityView || groupView);
     NAV_ITEMS.forEach((t) => {
-      if (t.id === "admin" && !ctx.is_admin) return;
-      if (t.id === "channels" && !ctx.peertube_channels_enabled) return;
-      if (t.id === "communities" && !ctx.lemmy_community_hosting_enabled) return;
-      if (t.id === "groups" && !ctx.groups_enabled) return;
+      if (t.id === "admin" && !known().is_admin) return;
+      if (t.id === "channels" && !known().peertube_channels_enabled) return;
+      if (t.id === "communities" && !known().lemmy_community_hosting_enabled) return;
+      if (t.id === "groups" && !known().groups_enabled) return;
       bar.appendChild(navItem(t.icon, t.label, !anyOverlayShowing && t.id === currentTab, () => {
         currentTab = t.id;
         profileView = null; threadView = null; createIdentityView = false; channelView = null; communityView = null;
@@ -2183,7 +2194,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     renderSidebar();
     const app = document.getElementById("app");
     app.innerHTML = "";
-    if (!ctx) return;
+    if (connectError) { renderConnectError(app); return; }
 
     // The Home scroll listener (set up inside renderHomeTimeline) only
     // belongs attached while Home's own timeline is actually showing --
@@ -2195,14 +2206,15 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       window.__homeScrollHandler = null;
     }
 
+    if (goingToHome && homeReady()) { renderHomeTimeline(app); return; }
+    if (!ctx) { app.appendChild(connectingNode()); return; }
     if (createIdentityView) { renderCreateIdentityPage(app); return; }
     if (profileView) { renderProfilePage(app, profileView); return; }
     if (threadView) { renderThreadPage(app, threadView); return; }
     if (channelView) { renderChannelPage(app, channelView); return; }
     if (communityView) { renderCommunityPage(app, communityView); return; }
     if (groupView) { renderGroupPage(app, groupView); return; }
-    if (currentTab === "home") renderHomeTimeline(app);
-    else if (currentTab === "channels") renderChannelsTab(app);
+    if (currentTab === "channels") renderChannelsTab(app);
     else if (currentTab === "communities") renderCommunitiesTab(app);
     else if (currentTab === "groups") renderGroupsTab(app);
     else if (currentTab === "guilds") renderGuildsTab(app);
@@ -2290,6 +2302,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 
   let homeState = null;
   let refreshHome = null; // redraws the Home feed on screen
+  let refreshHomeMenu = null; // and its menu, once ctx is there
 
   // -- Browse instance picker: homeserver + admin shortlist + the user's
   // own remembered instances, persisted in localStorage (per-browser,
@@ -2349,8 +2362,8 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       seen.add(d);
       options.push({ value: d, label: d, note: note });
     }
-    addDomain(ctx.domain, "Your homeserver");
-    (ctx.default_timeline_domains || []).forEach((d) => addDomain(d));
+    addDomain(known().domain, "Your homeserver");
+    (known().default_timeline_domains || []).forEach((d) => addDomain(d));
     loadUserBrowseInstances().forEach((d) => addDomain(d));
     // One picked through "Add instance" but not saved still shows as chosen.
     addDomain(selectedDomain);
@@ -2407,6 +2420,9 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     openModal(body);
   }
 
+  // Without a remembered choice, Home opens on the homeserver: ctx says which.
+  function homeReady() { return !!(homeState || typeof loadBrowseChoice(known().domain) === "string"); }
+
   function renderHomeTimeline(app) {
     if (!homeState) {
       // First visit ever (nothing in BROWSE_CHOICE_STORAGE_KEY yet)
@@ -2414,7 +2430,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       // see loadBrowseChoice's own comment for how it tells that apart
       // from an explicit, remembered choice of Whole Known Network
       // (stored as "").
-      const initialDomain = loadBrowseChoice(ctx.domain);
+      const initialDomain = loadBrowseChoice(known().domain);
       homeState = {
         mode: initialDomain ? "instance" : "home", domain: initialDomain,
         scope: "federated", cursor: "", homeCursorMap: "", posts: [], loading: false, done: false,
@@ -2439,6 +2455,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       restart({ mode: d ? "instance" : "home", domain: d });
     }
     const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain), state.domain || "", switchToDomain, "Instance");
+    refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(state.domain, switchToDomain));
     function setScope(value) {
       if (state.scope === value) return;
       restart({ scope: value });
@@ -2457,7 +2474,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
         return;
       }
       try {
-        const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(state.domain || ctx.domain));
+        const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(state.domain || known().domain || ""));
         if (!data.accounts.length) { searchResults.appendChild(el("div", { class: "muted", text: "No accounts found." })); return; }
         data.accounts.forEach((a) => {
           searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
@@ -2559,7 +2576,8 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      if (state.loading && !sessionId) nodes.push(connectingNode());
+      else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
     }
@@ -4448,9 +4466,18 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   }
 
   async function loadContext() {
+    const first = !ctx;
+    const atHome = () => currentTab === "home" && !(profileView || threadView || createIdentityView || channelView || communityView || groupView);
     ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
-    await loadIdentityState();
-    render();
+    rememberHints();
+    if (!first) {
+      await loadIdentityState();
+      render();
+      return;
+    }
+    // Home is drawn already: leave its feed and search box alone.
+    if (homeState && atHome()) { renderSidebar(); refreshHomeMenu(); } else render();
+    loadIdentityState().catch(() => {}).then(() => { if (atHome()) renderSidebar(); else render(); });
   }
 
   // Bumped on every start() call and on Cancel -- a stale attempt (the
@@ -4458,36 +4485,45 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   // the user cancels) checks this before touching the DOM, so a late
   // response from an abandoned attempt can never clobber a newer one.
   let startGeneration = 0;
+  let connectError = "";
+  let connecting = null;
 
-  function showConnectErrorState(message) {
-    const app = document.getElementById("app");
-    app.innerHTML = "";
+  function failConnecting(message) {
+    startGeneration++;
+    connectError = message;
+    if (signIn) signIn.fail(new Error(message));
+    render();
+  }
+
+  function renderConnectError(app) {
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Couldn't connect" }),
-      el("div", { class: "sub", text: message }),
+      el("div", { class: "sub", text: connectError }),
       el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
     ]));
   }
 
-  function showConnectingState() {
-    const app = document.getElementById("app");
-    app.innerHTML = "";
-    const cancelBtn = plainButton("Cancel", () => {
-      startGeneration++;
-      showConnectErrorState("Cancelled.");
-    });
-    cancelBtn.classList.add("hidden");
-    app.appendChild(el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]));
-    // Not shown immediately -- a normal connection is near-instant, and
-    // a button that flashes for a fraction of a second on every load is
-    // just noise. Still well before anyone would notice something's
-    // actually wrong.
-    setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
+  // "Connecting…", in place of whatever needs the sign-in.
+  function connectingNode() {
+    if (!connecting) {
+      const cancelBtn = plainButton("Cancel", () => failConnecting("Cancelled."));
+      cancelBtn.classList.add("hidden");
+      connecting = el("div", { class: "spinner" }, [el("div", { text: "Connecting…" }), cancelBtn]);
+      setTimeout(() => { cancelBtn.classList.remove("hidden"); }, 3000);
+    }
+    return connecting;
   }
 
   async function start() {
     const myGeneration = ++startGeneration;
-    showConnectingState();
+    sessionId = null;
+    homeState = null;
+    connecting = null;
+    connectError = "";
+    signIn = {};
+    signIn.done = new Promise((resolve, reject) => { signIn.ok = resolve; signIn.fail = reject; });
+    signIn.done.catch(() => {});
+    render();
     try {
       const creds = await getOpenIdToken();
       if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
@@ -4497,10 +4533,12 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       });
       if (myGeneration !== startGeneration) return;
       sessionId = session.session_id;
+      signIn.ok();
+      if (refreshHome) refreshHome();
       await loadContext();
     } catch (e) {
       if (myGeneration !== startGeneration) return;
-      showConnectErrorState(e.message);
+      failConnecting(e.message);
     }
   }
 
