@@ -6198,6 +6198,7 @@ async def _handle_create_profile(
     synapse = request.app.state.synapse
     bot_mxid = _bot_mxid(config)
 
+    is_third_party_sender = homeserver_of(sender) != config.synapse.server_name
     custom_id = custom_id.strip()
     if custom_id and not config.bridge.custom_identities_enabled:
         message = (
@@ -6227,7 +6228,6 @@ async def _handle_create_profile(
         # exactly the bug that made third-party shadow-to-full graduation
         # silently mint a second, independent identity instead of
         # upgrading the existing one in place.
-        is_third_party_sender = homeserver_of(sender) != config.synapse.server_name
         username = default_actor_username(sender, is_third_party=is_third_party_sender)
 
     # An `existing` record with no room_id is a previously `unlink profile`d
@@ -6351,6 +6351,7 @@ async def _handle_create_profile(
             private_key_pem=private_key_pem,
             display_name=display_name,
             icon_url=icon_url,
+            is_third_party=is_third_party_sender,
         )
     await repository.register_local_actor(record)
     if existing is None:
@@ -8575,6 +8576,7 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
             display_name=display_name,
             icon_url=icon_url,
             summary=initial_summary,
+            is_third_party=is_third_party_sender,
         )
     await repository.register_local_actor(record)
     if existing is None:
