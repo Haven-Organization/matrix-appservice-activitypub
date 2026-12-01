@@ -327,7 +327,7 @@
 
   // -- dialogs --------------------------------------------------------------------------------------
 
-  let modalReturnFocus = null, modalKeys = null;
+  let modalReturnFocus = null, modalKeys = null, modalClosed = null;
 
   // A dialog's body: title, close button, and what's appended after.
   function modalBody(title, wide) {
@@ -337,10 +337,12 @@
     ]);
   }
   function modalActions(buttons) { return el("div", { class: "row modal-actions" }, buttons); }
-  function openModal(body) {
+  // onclose: called however the dialog is closed.
+  function openModal(body, onclose) {
     const returnTo = modalReturnFocus || document.activeElement;
     closeModal();
     modalReturnFocus = returnTo;
+    modalClosed = onclose || null;
     // Labels on the fields' borders, from their placeholders.
     body.querySelectorAll("input[type=text], input[type=password], input[type=number], textarea").forEach((input) => {
       if (!input.placeholder.trim() || input.closest(".field, .search-field")) return;
@@ -378,6 +380,59 @@
     const returnTo = modalReturnFocus;
     modalReturnFocus = null;
     if (returnTo && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
+    const closed = modalClosed;
+    modalClosed = null;
+    if (closed) closed();
+  }
+
+  // -- loading from elsewhere -----------------------------------------------------------------------
+
+  // Asks before the page loads posts straight from sources (host names).
+  // The answer is kept in this browser with "Don't ask again", otherwise
+  // while the widget stays open. The object this returns has ask(sources)
+  // (a promise of true or false), choice(sources) (true, false or null) and
+  // choose(sources, allowed) for a setting.
+  function sourcePermission(storageKey, title, explanation, declineLabel) {
+    const session = {};
+    let asking = Promise.resolve();
+    function saved() { const all = recall(storageKey); return all && typeof all === "object" ? all : {}; }
+    function choice(sources) {
+      const all = saved();
+      const answers = sources.map((s) => s in session ? session[s] : s in all ? all[s] : null);
+      return answers.includes(false) ? false : answers.includes(null) ? null : true;
+    }
+    function choose(sources, allowed) {
+      const all = saved();
+      sources.forEach((s) => { all[s] = allowed; session[s] = allowed; });
+      remember(storageKey, all);
+    }
+    function prompt(sources) {
+      const wanted = sources.filter((s) => choice([s]) === null);
+      return new Promise((resolve) => {
+        let allowed = false;
+        const body = modalBody(title);
+        body.appendChild(el("div", { class: "sub", text: explanation }));
+        body.appendChild(el("div", { class: "list" }, wanted.map((s) => el("div", { class: "list-item" }, [el("span", { class: "name", text: s })]))));
+        const again = checkRow("Don't ask again", false);
+        body.appendChild(again);
+        body.appendChild(modalActions([
+          plainButton(declineLabel, () => { answer(false); }),
+          primaryButton("Load directly", () => { answer(true); }),
+        ]));
+        function answer(yes) { allowed = yes; if (again.input.checked) choose(wanted, yes); closeModal(); }
+        openModal(body, () => { wanted.forEach((s) => { session[s] = allowed; }); resolve(allowed); });
+      });
+    }
+    // One question at a time; whoever asks meanwhile gets its answer.
+    function ask(sources) {
+      const result = asking.then(() => {
+        const known = choice(sources);
+        return known === null ? prompt(sources).then(() => choice(sources) === true) : known;
+      });
+      asking = result.catch(() => {});
+      return result;
+    }
+    return { ask: ask, choice: choice, choose: choose };
   }
 
   // -- pages ------------------------------------------------------------------------------------------
