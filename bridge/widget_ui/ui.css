@@ -216,7 +216,7 @@
   textarea { resize: vertical; min-height: 78px; }
   input::placeholder, textarea::placeholder { color: var(--text-2); opacity: 1; }
   input[type=text]:focus, input[type=number]:focus, input[type=password]:focus, input[type=search]:focus, input[type=url]:focus, textarea:focus { outline: none; border-color: var(--link); }
-  input:disabled, textarea:disabled { opacity: .5; }
+  input:disabled:not([type="checkbox"]), textarea:disabled { opacity: .5; }
   input[type=file] { flex: 1; min-width: 0; color: var(--text-2); font-size: 13px; }
   input[type=file]::file-selector-button {
     margin-right: 12px; padding: 5px 14px; border: 1px solid var(--line-strong); border-radius: 24px; background: transparent; color: var(--text);
