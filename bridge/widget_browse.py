@@ -291,6 +291,16 @@ async def _browse_family(request: Request, domain: str) -> str | None:
     return None
 
 
+def _status_reactions(status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The emoji reactions on a Mastodon-API status (a Pleroma extension)."""
+    pleroma = status.get("pleroma") if isinstance(status.get("pleroma"), dict) else {}
+    return [
+        {"name": r.get("name") or "", "count": r.get("count") or 0, "url": r.get("url") if isinstance(r.get("url"), str) else None}
+        for r in (pleroma.get("emoji_reactions") or [])
+        if isinstance(r, dict)
+    ]
+
+
 async def _normalize_status(request: Request, status: dict[str, Any], *, instance_domain: str) -> dict[str, Any] | None:
     """A Mastodon-API status -> the shape the widget frontend renders.
     ``None`` if it's too malformed to show at all (missing the basics)."""
@@ -358,13 +368,6 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
     first_mention = mentions[0] if mentions and isinstance(mentions[0], dict) else None
     reply_hint_handle = ("@" + first_mention["acct"]) if first_mention and isinstance(first_mention.get("acct"), str) else None
 
-    pleroma = base.get("pleroma") if isinstance(base.get("pleroma"), dict) else {}
-    reactions = [
-        {"name": r.get("name") or "", "count": r.get("count") or 0, "url": r.get("url") if isinstance(r.get("url"), str) else None}
-        for r in (pleroma.get("emoji_reactions") or [])
-        if isinstance(r, dict)
-    ]
-
     return {
         "uri": uri,
         "url": base.get("url") or uri,
@@ -404,7 +407,7 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
             "reblogs": base.get("reblogs_count") or 0,
             "favourites": base.get("favourites_count") or 0,
         },
-        "reactions": reactions,
+        "reactions": _status_reactions(base),
         "in_reply_to": is_reply,
         "reply_hint_display_name": None,
         "reply_hint_handle": reply_hint_handle,
@@ -1030,11 +1033,10 @@ def _normalize_ap_item(item: dict[str, Any], *, author: dict[str, Any] | None = 
         "author": author,
         "media": media,
         "counts": counts,
-        # AS2 has no standard custom-reaction concept of its own (Pleroma's
-        # emoji_reactions are exposed only via its Mastodon-compatible
-        # status API, not on the bare Note -- see _normalize_status for
-        # where those actually come from).
-        "reactions": [],
+        # AS2 has no standard custom-reaction concept of its own: Pleroma's
+        # are only in its Mastodon-compatible API, where browse_thread gets
+        # them (see _thread_counts_from).
+        "reactions": obj.get("_reactions") if isinstance(obj.get("_reactions"), list) else [],
         "in_reply_to": in_reply_to_uri is not None,
         "in_reply_to_uri": in_reply_to_uri,
         # No cheap per-item author hint here (unlike the Mastodon-API
@@ -1410,8 +1412,8 @@ async def _local_status(
 async def _thread_counts_from(request: Request, status_at: _LocalStatus) -> dict[str, dict[str, Any]]:
     """Mastodon-API counts for a status and the whole thread around it,
     keyed by each post's own canonical AS2 uri, to ``{"counts": {...},
-    "local_id": "...", "local_domain": "..."}``; ``{}`` if the instance
-    doesn't know the status."""
+    "local_id": "...", "local_domain": "...", "reactions": [...]}``; ``{}``
+    if the instance doesn't know the status."""
     status = await _fetch_mastodon_status(
         request, origin=status_at.origin, status_id=status_at.status_id, headers=status_at.headers
     )
@@ -1427,6 +1429,7 @@ async def _thread_counts_from(request: Request, status_at: _LocalStatus) -> dict
             "counts": {"replies": s.get("replies_count"), "reblogs": s.get("reblogs_count"), "favourites": s.get("favourites_count")},
             "local_id": s.get("id") if isinstance(s.get("id"), str) else None,
             "local_domain": urlparse(status_at.origin).netloc,
+            "reactions": _status_reactions(s),
         }
         for s in (status, *(context.get("ancestors") or []), *(context.get("descendants") or []))
         if isinstance(s, dict) and isinstance(s.get("uri"), str)
@@ -1462,6 +1465,9 @@ async def _resolve_thread_counts(
                     key: max((n for n in (known["counts"][key], entry["counts"][key]) if isinstance(n, int)), default=None)
                     for key in known["counts"]
                 }
+                known["reactions"] = max(
+                    known["reactions"], entry["reactions"], key=lambda reactions: sum(r["count"] for r in reactions)
+                )
     return merged
 
 
@@ -1582,6 +1588,7 @@ async def browse_thread(
         if "_local_id" not in doc:
             doc["_local_id"] = entry.get("local_id")
             doc["_local_domain"] = entry.get("local_domain")
+        doc["_reactions"] = entry.get("reactions")
 
     normalized_ancestors = [p for p in await asyncio.gather(*(_normalize_as2_note_full(request, d) for d in ancestors)) if p is not None]
     normalized_focus = await _normalize_as2_note_full(request, focus_doc)

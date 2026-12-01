@@ -2269,7 +2269,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 
   function renderPostCard(post, onChange, opts) {
     const focused = !!(opts && opts.focused);
-    const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id, post.local_domain);
+    const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id, post.local_domain, post.reactions);
     // A Misskey-family author has no actor id in a timeline (see
     // _misskey_actor_id): openAccountProfile looks it up from the handle.
     const opener = (who) => (who.actor_id || who.handle) ? () => openAccountProfile(who.actor_id, who.handle) : null;
@@ -2740,7 +2740,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     render();
   }
 
-  function openThreadView(uri, knownChildUri, localId, localDomain) {
+  function openThreadView(uri, knownChildUri, localId, localDomain, reactions) {
     if (!uri) return;
     // knownChildUri: when navigating UP to an ancestor from a thread
     // already open, we just walked its own inReplyTo chain to get here,
@@ -2762,7 +2762,10 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     // guessing an id from the URL, which only works for a pretty/flake-
     // id permalink, not a bare canonical AS2 id. localDomain: the instance
     // that id is of, which is asked for replies too.
-    threadView = { uri: uri, knownChildUri: knownChildUri || null, localId: localId || null, localDomain: localDomain || null };
+    //
+    // reactions: the ones already shown, for an instance (Misskey) that
+    // can't be asked for them here.
+    threadView = { uri: uri, knownChildUri: knownChildUri || null, localId: localId || null, localDomain: localDomain || null, reactions: reactions || [] };
     profileView = null;
     render();
   }
@@ -2901,6 +2904,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     api("/widget/api/browse/thread?" + qs).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
+      if (!(data.post.reactions || []).length) data.post.reactions = view.reactions;
       // Ancestors + the focused post form one connected chain, up to the
       // thread root (or as far back as this bridge could resolve).
       const chain = (data.ancestors || []).concat([data.post]);
