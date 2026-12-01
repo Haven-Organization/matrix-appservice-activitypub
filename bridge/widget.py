@@ -2269,7 +2269,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 
   function renderPostCard(post, onChange, opts) {
     const focused = !!(opts && opts.focused);
-    const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id);
+    const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id, post.local_domain);
     // A Misskey-family author has no actor id in a timeline (see
     // _misskey_actor_id): openAccountProfile looks it up from the handle.
     const opener = (who) => (who.actor_id || who.handle) ? () => openAccountProfile(who.actor_id, who.handle) : null;
@@ -2740,7 +2740,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     render();
   }
 
-  function openThreadView(uri, knownChildUri, localId) {
+  function openThreadView(uri, knownChildUri, localId, localDomain) {
     if (!uri) return;
     // knownChildUri: when navigating UP to an ancestor from a thread
     // already open, we just walked its own inReplyTo chain to get here,
@@ -2760,8 +2760,9 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     // -- see _resolve_thread_counts). Lets the backend fetch guaranteed-
     // accurate reply/like/repost counts for this whole thread instead of
     // guessing an id from the URL, which only works for a pretty/flake-
-    // id permalink, not a bare canonical AS2 id.
-    threadView = { uri: uri, knownChildUri: knownChildUri || null, localId: localId || null };
+    // id permalink, not a bare canonical AS2 id. localDomain: the instance
+    // that id is of, which is asked for replies too.
+    threadView = { uri: uri, knownChildUri: knownChildUri || null, localId: localId || null, localDomain: localDomain || null };
     profileView = null;
     render();
   }
@@ -2895,7 +2896,8 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 
     const qs = "uri=" + encodeURIComponent(view.uri) +
       (view.knownChildUri ? "&known_child_uri=" + encodeURIComponent(view.knownChildUri) : "") +
-      (view.localId ? "&local_id=" + encodeURIComponent(view.localId) : "");
+      (view.localId ? "&local_id=" + encodeURIComponent(view.localId) : "") +
+      (view.localId && view.localDomain ? "&local_domain=" + encodeURIComponent(view.localDomain) : "");
     api("/widget/api/browse/thread?" + qs).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }

@@ -58,7 +58,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -379,6 +379,8 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
         # a URL's trailing path segment (browse_thread's own fallback,
         # which only works when that segment happens to BE a real id).
         "local_id": base.get("id") if isinstance(base.get("id"), str) else None,
+        # The instance that id is of, which needn't be the post's own.
+        "local_domain": instance_domain,
         "created_at": base.get("created_at"),
         "content_html": content_html,
         "sensitive": bool(base.get("sensitive")),
@@ -1020,6 +1022,7 @@ def _normalize_ap_item(item: dict[str, Any], *, author: dict[str, Any] | None = 
         "uri": uri,
         "url": obj.get("url") or uri,
         "local_id": local_id,
+        "local_domain": obj.get("_local_domain") if local_id else None,
         "created_at": obj.get("published"),
         "content_html": content_html,
         "sensitive": bool(obj.get("sensitive")) or bool(summary),
@@ -1195,15 +1198,31 @@ async def _fetch_direct_children(
     return []
 
 
+async def _fetch_context(
+    request: Request, *, origin: str, status_id: str, headers: dict[str, str]
+) -> dict[str, Any] | None:
+    """``origin``'s Mastodon-API context (ancestors and descendants) of its
+    status ``status_id``."""
+    try:
+        resp = await request.app.state.http_client.get(
+            f"{origin}/api/v1/statuses/{quote(status_id, safe='')}/context", headers=headers
+        )
+        context = resp.json() if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return context if isinstance(context, dict) else None
+
+
 async def _fetch_context_descendant_pool(
-    request: Request, *, origin_uri: str, fallback_object_id: str, local_id: str = ""
+    request: Request, *, origin_uri: str, fallback_object_id: str, local: "_LocalStatus | None" = None,
+    local_only: bool = False,
 ) -> list[dict[str, Any]]:
     """The whole descendant subtree via the Mastodon-API ``/context``
     endpoint, for when a post's own AS2 ``replies`` collection is empty
-    or absent. Tries ``local_id`` first: the instance's own id for the
-    post, which a post opened from a feed comes with and which its uri
-    often doesn't contain (a Pleroma ``/objects/<uuid>``, which poa.st
-    answers with an error). Then the ORIGINAL uri's own last path segment:
+    or absent. Tries ``local`` first: the post as the instance it was
+    found on knows it, whose id for it the post's own uri often doesn't
+    contain (a Pleroma ``/objects/<uuid>``, which poa.st answers with an
+    error). Then the ORIGINAL uri's own last path segment:
     a Mastodon/Pleroma/Akkoma permalink (``/@user/<id>``, ``/notice/<id>``)
     literally IS that id in its own URL, which works even when an
     instance's unauthenticated ``/api/v1/search`` is disabled (confirmed
@@ -1213,8 +1232,8 @@ async def _fetch_context_descendant_pool(
     have missed entirely). Falls back to
     ``_discover_mastodon_api_reply_notes``'s own search-based resolution
     (needed when the uri's last segment isn't a usable id, an outbox-item
-    URL for instance) if neither pans out."""
-    http_client = request.app.state.http_client
+    URL for instance) if neither pans out. ``local_only`` stops after
+    ``local``."""
     parsed = urlparse(origin_uri)
     origin = f"{parsed.scheme}://{parsed.netloc}"
 
@@ -1240,16 +1259,15 @@ async def _fetch_context_descendant_pool(
         }
         return note
 
-    candidate_ids = [local_id, origin_uri.rstrip("/").rsplit("/", 1)[-1]]
-    for candidate_id in dict.fromkeys(c for c in candidate_ids if c):
-        try:
-            resp = await http_client.get(f"{origin}/api/v1/statuses/{quote(candidate_id, safe='')}/context")
-            if resp.status_code != 200:
-                continue
-            context = resp.json()
-        except (httpx.HTTPError, ValueError):
-            continue
-        descendants = context.get("descendants") if isinstance(context, dict) else None
+    candidates = [local] if local is not None else []
+    guess = origin_uri.rstrip("/").rsplit("/", 1)[-1]
+    if guess and not local_only and (local is None or (local.origin, local.status_id) != (origin, guess)):
+        candidates.append(_LocalStatus(origin, guess, {}))
+    for candidate in candidates:
+        context = await _fetch_context(
+            request, origin=candidate.origin, status_id=candidate.status_id, headers=candidate.headers
+        )
+        descendants = context.get("descendants") if context is not None else None
         if not isinstance(descendants, list):
             continue
         fetched = await asyncio.gather(*(fetch(s) for s in descendants[:_THREAD_MAX_DESCENDANTS]))
@@ -1257,6 +1275,8 @@ async def _fetch_context_descendant_pool(
         # An id of another instance's could be some other post's here.
         if any(note.get("inReplyTo") == fallback_object_id for note in notes):
             return notes
+    if local_only:
+        return []
     return await _discover_mastodon_api_reply_notes(
         request, root_ap_object_id=fallback_object_id, limit=_THREAD_MAX_DESCENDANTS, already_seen=set()
     )
@@ -1342,15 +1362,17 @@ async def _resolve_pretty_url_via_search(request: Request, *, raw_uri: str, matr
     return None
 
 
-async def _fetch_mastodon_status(request: Request, *, origin: str, status_id: str) -> dict[str, Any] | None:
-    """``GET {origin}/api/v1/statuses/{status_id}``, unauthenticated --
+async def _fetch_mastodon_status(
+    request: Request, *, origin: str, status_id: str, headers: dict[str, str]
+) -> dict[str, Any] | None:
+    """``GET {origin}/api/v1/statuses/{status_id}``:
     the full Mastodon-API status object (real ``replies_count``/
     ``reblogs_count``/``favourites_count`` included), when ``status_id``
     is genuinely that instance's own local id for a post (not a guess
     that happened to land on a UUID or some other unrelated string)."""
     http_client = request.app.state.http_client
     try:
-        resp = await http_client.get(f"{origin}/api/v1/statuses/{status_id}")
+        resp = await http_client.get(f"{origin}/api/v1/statuses/{quote(status_id, safe='')}", headers=headers)
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -1359,81 +1381,94 @@ async def _fetch_mastodon_status(request: Request, *, origin: str, status_id: st
         return None
 
 
-async def _resolve_thread_counts(
-    request: Request, *, uri: str, local_id: str
-) -> dict[str, dict[str, Any]]:
-    """Real Mastodon-API counts for as much of this thread as can be
-    reached from ONE known-good local status id, keyed by each post's own
-    canonical AS2 uri -- ``_normalize_ap_item`` prefers these over a
-    document's own AS2 ``replies``/``shares``/``likes`` collection counts,
-    confirmed unreliable on Pleroma (see ``known_child_uri``'s own
-    comment in ``browse_thread``). ``{origin}/api/v1/statuses/{id}/
-    context`` conveniently returns BOTH ancestors and descendants as full
-    status objects in one call, so when this succeeds it covers the
-    WHOLE thread, not just whichever post was clicked into.
+class _LocalStatus(NamedTuple):
+    """A post as one instance knows it: its Mastodon-API id there, and the
+    headers to ask with (the user's own sign-in there, if any)."""
 
-    ``local_id`` is this instance's own id for ``uri``'s post, when the
-    caller already knows it (passed straight through from a Mastodon-
-    API-sourced post's own "local_id" -- see ``_normalize_status``'s own
-    comment on why that's the only fully reliable source); when it
-    doesn't, this tries ``uri``'s own trailing path segment as a guess,
-    which only works when ``uri`` happens to already be a pretty/flake-id
-    permalink rather than a bare canonical AS2 id (confirmed live
-    2026-10-25: this is exactly where it CAN'T work -- navigating into an
-    ancestor passes that ancestor's own canonical AS2 id, e.g. a Pleroma
-    ``/objects/<uuid>``, which was never resolved against the Mastodon
-    API in the first place and has no derivable mapping back to one).
-    Returns ``{}`` rather than raising when neither pans out -- counts
-    simply stay best-effort (AS2-collection-derived) for that post. On
-    success, keyed by each post's own canonical AS2 uri, to
-    ``{"counts": {...}, "local_id": "..."}``."""
-    parsed = urlparse(uri)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    status = await _fetch_mastodon_status(request, origin=origin, status_id=local_id) if local_id else None
-    resolved_id = local_id if status is not None else None
+    origin: str
+    status_id: str
+    headers: dict[str, str]
+
+
+_DOMAIN_RE = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
+
+
+async def _local_status(
+    request: Request, *, uri: str, local_id: str, local_domain: str, matrix_user_id: str
+) -> _LocalStatus | None:
+    """The post the widget was opened on, as the instance it was found on
+    knows it. ``local_domain`` says which; without it, the post's own."""
+    if not local_id:
+        return None
+    if not _DOMAIN_RE.fullmatch(local_domain):
+        parsed = urlparse(uri)
+        return _LocalStatus(f"{parsed.scheme}://{parsed.netloc}", local_id, {})
+    headers = await _auth_headers(request, matrix_user_id=matrix_user_id, domain=local_domain)
+    return _LocalStatus(f"https://{local_domain}", local_id, headers)
+
+
+async def _thread_counts_from(request: Request, status_at: _LocalStatus) -> dict[str, dict[str, Any]]:
+    """Mastodon-API counts for a status and the whole thread around it,
+    keyed by each post's own canonical AS2 uri, to ``{"counts": {...},
+    "local_id": "...", "local_domain": "..."}``; ``{}`` if the instance
+    doesn't know the status."""
+    status = await _fetch_mastodon_status(
+        request, origin=status_at.origin, status_id=status_at.status_id, headers=status_at.headers
+    )
     if status is None:
-        guess = uri.rstrip("/").rsplit("/", 1)[-1]
-        if guess:
-            status = await _fetch_mastodon_status(request, origin=origin, status_id=guess)
-            resolved_id = guess if status is not None else None
-    if status is None or resolved_id is None:
         return {}
-
-    def _entry(s: dict[str, Any]) -> dict[str, Any]:
-        return {
+    # ancestors + descendants come in one call, so this covers the WHOLE
+    # thread, and gives every post in it an id of its own to be opened by.
+    context = await _fetch_context(
+        request, origin=status_at.origin, status_id=status_at.status_id, headers=status_at.headers
+    ) or {}
+    return {
+        s["uri"]: {
             "counts": {"replies": s.get("replies_count"), "reblogs": s.get("reblogs_count"), "favourites": s.get("favourites_count")},
             "local_id": s.get("id") if isinstance(s.get("id"), str) else None,
+            "local_domain": urlparse(status_at.origin).netloc,
         }
+        for s in (status, *(context.get("ancestors") or []), *(context.get("descendants") or []))
+        if isinstance(s, dict) and isinstance(s.get("uri"), str)
+    }
 
-    by_uri: dict[str, dict[str, Any]] = {}
-    if isinstance(status.get("uri"), str):
-        by_uri[status["uri"]] = _entry(status)
 
-    http_client = request.app.state.http_client
-    try:
-        resp = await http_client.get(f"{origin}/api/v1/statuses/{resolved_id}/context")
-        if resp.status_code == 200:
-            context = resp.json()
-            # Covers the WHOLE thread in one extra call when this
-            # succeeds: every ancestor AND descendant's real counts, AND
-            # (just as valuable) their own real local_id, so clicking
-            # into one of THEM as the new focus no longer needs to guess
-            # either -- the one case _resolve_thread_counts's own
-            # docstring flags as otherwise unresolvable (an ancestor
-            # reached via pure inReplyTo walking, whose canonical AS2 id
-            # alone has no derivable Mastodon-API id) is fixed by this
-            # exact context response, whenever the ORIGINAL click that
-            # got us here had a usable local_id/pretty URL to start from.
-            for s in (context.get("ancestors") or []) + (context.get("descendants") or []):
-                if isinstance(s, dict) and isinstance(s.get("uri"), str):
-                    by_uri[s["uri"]] = _entry(s)
-    except (httpx.HTTPError, ValueError):
-        pass
-    return by_uri
+async def _resolve_thread_counts(
+    request: Request, *, uri: str, local: _LocalStatus | None
+) -> dict[str, dict[str, Any]]:
+    """Real Mastodon-API counts for as much of this thread as can be
+    reached, which ``_normalize_ap_item`` prefers over a document's own
+    AS2 ``replies``/``shares``/``likes`` collection counts, confirmed
+    unreliable on Pleroma (see ``known_child_uri``'s own comment in
+    ``browse_thread``).
+
+    Asked of the instance the post was found on (``local``), and of the
+    post's own by the last segment of its ``uri``, which is only its id
+    there when the uri is a pretty/flake-id permalink (a Pleroma
+    ``/objects/<uuid>`` has no derivable mapping to one). Neither knows
+    of everything, so the higher count wins."""
+    parsed = urlparse(uri)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    guess = uri.rstrip("/").rsplit("/", 1)[-1]
+    asked = [local] if local is not None else []
+    if guess and (local is None or (local.origin, local.status_id) != (origin, guess)):
+        asked.append(_LocalStatus(origin, guess, {}))
+    merged: dict[str, dict[str, Any]] = {}
+    for found in await asyncio.gather(*(_thread_counts_from(request, a) for a in asked)):
+        for post_uri, entry in found.items():
+            known = merged.setdefault(post_uri, entry)
+            if known is not entry:
+                known["counts"] = {
+                    key: max((n for n in (known["counts"][key], entry["counts"][key]) if isinstance(n, int)), default=None)
+                    for key in known["counts"]
+                }
+    return merged
 
 
 @router.get("/widget/api/browse/thread")
-async def browse_thread(request: Request, uri: str, known_child_uri: str = "", local_id: str = "") -> JSONResponse:
+async def browse_thread(
+    request: Request, uri: str, known_child_uri: str = "", local_id: str = "", local_domain: str = ""
+) -> JSONResponse:
     matrix_user_id = _session_user(request)
     focus_doc = await _fetch_as2_note(request, uri)
     if focus_doc is None:
@@ -1455,7 +1490,10 @@ async def browse_thread(request: Request, uri: str, known_child_uri: str = "", l
     # Started now, awaited right before it's needed below -- overlaps
     # with the (sequential) ancestor walk and reply discovery instead of
     # adding its own serial round trip on top of them.
-    counts_task = asyncio.ensure_future(_resolve_thread_counts(request, uri=uri, local_id=local_id))
+    local = await _local_status(
+        request, uri=uri, local_id=local_id, local_domain=local_domain, matrix_user_id=matrix_user_id
+    )
+    counts_task = asyncio.ensure_future(_resolve_thread_counts(request, uri=uri, local=local))
 
     ancestors: list[dict[str, Any]] = []
     seen = {uri}
@@ -1487,9 +1525,19 @@ async def browse_thread(request: Request, uri: str, known_child_uri: str = "", l
         # permalink) is a different string and would never match a
         # descendant's own inReplyTo.
         descendant_pool = await _fetch_context_descendant_pool(
-            request, origin_uri=uri, fallback_object_id=focus_id, local_id=local_id
+            request, origin_uri=uri, fallback_object_id=focus_id, local=local
         )
         reply_docs = [d for d in descendant_pool if d.get("inReplyTo") == focus_id][:_THREAD_MAX_REPLIES]
+    elif local is not None and urlparse(local.origin).netloc != urlparse(focus_id).netloc:
+        # Found on another instance, which may know of replies the post's
+        # own instance didn't name.
+        descendant_pool = await _fetch_context_descendant_pool(
+            request, origin_uri=uri, fallback_object_id=focus_id, local=local, local_only=True
+        )
+        have = {d.get("id") for d in reply_docs}
+        reply_docs = [
+            *reply_docs, *(d for d in descendant_pool if d.get("inReplyTo") == focus_id and d.get("id") not in have)
+        ][:_THREAD_MAX_REPLIES]
 
     if known_child_uri and not any(d.get("id") == known_child_uri for d in reply_docs):
         # A reply the CALLER already knows exists -- see openThreadView's
@@ -1533,6 +1581,7 @@ async def browse_thread(request: Request, uri: str, known_child_uri: str = "", l
             doc["_mastodon_counts"] = entry.get("counts")
         if "_local_id" not in doc:
             doc["_local_id"] = entry.get("local_id")
+            doc["_local_domain"] = entry.get("local_domain")
 
     normalized_ancestors = [p for p in await asyncio.gather(*(_normalize_as2_note_full(request, d) for d in ancestors)) if p is not None]
     normalized_focus = await _normalize_as2_note_full(request, focus_doc)
