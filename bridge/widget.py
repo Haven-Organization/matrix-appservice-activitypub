@@ -71,6 +71,8 @@ from bridge.commands import (
     _handle_follow,
     _handle_id,
     _handle_import,
+    IMPORT_NEEDS_PROFILE,
+    may_import,
     _handle_joinguild,
     _handle_link_profile,
     _handle_mute,
@@ -245,6 +247,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
             "domain": domain,
             "is_admin": is_admin,
             "has_profile": own_actor is not None,
+            "can_import": await may_import(request, matrix_user_id),
             "own_username": own_actor.username if own_actor else None,
             "backfill_default_count": config.bridge.backfill_default_count,
             "command_prefix": _COMMAND_PREFIX,
@@ -990,6 +993,8 @@ async def widget_import(request: Request) -> JSONResponse:
     if not isinstance(url, str) or not url:
         raise HTTPException(400, "url is required")
     matrix_user_id = _session_user(request)
+    if not await may_import(request, matrix_user_id):
+        raise HTTPException(403, IMPORT_NEEDS_PROFILE)
     try:
         await _handle_import(request, sender=matrix_user_id, room_id=body["room_id"], url=url)
     except SynapseError as exc:
@@ -2020,7 +2025,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
   function rememberHints() {
-    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, domain: ctx.domain, default_timeline_domains: ctx.default_timeline_domains, peertube_channels_enabled: ctx.peertube_channels_enabled, lemmy_community_hosting_enabled: ctx.lemmy_community_hosting_enabled, groups_enabled: ctx.groups_enabled });
+    remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, can_import: ctx.can_import, domain: ctx.domain, default_timeline_domains: ctx.default_timeline_domains, peertube_channels_enabled: ctx.peertube_channels_enabled, lemmy_community_hosting_enabled: ctx.lemmy_community_hosting_enabled, groups_enabled: ctx.groups_enabled });
   }
   const NAV_ITEMS = [
     { id: "home", label: "Home", icon: "public" },
@@ -2270,7 +2275,15 @@ _PAGE = Page(build_page(r"""<!doctype html>
     return holder.node;
   }
 
+  // Cards drawn before the context came, which says who may import.
+  let drawnEarly = [];
+  function contextKnown() {
+    const early = drawnEarly;
+    drawnEarly = [];
+    if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
+  }
   function renderPostCard(post, onChange, opts) {
+    if (!ctx) drawnEarly.push(onChange);
     if (post.lookup) {
       const lookup = post.lookup;
       post.lookup = null;
@@ -2306,7 +2319,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
       // handles those.
       actions: [post.already_imported
         ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
-        : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
+        : known().can_import
+          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          : postActionLink("Open on " + (post.instance || "their instance"), post.url)],
     });
   }
 
@@ -4686,6 +4701,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const first = !ctx;
     const atHome = () => currentTab === "home" && !(profileView || threadView || createIdentityView || channelView || communityView || groupView);
     ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
+    contextKnown();
     contextLoaded();
     rememberHints();
     if (!first) {

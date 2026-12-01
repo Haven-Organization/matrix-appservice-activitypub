@@ -175,6 +175,16 @@ async def is_third_party_still_allowed(request: "Request", record: ActorRecord, 
     return tier is not None
 
 
+async def has_full_profile(request: "Request", mxid: str) -> bool:
+    """Whether any of ``mxid``'s identities is a full one right now: a
+    Profile Room of its own, which a third party's counts as only while
+    their grant is full (see ``effective_identity_tier``)."""
+    for record in await request.app.state.repository.list_local_actors_by_matrix_id(mxid):
+        if record.room_id and await effective_identity_tier(request, record) == "full":
+            return True
+    return False
+
+
 class ShadowResolution(NamedTuple):
     """Result of ``ensure_shadow_actor``. ``created`` is True only when this
     call just minted a brand new identity (never for one that already

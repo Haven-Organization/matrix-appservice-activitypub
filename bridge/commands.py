@@ -253,6 +253,7 @@ from bridge.identity_resolution import resolve_acting_identity
 from bridge.shadow_identity import (
     default_actor_username,
     effective_identity_tier,
+    has_full_profile,
     ensure_shadow_actor,
     homeserver_of,
     is_third_party_still_allowed,
@@ -4750,6 +4751,14 @@ async def _resolve_page_community(request: Request, page: dict) -> str | None:
     return None
 
 
+IMPORT_NEEDS_PROFILE = f'Importing posts needs a profile: run "{_COMMAND_PREFIX}create profile" first.'
+
+
+async def may_import(request: Request, sender: str) -> bool:
+    """Who may import posts, by ``;import`` or the widget's button."""
+    return await has_full_profile(request, sender)
+
+
 async def _handle_import(request: Request, *, sender: str, room_id: str, url: str) -> None:
     """Fetch a single post by its source URL and force-mirror it, regardless
     of whether anyone follows its author -- for pulling in one specific post
@@ -4778,9 +4787,15 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
     A PeerTube ``Video`` URL is accepted too, imported via ``import_video``
     into a Remote User Room for its own author -- no reply-chain-walk
     applies (a video is never itself a reply), so this is otherwise the
-    same standalone-author path a non-reply Note falls through to."""
+    same standalone-author path a non-reply Note falls through to.
+
+    Only for someone with a Profile Room (``may_import``), here as in the
+    widget."""
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
+    if not await may_import(request, sender):
+        await _notice(request, room_id, IMPORT_NEEDS_PROFILE)
+        return
     if not url:
         await _notice(request, room_id, f"Usage: {_COMMAND_PREFIX}import <fediverse post URL>")
         return
