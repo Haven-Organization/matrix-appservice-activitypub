@@ -23,7 +23,7 @@ _LIMITED = (
     "/widget/api/follow", "/widget/api/backfill",
 )
 # Signing in to an instance, where every try may be a guess at a password.
-_SIGN_IN = ("/widget/api/browse/login/start", "/widget/api/browse/login/password")
+_SIGN_IN = ("/widget/api/browse/login/start", "/widget/api/browse/login/password", "/widget/api/direct_login/start")
 _SIGN_INS = 10
 _SIGN_IN_SECONDS = 600.0
 

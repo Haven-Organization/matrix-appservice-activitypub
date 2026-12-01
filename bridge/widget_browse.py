@@ -56,6 +56,7 @@ import html
 import json
 import logging
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, NamedTuple
@@ -135,6 +136,9 @@ _HOME_FEED_SOURCE_TIMEOUT = 8.0
 
 # How long a public timeline page is shown to others who ask for it.
 _TIMELINE_SECONDS = 30.0
+
+# The most posts looked up in Matrix at once.
+_MAX_KNOWN = 500
 
 # The most instances a user's own list may add to the merged feed.
 _MAX_EXTRA_DOMAINS = 30
@@ -740,7 +744,9 @@ async def browse_timeline(request: Request, domain: str, scope: str = "local", m
 
 
 @router.get("/widget/api/browse/home")
-async def browse_home(request: Request, max_id_map: str = "", extra_domains: str = "") -> JSONResponse:
+async def browse_home(
+    request: Request, max_id_map: str = "", extra_domains: str = "", domains: str = ""
+) -> JSONResponse:
     """The widget's "Whole Known Network" feed: every configured
     ``bridge.default_timeline_domains`` instance's OWN federated ("whole
     known network") timeline, PLUS every instance in ``extra_domains``
@@ -762,20 +768,19 @@ async def browse_home(request: Request, max_id_map: str = "", extra_domains: str
     perfectly gapless cross-instance ordering (no API gives us that), but
     keeps each instance's own order correct and never repeats or loses a
     whole page from any one source.
+
+    ``domains`` (comma-separated) asks for just those instances instead,
+    for a page that loads the others itself (``widget_direct.js``).
     """
     matrix_user_id = _session_user(request)
     config = request.app.state.config
+    only = [d.strip() for d in domains.split(",") if d.strip()]
     configured_domains = list(config.bridge.default_timeline_domains or [])
     user_domains = [d.strip() for d in extra_domains.split(",") if d.strip()][:_MAX_EXTRA_DOMAINS]
-    seen: set[str] = set()
-    domains: list[str] = []
-    for d in configured_domains + user_domains:
-        if d not in seen:
-            seen.add(d)
-            domains.append(d)
-    if not domains:
-        domains = [config.bridge.domain]
-    charge(request, matrix_user_id, len(domains) / 5)
+    if only:
+        configured_domains, user_domains = [], only[: _MAX_EXTRA_DOMAINS + len(configured_domains)]
+    sources = list(dict.fromkeys(configured_domains + user_domains)) or [config.bridge.domain]
+    charge(request, matrix_user_id, len(sources) / 5)
     try:
         cursor_map: dict[str, Any] = json.loads(max_id_map) if max_id_map else {}
     except ValueError:
@@ -803,7 +808,7 @@ async def browse_home(request: Request, max_id_map: str = "", extra_domains: str
             # steps for the user.
             return domain, [], None, True, False, True
 
-    results = await asyncio.gather(*(_one(d) for d in domains))
+    results = await asyncio.gather(*(_one(d) for d in sources))
     merged: list[dict[str, Any]] = []
     next_cursor_map: dict[str, str] = {}
     any_supported = False
@@ -823,7 +828,7 @@ async def browse_home(request: Request, max_id_map: str = "", extra_domains: str
     return JSONResponse(
         {
             "supported": any_supported,
-            "domains": domains,
+            "domains": sources,
             "needs_login_domains": needs_login_domains,
             "timed_out_domains": timed_out_domains,
             "posts": merged,
@@ -1626,10 +1631,50 @@ async def browse_thread(
     )
 
 
+# What the page can't know of what it loads itself (widget_direct.js).
+
+
+async def _relation(request: Request, matrix_user_id: str, actor_id: str) -> dict[str, bool]:
+    """How the user's Active identity stands to ``actor_id``."""
+    repository = request.app.state.repository
+    active = await repository.get_active_local_actor(matrix_user_id)
+    if active is None:
+        return {"is_following": False, "is_blocked": False, "is_muted": False}
+    return {
+        "is_following": await repository.is_following(active.username, actor_id),
+        "is_blocked": await repository.is_blocked(active.username, actor_id),
+        "is_muted": await repository.is_muted(active.username, actor_id),
+    }
+
+
+@router.get("/widget/api/known/account")
+async def known_account(request: Request, actor_id: str) -> JSONResponse:
+    matrix_user_id = _session_user(request)
+    return JSONResponse(await _relation(request, matrix_user_id, actor_id), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/widget/api/known/posts")
+async def known_posts(request: Request) -> JSONResponse:
+    """Which of the posts ``uris`` are in Matrix, and where."""
+    _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    uris = body.get("uris") if isinstance(body, dict) else None
+    if not isinstance(uris, list) or len(uris) > _MAX_KNOWN or not all(isinstance(u, str) for u in uris):
+        raise HTTPException(400, "uris must be a list of posts.")
+    known = {}
+    for uri in dict.fromkeys(uris):
+        existing = await request.app.state.repository.get_federated_event_by_ap_object(uri)
+        if existing is not None:
+            known[uri] = {"room_id": existing.room_id, "event_id": existing.event_id}
+    return JSONResponse({"known": known}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/widget/api/browse/profile")
 async def browse_profile(request: Request, actor_id: str) -> JSONResponse:
     matrix_user_id = _session_user(request)
-    repository = request.app.state.repository
     try:
         doc = await fetch_actor(request, actor_id)
     except RemoteActorFetchError:
@@ -1650,13 +1695,7 @@ async def browse_profile(request: Request, actor_id: str) -> JSONResponse:
         "url": doc.get("url") if isinstance(doc.get("url"), str) else actor_id,
         "has_posts": isinstance(doc.get("outbox"), str),
     }
-    active = await repository.get_active_local_actor(matrix_user_id)
-    if active is not None:
-        profile["is_following"] = await repository.is_following(active.username, actor_id)
-        profile["is_blocked"] = await repository.is_blocked(active.username, actor_id)
-        profile["is_muted"] = await repository.is_muted(active.username, actor_id)
-    else:
-        profile["is_following"] = profile["is_blocked"] = profile["is_muted"] = False
+    profile.update(await _relation(request, matrix_user_id, actor_id))
     return JSONResponse(profile, headers={"Cache-Control": "no-store"})
 
 
@@ -1789,6 +1828,57 @@ async def browse_profile_timeline(request: Request, actor_id: str, cursor: str =
 
 
 # -- instance sign-in (OAuth + password-grant fallback) --------------------
+
+
+# Signing in from the page itself: the instance sends the user's browser back
+# here with a code, which only the page that asked can exchange for a token
+# (the secret it takes never leaves that browser). All the bridge does is
+# pass the code on, as the two can't always reach each other.
+_DIRECT_LOGINS: dict[str, dict[str, Any]] = {}
+_DIRECT_LOGIN_SECONDS = 600.0
+
+
+def _prune_direct_logins() -> None:
+    now = time.monotonic()
+    for state in [s for s, login in _DIRECT_LOGINS.items() if login["expires"] < now]:
+        del _DIRECT_LOGINS[state]
+
+
+@router.post("/widget/api/direct_login/start")
+async def direct_login_start(request: Request) -> JSONResponse:
+    matrix_user_id = _session_user(request)
+    _prune_direct_logins()
+    state = secrets.token_urlsafe(32)
+    _DIRECT_LOGINS[state] = {"user": matrix_user_id, "expires": time.monotonic() + _DIRECT_LOGIN_SECONDS, "code": None, "error": False}
+    return JSONResponse({"state": state}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/widget/api/direct_login/code")
+async def direct_login_code(request: Request, state: str) -> JSONResponse:
+    """The code the instance sent, once it has: handed over once, to the
+    user who asked."""
+    matrix_user_id = _session_user(request)
+    _prune_direct_logins()
+    login = _DIRECT_LOGINS.get(state)
+    if login is None or login["user"] != matrix_user_id:
+        raise HTTPException(404, "This sign-in has expired. Please try again.")
+    if login["code"] or login["error"]:
+        del _DIRECT_LOGINS[state]
+    return JSONResponse({"code": login["code"], "error": login["error"]}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/widget/api/direct_login/callback")
+async def direct_login_callback(code: str = "", state: str = "", session: str = "") -> HTMLResponse:
+    _prune_direct_logins()
+    login = _DIRECT_LOGINS.get(state)
+    if login is not None and not login["code"]:
+        login.update(code=code[:2000] or None, error=not code)
+    done = bool(session) or (login is not None and bool(code))
+    message = "Signed in. You can close this window." if done else "Sign-in was cancelled, or took too long. You can close this window."
+    return HTMLResponse(
+        f"<!doctype html><html><body style='font-family:sans-serif;padding:2em'><p>{message}</p></body></html>",
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
 
 
 @router.post("/widget/api/browse/login/start")

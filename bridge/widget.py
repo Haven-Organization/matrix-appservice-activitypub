@@ -28,6 +28,7 @@ import asyncio
 import logging
 import secrets
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1783,6 +1784,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
 /*UI_JS*/
 
+/*DIRECT_JS*/
+
   // -- Matrix Widget API (postMessage) -- minimal hand-rolled client.
   // Every bridge action still goes through our own backend API
   // (authenticated via the verified OpenID identity), never through a
@@ -2268,11 +2271,16 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderPostCard(post, onChange, opts) {
+    if (post.lookup) {
+      const lookup = post.lookup;
+      post.lookup = null;
+      lookup.then((found) => { if (found) onChange(); });
+    }
     const focused = !!(opts && opts.focused);
     const open = () => openThreadView(post.uri, opts && opts.knownChildUri, post.local_id, post.local_domain, post.reactions);
     // A Misskey-family author has no actor id in a timeline (see
     // _misskey_actor_id): openAccountProfile looks it up from the handle.
-    const opener = (who) => (who.actor_id || who.handle) ? () => openAccountProfile(who.actor_id, who.handle) : null;
+    const opener = (who) => (who.actor_id || who.handle || who.local) ? () => openAccountProfile(who.actor_id, who.handle, who.local) : null;
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
@@ -2300,6 +2308,156 @@ _PAGE = Page(build_page(r"""<!doctype html>
         ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
         : postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))],
     });
+  }
+
+  // -- where posts come from: the instance itself if the user allows it, or else the bridge --
+
+  const permission = sourcePermission("fediverse-bridge-sources", "Load posts straight from these instances?",
+    "Their posts, threads and profiles can come straight from the instances below. Each then sees your IP address, as they already do for the pictures and videos you see. Otherwise this bridge's server loads them for you.",
+    "Use this server");
+
+  // Instances the user is signed in to through the bridge, which then loads
+  // them, unless they are signed in from this browser too.
+  const BRIDGE_LOGINS_KEY = "fediverse-bridge-bridge-logins";
+  function loadBridgeLogins() {
+    return api("/widget/api/browse/login/list").then((data) => {
+      remember(BRIDGE_LOGINS_KEY, { domains: data.logins.map((l) => l.domain) });
+      return data.logins;
+    });
+  }
+  let bridgeLoginsAsked = null;
+  async function bridgeLoginDomains() {
+    if (!bridgeLoginsAsked) bridgeLoginsAsked = loadBridgeLogins().catch(() => { bridgeLoginsAsked = null; });
+    const last = recall(BRIDGE_LOGINS_KEY).domains;
+    if (Array.isArray(last)) return last;
+    await bridgeLoginsAsked;
+    return list(recall(BRIDGE_LOGINS_KEY).domains);
+  }
+
+  // Which instances there are is in the context, or what the last visit left.
+  let contextLoaded;
+  const contextReady = new Promise((resolve) => { contextLoaded = resolve; });
+  async function instancesKnown() { if (!Array.isArray(known().default_timeline_domains)) await contextReady; }
+
+  // Which of domains the page may load itself, asking about new ones.
+  async function directDomains(domains) {
+    await instancesKnown();
+    const others = domains.filter((d) => isDomain(d) && d !== known().domain);
+    if (!others.length) return [];
+    const viaBridge = await bridgeLoginDomains();
+    const able = others.filter((d) => browserLogins.token(d) || !viaBridge.includes(d));
+    const unanswered = able.filter((d) => permission.choice([d]) === null);
+    if (unanswered.length) await permission.ask(unanswered);
+    return able.filter((d) => permission.choice([d]) === true);
+  }
+  const bridgeSoftware = (domain) => api("/widget/api/browse/software?domain=" + encodeURIComponent(domain));
+
+  // {supported, needs_login, posts, next_max_id}; throws DirectFailure.
+  async function directTimeline(domain, scope, cursor, timeout) {
+    const family = await familyOf(domain, bridgeSoftware);
+    if (!family) return { supported: false, needs_login: false, posts: [], next_max_id: "" };
+    const token = browserLogins.token(domain);
+    try {
+      const page = await direct.timeline(domain, family, scope === "local", cursor, token, timeout);
+      lookUpInMatrix(page.posts);
+      return { supported: true, needs_login: false, posts: page.posts, next_max_id: page.next };
+    } catch (e) {
+      if (!(e instanceof NeedsLogin)) throw e;
+      if (token && e.status === 401) browserLogins.drop(domain);
+      return { supported: true, needs_login: true, posts: [], next_max_id: "" };
+    }
+  }
+  async function loadTimeline(domain, scope, cursor) {
+    if ((await directDomains([domain])).length) {
+      try { return await directTimeline(domain, scope, cursor); } catch (e) { /* the bridge may do better */ }
+    }
+    return api("/widget/api/browse/timeline?domain=" + encodeURIComponent(domain) + "&scope=" + scope + (cursor ? "&max_id=" + encodeURIComponent(cursor) : ""));
+  }
+
+  // All Instances: what the page may load itself and what the bridge does,
+  // merged as browse_home merges.
+  async function loadHome(cursorMap) {
+    await instancesKnown();
+    const configured = (known().default_timeline_domains || []).concat(loadUserBrowseInstances());
+    const all = [...new Set(configured)];
+    let cursors = {};
+    try { cursors = cursorMap ? JSON.parse(cursorMap) : {}; } catch (e) {}
+    const wanted = cursorMap ? all.filter((d) => cursors[d]) : all;
+    if (!wanted.length) return api("/widget/api/browse/home?max_id_map=" + encodeURIComponent(cursorMap || "") + "&extra_domains=" + encodeURIComponent(loadUserBrowseInstances().join(",")));
+    const out = { supported: false, needs_login_domains: [], timed_out_domains: [], posts: [], next: {} };
+    async function viaBridge(domains) {
+      if (!domains.length) return;
+      const data = await api("/widget/api/browse/home?domains=" + encodeURIComponent(domains.join(",")) + "&max_id_map=" + encodeURIComponent(JSON.stringify(cursors)));
+      out.supported = out.supported || data.supported;
+      out.needs_login_domains.push(...data.needs_login_domains);
+      out.timed_out_domains.push(...data.timed_out_domains);
+      out.posts.push(...data.posts);
+      Object.assign(out.next, data.next_max_id_map ? JSON.parse(data.next_max_id_map) : {});
+    }
+    const own = await directDomains(wanted), failed = [];
+    const bridged = viaBridge(wanted.filter((d) => !own.includes(d)));
+    bridged.catch(() => {});
+    await Promise.all(own.map(async (d) => {
+      try {
+        const page = await directTimeline(d, "federated", cursors[d] || "", 8000);
+        out.supported = out.supported || page.supported;
+        if (page.needs_login) out.needs_login_domains.push(d);
+        out.posts.push(...page.posts);
+        if (page.next_max_id) out.next[d] = page.next_max_id;
+      } catch (e) { failed.push(d); }
+    }));
+    await bridged;
+    await viaBridge(failed);
+    out.posts.sort((a, b) => (a.created_at || "") < (b.created_at || "") ? 1 : -1);
+    return Object.assign(out, { next_max_id_map: Object.keys(out.next).length ? JSON.stringify(out.next) : "" });
+  }
+
+  // Which of posts are in Matrix isn't waited for: each card is told
+  // (renderPostCard) if its post turns out to be.
+  function lookUpInMatrix(posts) {
+    if (!posts.length) return;
+    const answer = api("/widget/api/known/posts", { method: "POST", body: { uris: posts.map((p) => p.uri) } })
+      .then((data) => data.known, () => ({}));
+    posts.forEach((post) => {
+      post.lookup = answer.then((found) => {
+        const there = Object.prototype.hasOwnProperty.call(found, post.uri) ? found[post.uri] : null;
+        if (there) Object.assign(post, { already_imported: true, matrix_room_id: there.room_id, matrix_event_id: there.event_id });
+        return !!there;
+      });
+    });
+  }
+
+  async function loadThread(view, query) {
+    const viaBridge = () => api("/widget/api/browse/thread?" + query);
+    if (!view.localId || !view.localDomain || !(await directDomains([view.localDomain])).length) return viaBridge();
+    let thread;
+    try { thread = await direct.thread(view.localDomain, view.localId, browserLogins.token(view.localDomain)); } catch (e) { return viaBridge(); }
+    // The bridge also asks the post's own instance.
+    if (thread.missing) { try { return await viaBridge(); } catch (e) {} }
+    lookUpInMatrix(thread.ancestors.concat([thread.post], thread.replies, thread.replies.map((r) => r.op_reply)).filter(Boolean));
+    return thread;
+  }
+
+  // local: {id, domain} of an account of the instance's own.
+  async function loadProfile(actorId, local) {
+    if (local && (await directDomains([local.domain])).length) {
+      try {
+        const profile = await direct.profile(local.domain, local.id, browserLogins.token(local.domain));
+        return Object.assign(profile, await api("/widget/api/known/account?actor_id=" + encodeURIComponent(profile.actor_id)));
+      } catch (e) { /* the bridge may do better */ }
+    }
+    if (!actorId) throw new Error("Couldn't load that profile.");
+    return api("/widget/api/browse/profile?actor_id=" + encodeURIComponent(actorId));
+  }
+
+  async function loadSearch(q, domain) {
+    if (!q.replace(/^@/, "").includes("@") && (await directDomains([domain])).length) {
+      try {
+        const family = await familyOf(domain, bridgeSoftware);
+        return { accounts: family ? await direct.search(domain, family, q, browserLogins.token(domain)) : [] };
+      } catch (e) { /* the bridge may do better */ }
+    }
+    return api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(domain));
   }
 
   let homeState = null;
@@ -2401,7 +2559,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     api("/widget/api/browse/login/list")
       .then((data) => {
         const loggedIn = (data.logins || []).some((l) => l.domain === domain);
-        if (loggedIn) openRemoveInstanceWarningModal(domain, onRemoved);
+        if (loggedIn || browserLogins.token(domain)) openRemoveInstanceWarningModal(domain, onRemoved);
         else { removeUserBrowseInstance(domain); onRemoved(); }
       })
       .catch(() => { removeUserBrowseInstance(domain); onRemoved(); });
@@ -2414,6 +2572,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       dangerButton("Remove and sign out", (e) => {
         e.target.disabled = true;
         removeUserBrowseInstance(domain);
+        browserLogins.signOut(domain);
         api("/widget/api/browse/login/logout", { method: "POST", body: { domain: domain } })
           .catch(() => {}) // best-effort -- the instance is leaving the list either way
           .finally(() => { closeModal(); onRemoved(); });
@@ -2476,7 +2635,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         return;
       }
       try {
-        const data = await api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(state.domain || known().domain || ""));
+        const data = await loadSearch(q, state.domain || known().domain || "");
         if (!data.accounts.length) { searchResults.appendChild(el("div", { class: "muted", text: "No accounts found." })); return; }
         data.accounts.forEach((a) => {
           searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
@@ -2578,7 +2737,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId) nodes.push(connectingNode());
+      if (state.loading && !sessionId && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -2594,24 +2753,14 @@ _PAGE = Page(build_page(r"""<!doctype html>
       try {
         let data;
         if (state.mode === "home") {
-          // extra_domains: the user's own added instances, merged into
-          // Whole Known Network alongside bridge.default_timeline_domains
-          // -- see browse_home's own docstring for why this bridge needs
-          // telling every time rather than remembering it server-side.
-          data = await loadPage(() => api(
-            "/widget/api/browse/home?max_id_map=" + encodeURIComponent(state.homeCursorMap || "") +
-            "&extra_domains=" + encodeURIComponent(loadUserBrowseInstances().join(","))
-          ));
+          data = await loadPage(() => loadHome(state.homeCursorMap));
           state.homeCursorMap = data.next_max_id_map || "";
           state.done = !data.next_max_id_map;
           state.unsupported = !data.supported;
           state.needsLoginDomains = data.needs_login_domains || [];
           state.timedOutDomains = data.timed_out_domains || [];
         } else {
-          data = await loadPage(() => api(
-            "/widget/api/browse/timeline?domain=" + encodeURIComponent(state.domain) + "&scope=" + state.scope +
-            (state.cursor ? "&max_id=" + encodeURIComponent(state.cursor) : "")
-          ));
+          data = await loadPage(() => loadTimeline(state.domain, state.scope, state.cursor));
           state.cursor = data.next_max_id || "";
           state.done = !data.next_max_id;
           state.unsupported = !data.supported;
@@ -2681,7 +2830,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // currentTab itself never changes while this is showing (see render()),
   // so "Back" always returns to wherever you came from.
 
-  function renderProfilePostFeed(page, actorId, author) {
+  // local: set when the profile was loaded from its instance, as its posts are then.
+  function renderProfilePostFeed(page, actorId, author, local) {
     const feed = el("div", { class: "feed" });
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
@@ -2690,9 +2840,16 @@ _PAGE = Page(build_page(r"""<!doctype html>
       if (loading || done || (failure && !retry)) return;
       loading = true;
       if (failure) { failure.remove(); failure = null; }
-      loadPage(() => api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")))
+      const viaBridge = () => api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      // The two page differently: once one has begun, it goes on.
+      loadPage(() => !local ? viaBridge() : direct.profilePosts(local.domain, local.id, cursor, browserLogins.token(local.domain)).catch((e) => {
+        if (cursor) throw e;
+        local = null;
+        return viaBridge();
+      }))
         .then((data) => {
-          data.posts.forEach((post) => { post.author = author; feed.appendChild(renderLiveCard(post)); });
+          if (local) lookUpInMatrix(data.posts);
+          data.posts.forEach((post) => { if (!local) post.author = author; feed.appendChild(renderLiveCard(post)); });
           cursor = data.next_cursor || "";
           done = !cursor;
         })
@@ -2733,9 +2890,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
     openModal(body);
   }
 
-  function openAccountProfile(actorId, handle) {
-    if (!actorId && !handle) return;
-    profileView = { mode: "remote", actorId: actorId || null, handle: handle || null };
+  function openAccountProfile(actorId, handle, local) {
+    if (!actorId && !handle && !local) return;
+    profileView = { mode: "remote", actorId: actorId || null, handle: handle || null, local: local || null };
     threadView = null;
     render();
   }
@@ -2863,11 +3020,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
         ],
       }));
       if (p.has_posts) {
-        renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url });
+        renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url }, p.local);
       }
     }
     function refresh() {
-      return api("/widget/api/browse/profile?actor_id=" + encodeURIComponent(actorId)).then((p) => { renderRemote(p); return p; });
+      return loadProfile(actorId, view.local).then((p) => { renderRemote(p); return p; });
     }
     // No actor id up front -- just a handle, from a source that can't
     // give us a cross-instance actor id of its own (a Misskey-family
@@ -2883,7 +3040,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         return refresh();
       });
     }
-    (actorId ? refresh() : resolveThenRefresh()).catch(() => {
+    (view.local ? refresh().catch((e) => { if (actorId || !view.handle) throw e; view.local = null; return resolveThenRefresh(); }) : actorId ? refresh() : resolveThenRefresh()).catch(() => {
       content.innerHTML = "";
       content.appendChild(loadingNote("Couldn't load that profile."));
     });
@@ -2901,7 +3058,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       (view.knownChildUri ? "&known_child_uri=" + encodeURIComponent(view.knownChildUri) : "") +
       (view.localId ? "&local_id=" + encodeURIComponent(view.localId) : "") +
       (view.localId && view.localDomain ? "&local_domain=" + encodeURIComponent(view.localDomain) : "");
-    api("/widget/api/browse/thread?" + qs).then((data) => {
+    loadThread(view, qs).then((data) => {
       content.innerHTML = "";
       if (!data.post) { content.appendChild(loadingNote("Couldn't load that post.")); return; }
       if (!(data.post.reactions || []).length) data.post.reactions = view.reactions;
@@ -2963,9 +3120,25 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   // -- instance sign-in (OAuth + password fallback) --------------------------
 
+  // Where the page loads an instance itself, it signs in there itself too,
+  // and the token stays in this browser.
+  function signsInDirectly(domain) { return isDomain(domain) && permission.choice([domain]) === true; }
+
   function startOAuthLogin(domain, btn, onDone) {
     if (!domain) { toast("Enter an instance domain first.", false); return; }
     if (btn) btn.disabled = true;
+    if (signsInDirectly(domain)) {
+      familyOf(domain, bridgeSoftware).then((family) => {
+        if (!family) throw new Error("Sign-in isn't available for " + domain + ".");
+        return browserLogins.withOAuth(domain, family,
+          () => api("/widget/api/direct_login/start", { method: "POST" }).then((d) => d.state),
+          (state) => api("/widget/api/direct_login/code?state=" + encodeURIComponent(state)),
+          (url) => window.open(url, "fediverse-bridge-login", "width=500,height=700"));
+      }).then(() => { toast("Signed in.", true); if (onDone) onDone(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { if (btn) btn.disabled = false; });
+      return;
+    }
     api("/widget/api/browse/login/start", { method: "POST", body: { domain: domain } })
       .then((data) => {
         window.open(data.authorize_url, "fediverse-bridge-login", "width=500,height=700");
@@ -3009,8 +3182,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // instance "needs sign-in" placeholder does -- this is that same choice
   // in a popup instead, reusing startOAuthLogin/openPasswordLoginForm
   // verbatim rather than a second, parallel sign-in implementation.
-  function openSignInModal(domain, onDone) {
+  async function openSignInModal(domain, onDone) {
+    if (isDomain(domain) && domain !== known().domain && permission.choice([domain]) === null) await permission.ask([domain]);
     const body = modalBody("Sign in to " + domain);
+    if (signsInDirectly(domain)) body.appendChild(el("div", { class: "sub", text: "You'll be signed in from this browser only: the bridge never sees the token." }));
     body.appendChild(modalActions([
       primaryButton("Sign in with OAuth", (e) => startOAuthLogin(domain, e.target, () => { closeModal(); if (onDone) onDone(); })),
     ]));
@@ -3032,10 +3207,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
       primaryButton("Sign in", (e) => {
         if (!domainInput.value.trim() || !userInput.value || !passInput.value) return;
         e.target.disabled = true;
-        api("/widget/api/browse/login/password", {
+        const where = domainInput.value.trim();
+        (signsInDirectly(where) ? browserLogins.withPassword(where, userInput.value, passInput.value) : api("/widget/api/browse/login/password", {
           method: "POST",
-          body: { domain: domainInput.value.trim(), username: userInput.value, password: passInput.value },
-        })
+          body: { domain: where, username: userInput.value, password: passInput.value },
+        }))
           .then(() => { toast("Signed in.", true); closeModal(); if (onDone) onDone(); })
           .catch((err) => toast(err.message, false))
           .finally(() => { e.target.disabled = false; });
@@ -3044,19 +3220,39 @@ _PAGE = Page(build_page(r"""<!doctype html>
     openModal(body);
   }
 
+  function renderSourcesCard(app) {
+    const domains = [...new Set((known().default_timeline_domains || []).concat(loadUserBrowseInstances(), Object.keys(permission.answered())))]
+      .filter((d) => isDomain(d) && d !== known().domain);
+    if (!domains.length) return;
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Where posts come from" }),
+      el("div", { class: "sub", text: "Instances whose posts this page loads itself: faster, and they see your IP address. The bridge's server loads the others for you, and any you're signed in to through it." }),
+      ...domains.map((d) => toggleRow("Load straight from " + d, "", permission.choice([d]) === true, (on) => permission.choose([d], on))),
+    ]));
+  }
+
   function renderInstanceLoginsCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     const domainInput = el("input", { type: "text", placeholder: "instance.example" });
     function loadLogins() {
-      api("/widget/api/browse/login/list").then((data) => {
+      loadBridgeLogins().then((logins) => {
+        const own = Object.entries(browserLogins.all());
         list.innerHTML = "";
-        if (!data.logins.length) list.appendChild(el("div", { class: "muted", text: "Not signed into any instance yet." }));
-        data.logins.forEach((l) => {
+        if (!logins.length && !own.length) list.appendChild(el("div", { class: "muted", text: "Not signed into any instance yet." }));
+        own.forEach(([domain, l]) => list.appendChild(el("div", { class: "list-item" }, [
+          el("div", { class: "meta" }, [
+            el("div", { class: "name", text: domain }),
+            el("div", { class: "handle", text: (l.handle ? l.handle + " · " : "") + "in this browser" }),
+          ]),
+          small(plainButton("Log out", (e) => { e.currentTarget.disabled = true; browserLogins.signOut(domain).finally(loadLogins); })),
+        ])));
+        logins.forEach((l) => {
           list.appendChild(el("div", { class: "list-item" }, [
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: l.domain }),
               el("div", { class: "handle", text: (l.account_handle ? l.account_handle + " · " : "") + l.auth_method }),
             ]),
+            browserLogins.token(l.domain) ? null : small(plainButton("Sign in here", () => openSignInModal(l.domain, loadLogins))),
             small(plainButton("Log out", (e) => doAction("/widget/api/browse/login/logout", { domain: l.domain }, e.currentTarget).then(loadLogins))),
           ]));
         });
@@ -3207,6 +3403,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
     renderThisRoomSection(app);
     renderPreferencesCard(app);
+    renderSourcesCard(app);
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);
 
@@ -4477,6 +4674,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const first = !ctx;
     const atHome = () => currentTab === "home" && !(profileView || threadView || createIdentityView || channelView || communityView || groupView);
     ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
+    contextLoaded();
     rememberHints();
     if (!first) {
       await loadIdentityState();
@@ -4560,4 +4758,4 @@ _PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-"""))
+""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")))

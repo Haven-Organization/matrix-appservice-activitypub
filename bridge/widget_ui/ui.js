@@ -434,8 +434,9 @@
   // Asks before the page loads posts straight from sources (host names).
   // The answer is kept in this browser with "Don't ask again", otherwise
   // while the widget stays open. The object this returns has ask(sources)
-  // (a promise of true or false), choice(sources) (true, false or null) and
-  // choose(sources, allowed) for a setting.
+  // (a promise of true or false), choice(sources) (true, false or null),
+  // choose(sources, allowed) for a setting, and answered() (what was said
+  // of each so far).
   function sourcePermission(storageKey, title, explanation, declineLabel) {
     const session = {};
     let asking = Promise.resolve();
@@ -476,7 +477,7 @@
       asking = result.catch(() => {});
       return result;
     }
-    return { ask: ask, choice: choice, choose: choose };
+    return { ask: ask, choice: choice, choose: choose, answered: () => Object.assign({}, saved(), session) };
   }
 
   // -- pages ------------------------------------------------------------------------------------------
