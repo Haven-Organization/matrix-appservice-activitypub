@@ -215,8 +215,11 @@
 
   // Element's dropdown. options: [{value, label, note, separated, heading}]
   // (a heading is a title shown above that option). The node
-  // it returns has .value, .disabled, setOptions() and fires "change". With
-  // an option's action, picking it calls that and leaves the value alone.
+  // it returns has .value, .disabled, setOptions() and fires "change", and
+  // "close" when its menu closes. With an option's action, picking it calls
+  // that and leaves the value alone. An option may also have a checkbox
+  // (checked, and oncheck(on), called with it) and a delete button
+  // (ondelete(close), where close() closes the menu), neither of which picks it.
   function dropdown(options, value, onchange, label) {
     const node = el("div", { class: "dropdown" });
     const text = el("span", { class: "text" });
@@ -238,6 +241,7 @@
       window.removeEventListener("resize", closeNow);
       window.removeEventListener("scroll", onScroll, true);
       if (refocus) btn.focus();
+      node.dispatchEvent(new Event("close"));
     }
     function closeNow() { close(false); }
     function onScroll(e) { if (menu && !menu.contains(e.target)) close(false); }
@@ -258,20 +262,48 @@
       node.dispatchEvent(new Event("change"));
       if (onchange) onchange(current, node);
     }
-    function open() {
-      if (menu || btn.disabled) return;
-      menu = el("ul", { class: "dropdown-menu", role: "listbox" });
+    function toggle(o) {
+      o.checked = !o.checked;
+      o.oncheck(o.checked);
+      if (menu) fill();
+      btn.focus();
+    }
+    function checkbox(o) {
+      const row = checkRow("", o.checked, () => toggle(o));
+      row.input.tabIndex = -1;
+      row.input.setAttribute("aria-label", "Use " + o.label);
+      const box = row.firstChild;
+      box.addEventListener("click", (e) => e.stopPropagation());
+      return box;
+    }
+    function deleteButton(o) {
+      const b = iconButton("delete", "Delete " + o.label, (e) => { e.stopPropagation(); btn.focus(); o.ondelete(closeNow); }, "dropdown-delete");
+      b.tabIndex = -1;
+      return b;
+    }
+    function fill() {
+      const top = menu.scrollTop;
+      menu.textContent = "";
       opts.forEach((o, i) => {
         if (o.heading) menu.appendChild(el("li", { class: "heading", role: "presentation", text: o.heading }));
         menu.appendChild(el("li", {
-        role: "option", "aria-selected": o.value === current ? "true" : "false", class: o.separated ? "separated" : "",
-        onclick: () => pick(o), onmouseenter: () => highlight(i),
-      }, [
-        el("span", { class: "text", text: o.label }),
-        o.note ? el("span", { class: "note", text: o.note }) : null,
-        o.value === current ? icon("check", "push") : null,
-      ]));
+          role: "option", "aria-selected": o.value === current ? "true" : "false", class: (o.separated ? "separated" : "") + (o.checked === false ? " off" : ""),
+          onclick: () => pick(o), onmouseenter: () => highlight(i),
+        }, [
+          o.oncheck ? checkbox(o) : null,
+          el("span", { class: "text", text: o.label }),
+          o.note ? el("span", { class: "note", text: o.note }) : null,
+          o.value === current ? icon("check", "push") : null,
+          o.ondelete ? deleteButton(o) : null,
+        ]));
       });
+      menu.scrollTop = top;
+      highlight(Math.min(highlighted, opts.length - 1));
+    }
+    function open() {
+      if (menu || btn.disabled) return;
+      menu = el("ul", { class: "dropdown-menu", role: "listbox" });
+      fill();
       document.body.appendChild(menu);
       const r = btn.getBoundingClientRect();
       const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
@@ -300,6 +332,8 @@
       else if (e.key === "ArrowUp") { e.preventDefault(); highlight(highlighted - 1); }
       else if (e.key === "Home") { e.preventDefault(); highlight(0); }
       else if (e.key === "End") { e.preventDefault(); highlight(opts.length - 1); }
+      else if (e.key === " " && opts[highlighted] && opts[highlighted].oncheck) { e.preventDefault(); toggle(opts[highlighted]); }
+      else if (e.key === "Delete" && opts[highlighted] && opts[highlighted].ondelete) { e.preventDefault(); opts[highlighted].ondelete(closeNow); }
       else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (opts[highlighted]) pick(opts[highlighted]); }
       else if (e.key.length === 1) {
         const found = opts.findIndex((o, i) => i > highlighted && o.label.toLowerCase().startsWith(e.key.toLowerCase()));
@@ -313,6 +347,7 @@
       opts = list.map((o) => (typeof o === "string" ? { value: o, label: o } : o));
       if (!opts.some((o) => o.value === current) && opts.length) current = opts[0].value;
       show();
+      if (menu) fill();
     };
     current = value;
     node.setOptions(options);
@@ -437,7 +472,10 @@
   // (a promise of true or false), choice(sources) (true, false or null),
   // choose(sources, allowed) for a setting, and answered() (what was said
   // of each so far).
-  function sourcePermission(storageKey, title, explanation, declineLabel) {
+  // Where several are asked about, each can be unticked, and onskip(sources)
+  // is told of those: they aren't to be used at all. none: {title, text} for
+  // when every one is.
+  function sourcePermission(storageKey, title, explanation, declineLabel, onskip, none) {
     const session = {};
     let asking = Promise.resolve();
     function saved() { const all = recall(storageKey); return all && typeof all === "object" ? all : {}; }
@@ -453,19 +491,38 @@
     }
     function prompt(sources) {
       const wanted = sources.filter((s) => choice([s]) === null);
+      const choosable = !!onskip && wanted.length > 1;
       return new Promise((resolve) => {
-        let allowed = false;
+        let allowed = false, skipped = [];
         const body = modalBody(title);
-        body.appendChild(el("div", { class: "sub", text: explanation }));
-        body.appendChild(el("div", { class: "list" }, wanted.map((s) => el("div", { class: "list-item" }, [el("span", { class: "name", text: s })]))));
+        const heading = body.querySelector("h2");
+        const text = el("div", { class: "sub", text: explanation });
+        const rows = wanted.map((s) => choosable ? checkRow(s, true, update) : el("div", { class: "list-item" }, [el("span", { class: "name", text: s })]));
         const again = checkRow("Don't ask again", false);
-        body.appendChild(again);
-        body.appendChild(modalActions([
-          plainButton(declineLabel, () => { answer(false); }),
-          primaryButton("Load directly", () => { answer(true); }),
-        ]));
-        function answer(yes) { allowed = yes; if (again.input.checked) choose(wanted, yes); closeModal(); }
-        openModal(body, () => { wanted.forEach((s) => { session[s] = allowed; }); resolve(allowed); });
+        const actions = modalActions([]);
+        body.append(text, el("div", { class: choosable ? "check-list" : "list" }, rows), again, actions);
+        function unticked() { return choosable ? wanted.filter((s, i) => !rows[i].input.checked) : []; }
+        function update() {
+          const nothing = choosable && unticked().length === wanted.length;
+          heading.textContent = nothing ? none.title : title;
+          text.textContent = nothing ? none.text : explanation + (choosable ? " Untick any you don't want to use." : "");
+          again.classList.toggle("hidden", nothing);
+          actions.replaceChildren(...(nothing ? [primaryButton("Continue", () => answer(false))] : [
+            plainButton(declineLabel, () => answer(false)), primaryButton("Load directly", () => answer(true)),
+          ]));
+        }
+        function answer(yes) {
+          allowed = yes;
+          skipped = unticked();
+          if (again.input.checked) choose(wanted.filter((s) => !skipped.includes(s)), yes);
+          closeModal();
+        }
+        update();
+        openModal(body, () => {
+          wanted.forEach((s) => { if (!skipped.includes(s)) session[s] = allowed; });
+          if (skipped.length) onskip(skipped);
+          resolve(allowed);
+        });
       });
     }
     // One question at a time; whoever asks meanwhile gets its answer.
@@ -478,6 +535,42 @@
       return result;
     }
     return { ask: ask, choice: choice, choose: choose, answered: () => Object.assign({}, saved(), session) };
+  }
+
+  // A list of places to load from: the bridge's own (defaults(), read each
+  // time), less those the user deleted, and the user's. Each can be off.
+  // addedKey keeps the user's as an array, stateKey the rest.
+  function sourceList(addedKey, stateKey, defaults) {
+    function strings(v) { return Array.isArray(v) ? v.filter((s) => typeof s === "string" && s) : []; }
+    function added() { return strings(recall(addedKey)); }
+    function state() { const s = recall(stateKey); return { removed: strings(s.removed), off: strings(s.off) }; }
+    function without(all, one) { return all.filter((s) => s !== one); }
+    function own() { const mine = defaults(); return added().filter((s) => !mine.includes(s)); }
+    function all() {
+      const gone = state().removed;
+      return [...new Set(defaults().filter((s) => !gone.includes(s)).concat(added()))];
+    }
+    return {
+      all: all,
+      own: own,
+      isOn: (one) => !state().off.includes(one),
+      enabled: () => { const off = state().off; return all().filter((s) => !off.includes(s)); },
+      set(one, on) {
+        const s = state();
+        remember(stateKey, { removed: s.removed, off: on ? without(s.off, one) : without(s.off, one).concat([one]) });
+      },
+      add(one) {
+        const s = state();
+        if (!defaults().includes(one) && !added().includes(one)) remember(addedKey, added().concat([one]));
+        remember(stateKey, { removed: without(s.removed, one), off: without(s.off, one) });
+      },
+      remove(one) {
+        const s = state();
+        remember(addedKey, without(added(), one));
+        remember(stateKey, { removed: defaults().includes(one) ? without(s.removed, one).concat([one]) : s.removed, off: without(s.off, one) });
+      },
+      reset() { remember(addedKey, []); remember(stateKey, {}); },
+    };
   }
 
   // -- pages ------------------------------------------------------------------------------------------

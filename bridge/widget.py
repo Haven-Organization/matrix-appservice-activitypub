@@ -2314,7 +2314,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   const permission = sourcePermission("fediverse-bridge-sources", "Load posts straight from these instances?",
     "Their posts, threads and profiles can come straight from the instances below. Each then sees your IP address, as they already do for the pictures and videos you see. Otherwise this bridge's server loads them for you.",
-    "Use this server");
+    "Use this server",
+    (skipped) => { skipped.forEach((d) => instances.set(d, false)); if (refreshHomeMenu) refreshHomeMenu(); },
+    { title: "Continue without any?", text: "None of these instances will be used. You can switch them back on in the list on Home, or add the ones you want there with Add instance." });
 
   // Instances the user is signed in to through the bridge, which then loads
   // them, unless they are signed in from this browser too.
@@ -2378,13 +2380,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // merged as browse_home merges.
   async function loadHome(cursorMap) {
     await instancesKnown();
-    const configured = (known().default_timeline_domains || []).concat(loadUserBrowseInstances());
-    const all = [...new Set(configured)];
     let cursors = {};
     try { cursors = cursorMap ? JSON.parse(cursorMap) : {}; } catch (e) {}
-    const wanted = cursorMap ? all.filter((d) => cursors[d]) : all;
-    if (!wanted.length) return api("/widget/api/browse/home?max_id_map=" + encodeURIComponent(cursorMap || "") + "&extra_domains=" + encodeURIComponent(loadUserBrowseInstances().join(",")));
-    const out = { supported: false, needs_login_domains: [], timed_out_domains: [], posts: [], next: {} };
+    const usable = () => instances.enabled().filter((d) => d !== known().domain && (!cursorMap || cursors[d]));
+    const own = await directDomains(usable());
+    const wanted = usable(); // less any just switched off
+    const out = { supported: false, none: !wanted.length, needs_login_domains: [], timed_out_domains: [], posts: [], next: {} };
     async function viaBridge(domains) {
       if (!domains.length) return;
       const data = await api("/widget/api/browse/home?domains=" + encodeURIComponent(domains.join(",")) + "&max_id_map=" + encodeURIComponent(JSON.stringify(cursors)));
@@ -2394,10 +2395,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
       out.posts.push(...data.posts);
       Object.assign(out.next, data.next_max_id_map ? JSON.parse(data.next_max_id_map) : {});
     }
-    const own = await directDomains(wanted), failed = [];
+    const failed = [];
     const bridged = viaBridge(wanted.filter((d) => !own.includes(d)));
     bridged.catch(() => {});
-    await Promise.all(own.map(async (d) => {
+    await Promise.all(own.filter((d) => wanted.includes(d)).map(async (d) => {
       try {
         const page = await directTimeline(d, "federated", cursors[d] || "", 8000);
         out.supported = out.supported || page.supported;
@@ -2471,23 +2472,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   const BROWSE_INSTANCES_STORAGE_KEY = "fediverse-bridge-browse-instances";
 
-  function loadUserBrowseInstances() {
-    try {
-      const raw = localStorage.getItem(BROWSE_INSTANCES_STORAGE_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr.filter((d) => typeof d === "string" && d) : [];
-    } catch (e) { return []; }
-  }
-  function addUserBrowseInstance(domain) {
-    const list = loadUserBrowseInstances();
-    if (list.includes(domain)) return;
-    list.push(domain);
-    try { localStorage.setItem(BROWSE_INSTANCES_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
-  }
-  function removeUserBrowseInstance(domain) {
-    const list = loadUserBrowseInstances().filter((d) => d !== domain);
-    try { localStorage.setItem(BROWSE_INSTANCES_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
-  }
+  const instances = sourceList(BROWSE_INSTANCES_STORAGE_KEY, "fediverse-bridge-instance-state",
+    () => (known().default_timeline_domains || []).filter((d) => typeof d === "string" && d));
   function normalizeDomain(raw) {
     return (raw || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   }
@@ -2514,20 +2500,21 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   // The homeserver, the admin's shortlist (bridge.default_timeline_domains)
   // and the user's own instances, then "Add instance".
-  function browseInstanceOptions(selectedDomain, onAdded) {
-    const seen = new Set();
+  // Ticked ones are in All Instances.
+  let instancesChanged = false;
+  function browseInstanceOptions(selectedDomain, onAdded, onRemoved) {
     const options = [{ value: "", label: "All Instances" }];
-    function addDomain(d, note) {
-      if (!d || seen.has(d)) return;
-      seen.add(d);
-      options.push({ value: d, label: d, note: note });
-    }
-    addDomain(known().domain, "Your homeserver");
-    (known().default_timeline_domains || []).forEach((d) => addDomain(d));
-    loadUserBrowseInstances().forEach((d) => addDomain(d));
-    // One picked through "Add instance" but not saved still shows as chosen.
-    addDomain(selectedDomain);
+    if (known().domain) options.push({ value: known().domain, label: known().domain, note: "Your homeserver" });
+    const listed = instances.all().filter((d) => d !== known().domain);
+    listed.forEach((d) => options.push({
+      value: d, label: d, checked: instances.isOn(d),
+      oncheck: (on) => { instances.set(d, on); instancesChanged = true; },
+      ondelete: (close) => removeBrowseInstance(d, close, () => onRemoved(d)),
+    }));
+    // One picked but not in the list still shows as chosen.
+    if (selectedDomain && selectedDomain !== known().domain && !listed.includes(selectedDomain)) options.push({ value: selectedDomain, label: selectedDomain });
     options.push({ value: "__add__", label: "Add instance…", separated: true, action: () => openAddBrowseInstanceModal(onAdded) });
+    options.push({ value: "__reset__", label: "Reset to default…", action: () => openResetInstancesModal(() => onAdded("")) });
     return options;
   }
 
@@ -2538,7 +2525,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     function submit() {
       const domain = normalizeDomain(domainInput.value);
       if (!domain) return;
-      addUserBrowseInstance(domain);
+      instances.add(domain);
       closeModal();
       onAdded(domain);
     }
@@ -2548,34 +2535,45 @@ _PAGE = Page(build_page(r"""<!doctype html>
     setTimeout(() => domainInput.focus(), 0);
   }
 
-  // Only ever offered for an instance the USER added (never the homeserver
-  // or one of the admin's bridge.default_timeline_domains -- see the
-  // Remove button's own render condition) -- removing one of those isn't
-  // this bridge's call to make. Checks sign-in status first since removing
-  // an instance you're signed into would otherwise silently orphan that
-  // login (still stored, never offered again through this dropdown) --
-  // better to fold it into one explicit action the user actually sees.
-  function removeBrowseInstance(domain, onRemoved) {
-    api("/widget/api/browse/login/list")
-      .then((data) => {
-        const loggedIn = (data.logins || []).some((l) => l.domain === domain);
-        if (loggedIn || browserLogins.token(domain)) openRemoveInstanceWarningModal(domain, onRemoved);
-        else { removeUserBrowseInstance(domain); onRemoved(); }
-      })
-      .catch(() => { removeUserBrowseInstance(domain); onRemoved(); });
+  // Deleting an instance signs the user out of it, which they are warned of
+  // first. before() runs if a dialog is about to open.
+  async function signedInTo(domains) {
+    let viaBridge = list(recall(BRIDGE_LOGINS_KEY).domains);
+    try { viaBridge = (await loadBridgeLogins()).map((l) => l.domain); } catch (e) {}
+    return domains.filter((d) => browserLogins.token(d) || viaBridge.includes(d));
   }
-  function openRemoveInstanceWarningModal(domain, onRemoved) {
+  function signOutOf(domains) {
+    return Promise.all(domains.map((d) => {
+      browserLogins.signOut(d);
+      return api("/widget/api/browse/login/logout", { method: "POST", body: { domain: d } }).catch(() => {}); // best effort: it's leaving the list either way
+    })).then(() => loadBridgeLogins().catch(() => {}));
+  }
+  async function removeBrowseInstance(domain, before, onRemoved) {
+    if (!(await signedInTo([domain])).length) { instances.remove(domain); onRemoved(); return; }
+    before();
     const body = modalBody("Remove " + domain + "?");
-    body.appendChild(el("div", { class: "sub", text: "You're signed into " + domain + " -- removing it from this list will also sign you out there." }));
+    body.appendChild(el("div", { class: "sub", text: "You're signed in to " + domain + ". Removing it also removes your sign-in data for it: you'd have to sign in again if you add it back." }));
     body.appendChild(modalActions([
       plainButton("Cancel", closeModal),
       dangerButton("Remove and sign out", (e) => {
         e.target.disabled = true;
-        removeUserBrowseInstance(domain);
-        browserLogins.signOut(domain);
-        api("/widget/api/browse/login/logout", { method: "POST", body: { domain: domain } })
-          .catch(() => {}) // best-effort -- the instance is leaving the list either way
-          .finally(() => { closeModal(); onRemoved(); });
+        instances.remove(domain);
+        signOutOf([domain]).finally(() => { closeModal(); onRemoved(); });
+      }),
+    ]));
+    openModal(body);
+  }
+  async function openResetInstancesModal(onReset) {
+    const own = instances.own(), leaving = await signedInTo(own);
+    const body = modalBody("Reset to default?");
+    body.appendChild(el("div", { class: "sub", text: "Your list goes back to this bridge's own: those you deleted come back, all are switched on, and those you added are removed" + (own.length ? " (" + own.join(", ") + ")." : ".") }));
+    if (leaving.length) body.appendChild(el("div", { class: "sub", text: "This also removes your sign-in data for " + leaving.join(", ") + "." }));
+    body.appendChild(modalActions([
+      plainButton("Cancel", closeModal),
+      dangerButton(leaving.length ? "Reset and sign out" : "Reset", (e) => {
+        e.target.disabled = true;
+        instances.reset();
+        signOutOf(leaving).finally(() => { closeModal(); onReset(); });
       }),
     ]));
     openModal(body);
@@ -2615,8 +2613,21 @@ _PAGE = Page(build_page(r"""<!doctype html>
       saveBrowseChoice(d);
       restart({ mode: d ? "instance" : "home", domain: d });
     }
-    const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain), state.domain || "", switchToDomain, "Instance");
-    refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(state.domain, switchToDomain));
+    // Deleting the one on screen leaves it; deleting another redraws the menu.
+    function removed(d) {
+      if (state.domain === d) { switchToDomain(""); return; }
+      instancesChanged = true;
+      refreshHomeMenu();
+      if (!document.querySelector(".dropdown-menu")) applyChanges();
+    }
+    function applyChanges() {
+      if (!instancesChanged) return;
+      instancesChanged = false;
+      if (state.mode === "home") restart({});
+    }
+    const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain, removed), state.domain || "", switchToDomain, "Instance");
+    domainSelect.addEventListener("close", applyChanges);
+    refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(state.domain, switchToDomain, removed));
     function setScope(value) {
       if (state.scope === value) return;
       restart({ scope: value });
@@ -2651,10 +2662,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
     // One box, two jobs: a handle or name looks accounts up, a pasted link
     // opens that post.
     const browseRow = [domainSelect];
-    // Only for an instance the user added: never the homeserver or one of
-    // the admin's (see removeBrowseInstance).
-    if (state.mode === "instance" && state.domain && loadUserBrowseInstances().includes(state.domain)) {
-      browseRow.push(dangerButton("Remove", () => removeBrowseInstance(state.domain, () => switchToDomain(""))));
+    if (state.mode === "instance" && instances.all().includes(state.domain) && state.domain !== known().domain) {
+      browseRow.push(dangerButton("Remove", () => removeBrowseInstance(state.domain, () => {}, () => switchToDomain(""))));
     }
     app.appendChild(el("div", { class: "row" }, [search, primaryButton("Go", runSearchOrImport)]));
     app.appendChild(searchResults);
@@ -2727,7 +2736,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
         if (sourceNoticeShown) return nodes; // already explained why there's nothing (yet)
         nodes.push(el("div", {
           class: "placeholder",
-          text: state.unsupported
+          text: state.mode === "home" && state.none
+            ? "No instances are switched on. Tick some in the list above, or add one with Add instance."
+            : state.unsupported
             ? "Browsing isn't available there (it doesn't run compatible software, or public preview is turned off)."
             : "Nothing to show yet.",
         }));
@@ -2757,6 +2768,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           state.homeCursorMap = data.next_max_id_map || "";
           state.done = !data.next_max_id_map;
           state.unsupported = !data.supported;
+          state.none = !!data.none;
           state.needsLoginDomains = data.needs_login_domains || [];
           state.timedOutDomains = data.timed_out_domains || [];
         } else {
@@ -3221,7 +3233,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderSourcesCard(app) {
-    const domains = [...new Set((known().default_timeline_domains || []).concat(loadUserBrowseInstances(), Object.keys(permission.answered())))]
+    const domains = [...new Set(instances.all().concat(Object.keys(permission.answered())))]
       .filter((d) => isDomain(d) && d !== known().domain);
     if (!domains.length) return;
     app.appendChild(el("div", { class: "section" }, [

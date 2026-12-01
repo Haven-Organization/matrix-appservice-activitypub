@@ -256,6 +256,11 @@
   .dropdown-menu li .text { font-weight: 500; }
   .dropdown-menu li .note { color: var(--text-2); font-size: 13px; }
   .dropdown-menu li.heading { min-height: 0; padding: 12px 12px 4px; font-size: 13px; font-weight: 600; color: var(--text-2); cursor: default; }
+  .dropdown-menu li.off .text { color: var(--text-2); }
+  .dropdown-menu li .push + .dropdown-delete { margin-left: 0; }
+  .dropdown-menu li .dropdown-delete { margin-left: auto; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--danger-line); color: var(--danger); display: inline-flex; align-items: center; justify-content: center; }
+  .dropdown-menu li .dropdown-delete:hover { background: var(--danger); border-color: var(--danger); color: var(--bg); }
+  .check-list { margin: 12px 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); max-height: 40vh; overflow-y: auto; }
   .dropdown-menu li.separated { border-top: 1px solid var(--line); margin-top: 4px; }
 
   /* -- tabs ------------------------------------------------------------------------------ */
