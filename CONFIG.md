@@ -73,6 +73,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
   - [Actor key cache TTL (`federation.actor_key_cache_ttl`)](#federation-actor_key_cache_ttl)
   - [Max clock skew (`federation.max_clock_skew`)](#federation-max_clock_skew)
   - [Max backdate days (`federation.max_backdate_days`)](#federation-max_backdate_days)
+  - [Allow private addresses (`federation.allow_private_addresses`)](#federation-allow_private_addresses)
 - [`logging`](#logging)
   - [Log level (`logging.level`)](#logging-level)
 
@@ -633,6 +634,16 @@ Maximum allowed clock skew between the `Date` header on an incoming signed reque
 **Default:** `730`
 
 A mirrored post's Matrix event shows the real ActivityPub `published` time, trusted up to this many days in the past before falling back to "now" instead. This exists mainly as a safety margin against Synapse's own `retention.default_policy.max_lifetime`, if configured: a custom `origin_server_ts` older than that policy's `max_lifetime` is silently accepted (a real event ID, 200 OK) but never actually reachable afterwards, a silent post-drop that's worse than just showing "now". There's no API to discover a homeserver's own retention policy, so set this by hand, comfortably below it, if one is configured. Leave it generous (or raise it) if the homeserver has no retention policy limiting history at all.
+
+---
+
+<a id="federation-allow_private_addresses"></a>
+
+#### Allow private addresses (`federation.allow_private_addresses`)
+
+**Default:** `false`
+
+Let the bridge's outgoing requests reach private, loopback and link-local addresses. Off, they are refused, since remote servers and users choose most of the URLs the bridge fetches. The bridge's own domain and its connections to the homeserver and database are never affected. Turn it on only for local development, or to federate with servers on a private network. If the environment sets a proxy (`HTTPS_PROXY` and so on), the proxy has to do this instead.
 
 ---
 

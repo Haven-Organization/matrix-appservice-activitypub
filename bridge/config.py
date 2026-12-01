@@ -543,6 +543,9 @@ class FederationSection:
     # hand if one is configured; leave generous (or raise) if the homeserver
     # has no retention policy limiting history at all.
     max_backdate_days: int = 730
+    # Let outbound requests reach private, loopback and link-local addresses
+    # (see bridge.safe_network).
+    allow_private_addresses: bool = False
 
 
 @dataclass(frozen=True)
@@ -754,6 +757,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         actor_key_cache_ttl=int(federation_raw.get("actor_key_cache_ttl", 3600)),
         max_clock_skew=int(federation_raw.get("max_clock_skew", 3600)),
         max_backdate_days=int(federation_raw.get("max_backdate_days", 730)),
+        allow_private_addresses=bool(federation_raw.get("allow_private_addresses", False)),
     )
 
     logging_raw = raw.get("logging", {}) or {}

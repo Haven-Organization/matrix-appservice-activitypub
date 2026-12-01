@@ -276,6 +276,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _int_field("federation.actor_key_cache_ttl", "federation", "actor_key_cache_ttl", "Actor key cache TTL (seconds)", "How long a fetched remote actor's public key is cached before being re-fetched.", minimum=0),
         _int_field("federation.max_clock_skew", "federation", "max_clock_skew", "Max clock skew (seconds)", "Maximum allowed clock skew when verifying signed federation requests.", minimum=0),
         _int_field("federation.max_backdate_days", "federation", "max_backdate_days", "Max backdate (days)", "How far in the past a mirrored post's own published time is trusted before falling back to \"now\" -- mainly a safety margin against a homeserver retention policy silently dropping old-timestamped events.", minimum=0),
+        _bool_field("federation.allow_private_addresses", "federation", "allow_private_addresses", "Allow private addresses", "Let outbound requests reach private, loopback and link-local addresses. Read once at startup, so config.yaml only.", editable=False),
         # -- logging --
         _enum_field("logging.level", "logging", "level", "Log level", "The bridge's own log verbosity.", ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")),
         # -- encrypted_media --

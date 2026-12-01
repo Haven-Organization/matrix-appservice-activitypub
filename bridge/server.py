@@ -30,6 +30,7 @@ from bridge.config import BridgeConfig, ConfigError
 from bridge.ghosts import sync_bot_profile
 from bridge.outage_recovery import outage_recovery_loop
 from bridge.repository import ActorRepository
+from bridge.safe_network import outbound_client
 from bridge.service_actor import load_or_create_service_actor
 from bridge.sqlite_repository import SqliteActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
@@ -157,15 +158,7 @@ def create_app(
             display_name="Fediverse Bridge",
         )
 
-        # Several real-world implementations (Pleroma/Akkoma notably) 302 a
-        # post's human-facing permalink (e.g. /notice/<id>) to its actual AP
-        # object URL (e.g. /objects/<uuid>) rather than content-negotiating
-        # in place the way Mastodon does -- without follow_redirects, that
-        # response body is a tiny HTML redirect stub, not the post, which
-        # every JSON-parsing caller (fetch_actor and everything built on it:
-        # actor/Note fetches, webfinger, media, delivery) would otherwise
-        # choke on.
-        http_client = httpx.AsyncClient(timeout=config.federation.request_timeout, follow_redirects=True)
+        http_client = outbound_client(config)
         app.state.http_client = http_client
         app.state.key_cache = ActorKeyCache(
             http_client,
