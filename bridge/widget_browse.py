@@ -74,6 +74,7 @@ from bridge.activitypub.urls import username_from_actor_url
 from bridge.activitypub.webfinger import WebfingerError, resolve_remote_actor_id
 from bridge.instance_auth import InstanceAuthError
 from bridge.widget import _session_user
+from bridge.widget_limits import charge, shared_cache
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,12 @@ _PAGE_SIZE = 20
 # instance on purpose and federation.request_timeout's own patience is the
 # right call.
 _HOME_FEED_SOURCE_TIMEOUT = 8.0
+
+# How long a public timeline page is shown to others who ask for it.
+_TIMELINE_SECONDS = 30.0
+
+# The most instances a user's own list may add to the merged feed.
+_MAX_EXTRA_DOMAINS = 30
 
 _EMOJI_SHORTCODE_RE = re.compile(r":([a-zA-Z0-9_+-]+):")
 
@@ -682,12 +689,18 @@ async def _fetch_timeline_any(
     """Dispatches to whichever of ``_fetch_timeline``/``_fetch_misskey_timeline``
     matches ``family`` (as returned by ``_browse_family``) -- the one
     place that choice is made, so ``browse_timeline``/``browse_home`` don't
-    each need their own copy of it."""
-    if family == "misskey":
-        return await _fetch_misskey_timeline(
-            request, domain=domain, local=local, max_id=max_id, matrix_user_id=matrix_user_id
-        )
-    return await _fetch_timeline(request, domain=domain, local=local, max_id=max_id, matrix_user_id=matrix_user_id)
+    each need their own copy of it. Anyone not signed in to the instance
+    sees the same thing, so it is fetched once for all of them."""
+    fetch = _fetch_misskey_timeline if family == "misskey" else _fetch_timeline
+
+    async def page() -> tuple[list[dict[str, Any]], str | None, bool]:
+        return await fetch(request, domain=domain, local=local, max_id=max_id, matrix_user_id=matrix_user_id)
+
+    if await request.app.state.repository.get_instance_login(matrix_user_id, domain) is not None:
+        return await page()
+    return await shared_cache(request, "timelines", _TIMELINE_SECONDS).get(
+        (domain, local, max_id), page, worth_keeping=lambda answer: bool(answer[0])
+    )
 
 
 @router.get("/widget/api/browse/software")
@@ -748,7 +761,7 @@ async def browse_home(request: Request, max_id_map: str = "", extra_domains: str
     matrix_user_id = _session_user(request)
     config = request.app.state.config
     configured_domains = list(config.bridge.default_timeline_domains or [])
-    user_domains = [d.strip() for d in extra_domains.split(",") if d.strip()]
+    user_domains = [d.strip() for d in extra_domains.split(",") if d.strip()][:_MAX_EXTRA_DOMAINS]
     seen: set[str] = set()
     domains: list[str] = []
     for d in configured_domains + user_domains:
@@ -757,6 +770,7 @@ async def browse_home(request: Request, max_id_map: str = "", extra_domains: str
             domains.append(d)
     if not domains:
         domains = [config.bridge.domain]
+    charge(request, matrix_user_id, len(domains) / 5)
     try:
         cursor_map: dict[str, Any] = json.loads(max_id_map) if max_id_map else {}
     except ValueError:

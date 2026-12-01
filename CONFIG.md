@@ -27,6 +27,8 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Accept federated knocks (`bridge.accept_federated_knocks`)](#bridge-accept_federated_knocks)
     - [Default backfill count (`bridge.backfill_default_count`)](#bridge-backfill_default_count)
     - [Backstage space enabled (`bridge.backstage_space_enabled`)](#bridge-backstage_space_enabled)
+    - [Widget requests per minute (`bridge.widget_requests_per_minute`)](#bridge-widget_requests_per_minute)
+    - [Max instance sign-ins (`bridge.max_instance_logins`)](#bridge-max_instance_logins)
   - [Replies](#replies)
     - [Reply cross-posting (`bridge.reply_cross_post_mode`)](#bridge-reply_cross_post_mode)
   - [Posts and polls](#posts-and-polls)
@@ -74,6 +76,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
   - [Max clock skew (`federation.max_clock_skew`)](#federation-max_clock_skew)
   - [Max backdate days (`federation.max_backdate_days`)](#federation-max_backdate_days)
   - [Allow private addresses (`federation.allow_private_addresses`)](#federation-allow_private_addresses)
+  - [Max media size (`federation.max_media_mb`)](#federation-max_media_mb)
 - [`logging`](#logging)
   - [Log level (`logging.level`)](#logging-level)
 
@@ -184,6 +187,26 @@ How many posts `;backfill` pulls with no explicit count given. A Matrix server a
 **Default:** `false`
 
 Whether the bridge maintains a single shared "backstage" Matrix space that every ghost joins once, then points Remote User Room/Profile Room/Group room/Lemmy community room join rules at (`restricted`/`knock_restricted`) so ghosts can self-join those rooms instead of needing an invite every time. Rooms already created before this is turned on, and rooms the bridge doesn't fully control (e.g. linked in via `;link profile`/`;link community`/`;link group`), get upgraded lazily the first time a ghost would otherwise have been invited into them, in place of that invite, `adhoc_backfill_backstage_space.py` can also convert everything up front instead of waiting for that. DM, Chat, and Notification rooms are never touched by this, regardless of this setting.
+
+---
+
+<a id="bridge-widget_requests_per_minute"></a>
+
+#### Widget requests per minute (`bridge.widget_requests_per_minute`)
+
+**Default:** `120`
+
+Every feed page, search, thread and profile shown in the widget is fetched by the bridge. This is how many of those, plus imports, follows and backfills, one user's widget may ask for each minute. Past it the widget says to wait a minute. `0` means no limit. Home counts for more the more instances it merges.
+
+---
+
+<a id="bridge-max_instance_logins"></a>
+
+#### Max instance sign-ins (`bridge.max_instance_logins`)
+
+**Default:** `10`
+
+How many instances one user may stay signed in to in the widget. The bridge keeps an access token for each.
 
 ---
 
@@ -644,6 +667,16 @@ A mirrored post's Matrix event shows the real ActivityPub `published` time, trus
 **Default:** `false`
 
 Let the bridge's outgoing requests reach private, loopback and link-local addresses. Off, they are refused, since remote servers and users choose most of the URLs the bridge fetches. The bridge's own domain and its connections to the homeserver and database are never affected. Turn it on only for local development, or to federate with servers on a private network. If the environment sets a proxy (`HTTPS_PROXY` and so on), the proxy has to do this instead.
+
+---
+
+<a id="federation-max_media_mb"></a>
+
+#### Max media size (`federation.max_media_mb`)
+
+**Default:** `200`
+
+The largest image, video or other file the bridge downloads from another server, in MB. Anything bigger is left out, as if it could not be reached. There is no use in this being above what your homeserver accepts as an upload. Documents (posts, profiles, web pages) are limited to 10 MB.
 
 ---
 

@@ -352,6 +352,11 @@ class BridgeSection:
     # Off by default. DM/Chat/Notification rooms are never touched by this,
     # regardless of this setting, they stay invite-gated permanently.
     backstage_space_enabled: bool = False
+    # How many feed pages, searches, threads and the like one user's widget
+    # may ask for each minute. 0: no limit.
+    widget_requests_per_minute: int = 120
+    # How many instances one user may stay signed in to in the widget.
+    max_instance_logins: int = 10
     # Whether a remote actor's reply into a conversation that's ALREADY
     # tracked here also gets an annotated "⤵️ Reply to X's post" copy
     # posted into THEIR OWN Remote User Room (not just threaded into the
@@ -546,6 +551,8 @@ class FederationSection:
     # Let outbound requests reach private, loopback and link-local addresses
     # (see bridge.safe_network).
     allow_private_addresses: bool = False
+    # The largest image, video or other file downloaded, in MB.
+    max_media_mb: int = 200
 
 
 @dataclass(frozen=True)
@@ -693,6 +700,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         lemmy_community_hosting_enabled=bool(bridge_raw.get("lemmy_community_hosting_enabled", False)),
         groups_enabled=bool(bridge_raw.get("groups_enabled", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
+        widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
+        max_instance_logins=int(bridge_raw.get("max_instance_logins", 10)),
         custom_identities_enabled=bool(bridge_raw.get("custom_identities_enabled", False)),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
         reserved_usernames=[
@@ -758,6 +767,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         max_clock_skew=int(federation_raw.get("max_clock_skew", 3600)),
         max_backdate_days=int(federation_raw.get("max_backdate_days", 730)),
         allow_private_addresses=bool(federation_raw.get("allow_private_addresses", False)),
+        max_media_mb=int(federation_raw.get("max_media_mb", 200)),
     )
 
     logging_raw = raw.get("logging", {}) or {}

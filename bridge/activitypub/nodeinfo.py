@@ -22,6 +22,7 @@ import httpx
 from fastapi import Request
 
 _TTL_SECONDS = 3600.0
+_MAX_ENTRIES = 5000
 _cache: dict[str, tuple[float, str | None]] = {}  # domain -> (fetched_at, software_name_or_None)
 
 # This bridge's own reported identity in the NodeInfo documents it serves.
@@ -67,7 +68,10 @@ async def remote_software_name(request: Request, domain: str) -> str | None:
     except (httpx.HTTPError, ValueError):
         software_name = None
 
+    _cache.pop(domain, None)
     _cache[domain] = (time.monotonic(), software_name)
+    if len(_cache) > _MAX_ENTRIES:
+        del _cache[next(iter(_cache))]
     return software_name
 
 

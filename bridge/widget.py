@@ -106,6 +106,7 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
+from bridge.widget_limits import limit
 from bridge.widget_ui import build_page, font_response
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,7 @@ def _session_user(request: Request) -> str:
     if time.monotonic() > expires_at:
         del _sessions[session_id]
         raise HTTPException(401, "Session expired -- re-authenticate.")
+    limit(request, matrix_user_id)
     return matrix_user_id
 
 

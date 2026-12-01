@@ -22,7 +22,7 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -155,7 +155,46 @@ def own_hosts(config: Any) -> set[tuple[str, int]]:
     return hosts
 
 
-def outbound_client(config: Any) -> httpx.AsyncClient:
+_MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+_DOCUMENT_TYPES = ("text/", "application/json", "application/ld+json", "application/activity+json", "application/jrd+json",
+                   "application/xml", "application/xhtml+xml")
+
+
+class OutboundClient(httpx.AsyncClient):
+    """Stops reading a response that is too big: a document (JSON, a web
+    page) past 10 MB, or anything else past ``max_media_bytes``. It then
+    fails like a connection lost halfway."""
+
+    def __init__(self, *, max_media_bytes: int, **kwargs: Any) -> None:
+        super().__init__(event_hooks={"response": [self._cap_size]}, **kwargs)
+        self.max_media_bytes = max_media_bytes
+
+    async def _cap_size(self, response: httpx.Response) -> None:
+        kind = response.headers.get("content-type", "").strip().lower()
+        most = _MAX_DOCUMENT_BYTES if kind.startswith(_DOCUMENT_TYPES) else self.max_media_bytes
+
+        def too_big() -> httpx.ReadError:
+            return httpx.ReadError(f"Response larger than {most} bytes", request=response.request)
+
+        declared = response.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > most and response.request.method != "HEAD":
+            raise too_big()
+        read = response.aiter_bytes
+
+        async def capped(chunk_size: int | None = None) -> AsyncIterator[bytes]:
+            # Counted once decompressed, so a small response can't unpack
+            # into a huge one.
+            size = 0
+            async for chunk in read(chunk_size):
+                size += len(chunk)
+                if size > most:
+                    raise too_big()
+                yield chunk
+
+        response.aiter_bytes = capped  # what reading the whole body uses
+
+
+def outbound_client(config: Any) -> OutboundClient:
     """The client for every URL that isn't the homeserver's.
 
     A proxy from the environment (``HTTPS_PROXY`` and so on) is still used,
@@ -168,7 +207,10 @@ def outbound_client(config: Any) -> httpx.AsyncClient:
     # every JSON-parsing caller (fetch_actor and everything built on it:
     # actor/Note fetches, webfinger, media, delivery) would otherwise
     # choke on.
-    client = httpx.AsyncClient(timeout=config.federation.request_timeout, follow_redirects=True)
+    client = OutboundClient(
+        timeout=config.federation.request_timeout, follow_redirects=True,
+        max_media_bytes=config.federation.max_media_mb * 1024 * 1024,
+    )
     if not config.federation.allow_private_addresses:
         # httpx has no public way to set this, and giving it a transport
         # of our own would make it ignore the environment's proxies.

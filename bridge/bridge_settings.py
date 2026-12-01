@@ -238,6 +238,8 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.lemmy_community_hosting_enabled", "bridge", "lemmy_community_hosting_enabled", "Lemmy community hosting enabled", "Whether a Matrix room can become a real, federating Lemmy-compatible community hosted by this bridge. A real, substantial feature."),
         _bool_field("bridge.groups_enabled", "bridge", "groups_enabled", "Groups enabled", "Whether FEP-1b12 Groups (hosting and following) are enabled at all. A real, substantial feature."),
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space enabled", "Whether ghosts join a shared backstage space so they can self-join Remote User/Profile/Group/Lemmy community rooms instead of needing an invite every time. Never affects DM/Chat/Notification rooms."),
+        _int_field("bridge.widget_requests_per_minute", "bridge", "widget_requests_per_minute", "Widget requests per minute", "How many feed pages, searches and threads one user's widget may ask for each minute. 0: no limit.", minimum=0),
+        _int_field("bridge.max_instance_logins", "bridge", "max_instance_logins", "Max instance sign-ins", "How many instances one user may stay signed in to in the widget.", minimum=0),
         _enum_field("bridge.reply_cross_post_mode", "bridge", "reply_cross_post_mode", "Reply cross-posting", "Whether a reply into an already-tracked conversation also gets an annotated echo posted into the replier's own room: \"off\", \"followed\" (only if already known), or \"always\".", ("off", "followed", "always")),
         _str_field("bridge.instance_admin_username", "bridge", "instance_admin_username", "Instance admin username", "Local username advertised as this instance's admin contact in the Mastodon-compatible instance document. Must already be a registered local actor.", nullable=True),
         _bool_field("bridge.custom_identities_enabled", "bridge", "custom_identities_enabled", "Custom identities enabled", "Whether a Matrix user may own more than one ActivityPub identity with a custom id, instead of exactly one tied to their Matrix localpart."),
@@ -277,6 +279,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _int_field("federation.max_clock_skew", "federation", "max_clock_skew", "Max clock skew (seconds)", "Maximum allowed clock skew when verifying signed federation requests.", minimum=0),
         _int_field("federation.max_backdate_days", "federation", "max_backdate_days", "Max backdate (days)", "How far in the past a mirrored post's own published time is trusted before falling back to \"now\" -- mainly a safety margin against a homeserver retention policy silently dropping old-timestamped events.", minimum=0),
         _bool_field("federation.allow_private_addresses", "federation", "allow_private_addresses", "Allow private addresses", "Let outbound requests reach private, loopback and link-local addresses. Read once at startup, so config.yaml only.", editable=False),
+        _int_field("federation.max_media_mb", "federation", "max_media_mb", "Max media size (MB)", "The largest image, video or other file downloaded from another server.", minimum=1),
         # -- logging --
         _enum_field("logging.level", "logging", "level", "Log level", "The bridge's own log verbosity.", ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")),
         # -- encrypted_media --
@@ -371,6 +374,7 @@ def apply_runtime_settings(state: Any, config: BridgeConfig) -> None:
     http_client = getattr(state, "http_client", None)
     if http_client is not None:
         http_client.timeout = httpx.Timeout(timeout)
+        http_client.max_media_bytes = config.federation.max_media_mb * 1024 * 1024
     synapse = getattr(state, "synapse", None)
     if synapse is not None:
         synapse.set_timeout(timeout)

@@ -112,7 +112,18 @@ async def _register_app(request: Request, domain: str) -> tuple[str, str]:
             f"{domain} doesn't support app registration -- sign-in isn't available here."
         ) from exc
     _APP_CACHE[domain] = (client_id, client_secret)
+    if len(_APP_CACHE) > 1000:
+        del _APP_CACHE[next(iter(_APP_CACHE))]
     return client_id, client_secret
+
+
+async def _check_room_for_login(request: Request, *, matrix_user_id: str, domain: str) -> None:
+    """Raises ``InstanceAuthError`` if the user is signed in to as many
+    instances as they may be. Signing in to one again is always fine."""
+    logins = await request.app.state.repository.list_instance_logins(matrix_user_id)
+    most = request.app.state.config.bridge.max_instance_logins
+    if len(logins) >= most and all(login.instance_domain != domain for login in logins):
+        raise InstanceAuthError(f"You can be signed in to {most} instances at most. Sign out of one first.")
 
 
 def _prune_pending() -> None:
@@ -127,6 +138,7 @@ async def start_oauth(request: Request, *, matrix_user_id: str, domain: str) -> 
     """Begin the authorization-code flow. Returns the URL the widget
     should open in a new tab/window -- the widget's own iframe can't
     navigate top-level to a cross-origin page itself."""
+    await _check_room_for_login(request, matrix_user_id=matrix_user_id, domain=domain)
     _prune_pending()
     client_id, client_secret = await _register_app(request, domain)
     state = secrets.token_urlsafe(32)
@@ -171,6 +183,7 @@ async def start_miauth(request: Request, *, matrix_user_id: str, domain: str) ->
     remembers for the lifetime of this one login attempt. Returns the URL
     the widget should open in a new tab/window, same contract as
     ``start_oauth``."""
+    await _check_room_for_login(request, matrix_user_id=matrix_user_id, domain=domain)
     _prune_pending()
     session = secrets.token_urlsafe(32)
     _MIAUTH_PENDING[session] = (matrix_user_id, domain, time.monotonic() + _PENDING_TTL_SECONDS)
@@ -191,6 +204,7 @@ async def complete_miauth(request: Request, *, session: str) -> tuple[str, str]:
     if pending is None:
         raise InstanceAuthError("This sign-in link has expired or was already used. Please try again.")
     matrix_user_id, domain, _ = pending
+    await _check_room_for_login(request, matrix_user_id=matrix_user_id, domain=domain)
     http_client: httpx.AsyncClient = request.app.state.http_client
     try:
         resp = await http_client.post(f"https://{domain}/api/miauth/{session}/check", timeout=15.0)
@@ -248,6 +262,7 @@ async def login_with_password(
     to use OAuth. Raises ``InstanceAuthError`` on wrong credentials, an
     instance that has removed this grant entirely (common on large
     instances), or unreachability."""
+    await _check_room_for_login(request, matrix_user_id=matrix_user_id, domain=domain)
     client_id, client_secret = await _register_app(request, domain)
     token = await _token_request(
         request,
@@ -283,6 +298,7 @@ async def _token_request(request: Request, domain: str, **params: str) -> dict:
 
 
 async def _save_token(request: Request, *, matrix_user_id: str, domain: str, auth_method: str, token: dict) -> None:
+    await _check_room_for_login(request, matrix_user_id=matrix_user_id, domain=domain)
     repo = request.app.state.repository
     now = datetime.now(timezone.utc).isoformat()
     expires_at = None
