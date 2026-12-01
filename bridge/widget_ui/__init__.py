@@ -8,10 +8,13 @@ any styles only it needs, and is put together with these by ``build_page``.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import re
 from pathlib import Path
 
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 _DIR = Path(__file__).parent
 _FONTS = {path.name: path for path in (_DIR / "fonts").glob("*.woff2")}
@@ -23,6 +26,64 @@ def build_page(html: str) -> str:
     css = (_DIR / "ui.css").read_text(encoding="utf-8")
     js = "".join((_DIR / name).read_text(encoding="utf-8") for name in ("icons.js", "ui.js"))
     return html.replace("/*UI_CSS*/", css).replace("/*UI_JS*/", js)
+
+
+# In the page itself, so that it is never drawn in the wrong theme first.
+_THEME_JS = """(function () {
+  var theme = new URLSearchParams(location.search).get("theme") || "";
+  var shown = theme.indexOf("dark") !== -1 ? "dark" : theme.indexOf("light") !== -1 ? "light" : "";
+  if (shown) document.documentElement.setAttribute("data-theme", shown);
+})();"""
+
+
+class Page:
+    """A page from ``build_page``, with its styles and script as files of
+    their own. Each is named after its content, so a browser keeps it until
+    it changes, while the page that names them (a couple of kB) is never
+    kept: a client's webview would go on showing it after an update."""
+
+    def __init__(self, html: str) -> None:
+        style = re.search(r"<style>\n(.*?)</style>", html, re.DOTALL)
+        script = re.search(r"<script>\n(.*?)</script>\s*</body>", html, re.DOTALL)
+        if style is None or script is None:
+            raise ValueError("The page has no style or no script")
+        self._files: dict[str, tuple[str, bytes, bytes]] = {}
+        self.css = self._add("css", "text/css", style.group(1))
+        self.js = self._add("js", "text/javascript", script.group(1))
+        self.html = (
+            html[: style.start()]
+            + f"<script>{_THEME_JS}</script>\n"
+            + f'<link rel="preload" as="script" href="/widget/page/{self.js}">\n'
+            + f'<link rel="stylesheet" href="/widget/page/{self.css}">'
+            + html[style.end() : script.start()]
+            + f'<script src="/widget/page/{self.js}"></script>\n</body>'
+            + html[script.end() :]
+        )
+
+    def _add(self, kind: str, media_type: str, text: str) -> str:
+        content = text.encode()
+        name = f"{hashlib.sha256(content).hexdigest()[:16]}.{kind}"
+        self._files[name] = (media_type, content, gzip.compress(content, mtime=0))
+        return name
+
+    def response(self) -> HTMLResponse:
+        return HTMLResponse(self.html, headers={"Cache-Control": "no-store, must-revalidate"})
+
+    def file_response(self, request: Request, name: str) -> Response:
+        """One of the page's files. A page from before an update gets the
+        file as it is now, which isn't kept under the old name."""
+        kept = "public, max-age=31536000, immutable"
+        if name not in self._files:
+            kept = "no-store"
+            name = {"css": self.css, "js": self.js}.get(name.rpartition(".")[2], "")
+        if name not in self._files:
+            raise HTTPException(404, "Unknown file")
+        media_type, content, zipped = self._files[name]
+        headers = {"Cache-Control": kept, "Vary": "Accept-Encoding"}
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            content = zipped
+            headers["Content-Encoding"] = "gzip"
+        return Response(content, media_type=media_type, headers=headers)
 
 
 def font_response(name: str) -> FileResponse:

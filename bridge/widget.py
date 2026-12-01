@@ -107,7 +107,7 @@ from bridge.peertube import (
 )
 from bridge.synapse_client import SynapseError
 from bridge.widget_limits import limit
-from bridge.widget_ui import build_page, font_response
+from bridge.widget_ui import Page, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -1723,16 +1723,16 @@ async def widget_font(name: str) -> FileResponse:
 
 @router.get("/widget")
 async def widget_page() -> HTMLResponse:
-    # Loaded directly into a client's iframe -- with no explicit
-    # Cache-Control at all, a browser/webview is free to apply its own
-    # heuristic caching to what looks like an ordinary static document,
-    # which is exactly what made an earlier deploy invisible even after
-    # removing and re-adding the widget (the iframe's *document* was
-    # served from cache, never re-fetched at all).
-    return HTMLResponse(_WIDGET_HTML, headers={"Cache-Control": "no-store, must-revalidate"})
+    return _PAGE.response()
 
 
-_WIDGET_HTML = build_page(r"""<!doctype html>
+@router.get("/widget/page/{name}")
+async def widget_file(request: Request, name: str) -> Response:
+    """The page's styles and script."""
+    return _PAGE.file_response(request, name)
+
+
+_PAGE = Page(build_page(r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -4560,4 +4560,4 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""")
+"""))
