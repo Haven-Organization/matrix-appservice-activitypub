@@ -2289,6 +2289,7 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
   }
 
   let homeState = null;
+  let refreshHome = null; // redraws the Home feed on screen
 
   // -- Browse instance picker: homeserver + admin shortlist + the user's
   // own remembered instances, persisted in localStorage (per-browser,
@@ -2425,21 +2426,22 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     const search = searchField("Search @user@instance.org, a name, or paste a post link to import", () => runSearchOrImport());
     const searchInput = search.input;
     const searchResults = el("div", { class: "list" });
-    function switchToDomain(d) {
-      state.mode = d ? "instance" : "home";
-      state.domain = d;
-      state.posts = []; state.cursor = ""; state.homeCursorMap = ""; state.done = false; state.unsupported = false;
-      state.needsLogin = false; state.needsLoginDomains = []; state.timedOutDomains = []; state.scrollY = 0;
-      saveBrowseChoice(d);
+    // A new state, so a page of the old feed still loading goes nowhere.
+    function restart(changes) {
+      homeState = Object.assign({}, state, {
+        posts: [], cursor: "", homeCursorMap: "", loading: false, done: false, failed: null, unsupported: false,
+        needsLogin: false, needsLoginDomains: [], timedOutDomains: [], scrollY: 0,
+      }, changes);
       render();
+    }
+    function switchToDomain(d) {
+      saveBrowseChoice(d);
+      restart({ mode: d ? "instance" : "home", domain: d });
     }
     const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain), state.domain || "", switchToDomain, "Instance");
     function setScope(value) {
       if (state.scope === value) return;
-      state.scope = value;
-      state.posts = []; state.cursor = ""; state.done = false; state.unsupported = false;
-      state.needsLogin = false; state.needsLoginDomains = []; state.timedOutDomains = []; state.scrollY = 0;
-      render();
+      restart({ scope: value });
     }
 
     async function runSearchOrImport() {
@@ -2495,8 +2497,9 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     const sentinel = el("div");
     app.appendChild(sentinel);
 
-    function renderFeedList() {
-      feed.innerHTML = "";
+    const cards = new Map();
+    function feedNodes() {
+      const nodes = [];
       // A single explicitly-browsed instance (state.mode === "instance")
       // needing sign-in really does mean "nothing can show here at all" --
       // there's only the one source. Whole Known Network ("home") is
@@ -2507,21 +2510,21 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       // is (even an empty one, while still loading), instead of only
       // appearing in the old "nothing to show at all" branch below.
       if (state.needsLogin && state.mode === "instance") {
-        const retry = () => { state.done = false; state.needsLogin = false; loadMore(); };
-        feed.appendChild(el("div", { class: "placeholder" }, [
+        const retry = () => { state.done = false; state.failed = null; state.needsLogin = false; loadMore(); };
+        nodes.push(el("div", { class: "placeholder" }, [
           el("div", { class: "sub", text: state.domain + " needs you to be signed in to view this." }),
           el("div", { class: "row" }, [
             primaryButton("Sign in with OAuth", (e) => startOAuthLogin(state.domain, e.currentTarget, retry)),
             plainButton("Use username/password instead", () => openPasswordLoginForm(state.domain, retry)),
           ]),
         ]));
-        return;
+        return nodes;
       }
       let sourceNoticeShown = false;
       if (state.mode === "home" && state.needsLoginDomains.length) {
         sourceNoticeShown = true;
-        const retry = () => { state.done = false; state.needsLoginDomains = []; loadMore(); };
-        feed.appendChild(el("div", { class: "source-notice" }, [
+        const retry = () => { state.done = false; state.failed = null; state.needsLoginDomains = []; loadMore(); };
+        nodes.push(el("div", { class: "source-notice" }, [
           el("div", { class: "sub", text: "Some of your feed sources need you to be signed in:" }),
           ...state.needsLoginDomains.map((d) => el("div", { class: "list-item" }, [
             el("span", { class: "grow name", text: d }),
@@ -2531,8 +2534,8 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
       }
       if (state.mode === "home" && state.timedOutDomains.length) {
         sourceNoticeShown = true;
-        const retry = () => { state.done = false; state.timedOutDomains = []; loadMore(); };
-        feed.appendChild(el("div", { class: "source-notice" }, [
+        const retry = () => { state.done = false; state.failed = null; state.timedOutDomains = []; loadMore(); };
+        nodes.push(el("div", { class: "source-notice" }, [
           el("div", {
             class: "sub",
             text: (state.timedOutDomains.length === 1
@@ -2542,22 +2545,30 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
           small(plainButton("Retry", retry)),
         ]));
       }
-      if (!state.posts.length && !state.loading) {
-        if (sourceNoticeShown) return; // already explained why there's nothing (yet)
-        feed.appendChild(el("div", {
+      if (!state.posts.length && !state.loading && !state.failed) {
+        if (sourceNoticeShown) return nodes; // already explained why there's nothing (yet)
+        nodes.push(el("div", {
           class: "placeholder",
           text: state.unsupported
             ? "Browsing isn't available there (it doesn't run compatible software, or public preview is turned off)."
             : "Nothing to show yet.",
         }));
-        return;
+        return nodes;
       }
-      state.posts.forEach((p) => feed.appendChild(renderPostCard(p, renderFeedList)));
-      if (state.loading) { for (let i = 0; i < 3; i++) feed.appendChild(skeletonCard()); }
+      state.posts.forEach((p) => {
+        if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
+        nodes.push(cards.get(p));
+      });
+      if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
+      else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
+      return nodes;
     }
+    function renderFeedList() { syncChildren(feed, feedNodes()); }
+    refreshHome = renderFeedList;
+    function retryLoad() { state.failed = null; loadMore(); }
 
     async function loadMore() {
-      if (state.loading || state.done) return;
+      if (state.loading || state.done || state.failed) return;
       state.loading = true;
       renderFeedList();
       try {
@@ -2567,20 +2578,20 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
           // Whole Known Network alongside bridge.default_timeline_domains
           // -- see browse_home's own docstring for why this bridge needs
           // telling every time rather than remembering it server-side.
-          data = await api(
+          data = await loadPage(() => api(
             "/widget/api/browse/home?max_id_map=" + encodeURIComponent(state.homeCursorMap || "") +
             "&extra_domains=" + encodeURIComponent(loadUserBrowseInstances().join(","))
-          );
+          ));
           state.homeCursorMap = data.next_max_id_map || "";
           state.done = !data.next_max_id_map;
           state.unsupported = !data.supported;
           state.needsLoginDomains = data.needs_login_domains || [];
           state.timedOutDomains = data.timed_out_domains || [];
         } else {
-          data = await api(
+          data = await loadPage(() => api(
             "/widget/api/browse/timeline?domain=" + encodeURIComponent(state.domain) + "&scope=" + state.scope +
             (state.cursor ? "&max_id=" + encodeURIComponent(state.cursor) : "")
-          );
+          ));
           state.cursor = data.next_max_id || "";
           state.done = !data.next_max_id;
           state.unsupported = !data.supported;
@@ -2609,12 +2620,13 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
         // fix existed/if that retry also fails) just marked the feed
         // "done" with zero explanation, rendering as a bare "Nothing to
         // show yet" indistinguishable from an instance that's genuinely
-        // empty (confirmed live 2026-10-25).
-        state.done = true;
-        toast(e.message, false);
+        // empty (confirmed live 2026-10-25). Not "done" either: one failed
+        // page would end the feed for good. The list ends with the reason
+        // and a Try again button instead.
+        state.failed = e.message || "Couldn't load posts.";
       } finally {
         state.loading = false;
-        renderFeedList();
+        if (state === homeState) refreshHome();
       }
     }
 
@@ -2653,17 +2665,21 @@ _WIDGET_HTML = build_page(r"""<!doctype html>
     const feed = el("div", { class: "feed" });
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
-    let cursor = "", loading = false, done = false;
-    function loadMorePosts() {
-      if (loading || done) return;
+    let cursor = "", loading = false, done = false, failure = null;
+    function loadMorePosts(retry) {
+      if (loading || done || (failure && !retry)) return;
       loading = true;
-      api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""))
+      if (failure) { failure.remove(); failure = null; }
+      loadPage(() => api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")))
         .then((data) => {
           data.posts.forEach((post) => { post.author = author; feed.appendChild(renderLiveCard(post)); });
           cursor = data.next_cursor || "";
           done = !cursor;
         })
-        .catch(() => { done = true; })
+        .catch((e) => {
+          failure = loadFailed(e.message, () => loadMorePosts(true));
+          feed.appendChild(failure);
+        })
         .finally(() => { loading = false; });
     }
     loadMorePosts();

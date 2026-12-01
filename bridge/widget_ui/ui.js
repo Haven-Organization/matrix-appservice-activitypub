@@ -440,6 +440,36 @@
       return new Date(iso).toString();
     }
   }
+  // Makes parent's children exactly nodes, leaving the ones already there in
+  // place: taking a card out and putting it back would stop its video.
+  function syncChildren(parent, nodes) {
+    const keep = new Set(nodes);
+    Array.from(parent.childNodes).forEach((child) => { if (!keep.has(child)) child.remove(); });
+    let at = parent.firstChild;
+    nodes.forEach((node) => {
+      if (node === at) at = at.nextSibling;
+      else parent.insertBefore(node, at);
+    });
+  }
+
+  // The result of load(). A failure that came quickly is tried once more.
+  async function loadPage(load) {
+    const started = Date.now();
+    try { return await load(); } catch (e) {
+      if (Date.now() - started > 5000) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return load();
+    }
+  }
+
+  // Ends a list whose next page didn't load.
+  function loadFailed(message, retry) {
+    return el("div", { class: "placeholder" }, [
+      el("div", { class: "sub", text: message || "Couldn't load posts." }),
+      plainButton("Try again", retry),
+    ]);
+  }
+
   function skeletonCard() {
     const line = (width) => { const n = el("div", { class: "skel" }); n.style.width = width; return n; };
     return el("div", { class: "skel-card" }, [
