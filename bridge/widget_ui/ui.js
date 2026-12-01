@@ -4,6 +4,12 @@
 
   // -- elements ------------------------------------------------------------
 
+  // Whether a link may be followed: never a javascript: one, wherever it
+  // came from.
+  function safeLink(url) {
+    try { return ["https:", "http:", "mailto:", "matrix:"].includes(new URL(url, location.href).protocol); } catch (e) { return false; }
+  }
+
   // A div or span with a click handler also works from the keyboard.
   function el(tag, attrs, children) {
     const node = document.createElement(tag);
@@ -13,6 +19,7 @@
       if (k === "text") node.textContent = value;
       else if (k === "class") node.className = value;
       else if (k.indexOf("on") === 0) node.addEventListener(k.slice(2), value);
+      else if (k === "href" && !safeLink(value)) return;
       else node.setAttribute(k, value === true ? "" : value);
     });
     if (attrs && attrs.onclick && (tag === "div" || tag === "span")) keyboardClick(node);
@@ -58,17 +65,54 @@
     return img;
   }
 
-  // Server-made HTML, its links opening outside the widget's frame.
+  // HTML may be a stranger's post, so none of it is used as it is: what is
+  // on these lists is built anew, and the rest is left out (an element's
+  // text stays, except that of DROPPED ones).
+  const ALLOWED = new Set(["a", "abbr", "b", "blockquote", "br", "cite", "code", "del", "div", "em", "h1", "h2", "h3", "h4", "h5",
+    "h6", "hr", "i", "img", "ins", "li", "mark", "ol", "p", "pre", "q", "rp", "rt", "ruby", "s", "small", "span", "strong", "sub",
+    "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul"]);
+  const DROPPED = new Set(["script", "style", "template", "noscript", "iframe", "object", "embed", "svg", "math", "head", "title",
+    "textarea", "select", "xmp", "noembed", "noframes", "plaintext"]);
+  const CLASSES = new Set(["emoji", "hashtag", "mention", "invisible", "ellipsis"]);
+  const MAX_DEPTH = 50;
+  function copyAllowed(from, to, depth) {
+    from.childNodes.forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) { to.appendChild(document.createTextNode(child.data)); return; }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = child.localName;
+      if (DROPPED.has(tag) || depth > MAX_DEPTH) return;
+      if (!ALLOWED.has(tag)) { copyAllowed(child, to, depth + 1); return; }
+      const copy = document.createElement(tag);
+      const classes = [...child.classList].filter((c) => CLASSES.has(c));
+      if (classes.length) copy.className = classes.join(" ");
+      if (tag === "a") {
+        const href = child.getAttribute("href");
+        if (href && safeLink(href)) { copy.href = href; copy.target = "_blank"; copy.rel = "nofollow noopener noreferrer"; }
+        ["data-pubkey", "data-ref"].forEach((name) => { if (child.hasAttribute(name)) copy.setAttribute(name, child.getAttribute(name)); });
+      } else if (tag === "img") {
+        const src = child.getAttribute("src") || "";
+        if (!/^https?:\/\//i.test(src)) return;
+        copy.src = src;
+        copy.alt = child.getAttribute("alt") || "";
+        copy.loading = "lazy";
+      }
+      if (child.title) copy.title = child.title;
+      copyAllowed(child, copy, depth + 1);
+      to.appendChild(copy);
+    });
+  }
   function setHtml(node, html) {
-    node.innerHTML = html || "";
-    node.querySelectorAll("a[href]:not([target])").forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
+    // A document of its own: nothing in it runs or loads.
+    const parsed = new DOMParser().parseFromString(html || "", "text/html");
+    node.textContent = "";
+    copyAllowed(parsed.body, node, 0);
     return node;
   }
 
   // A display name that may carry inline custom emoji as HTML.
   function nameNode(tag, cls, plain, nameHtml, onclick) {
     const node = el(tag, { class: cls, onclick: onclick });
-    if (nameHtml) node.innerHTML = nameHtml; else node.textContent = plain;
+    if (nameHtml) setHtml(node, nameHtml); else node.textContent = plain;
     return node;
   }
 
@@ -638,7 +682,7 @@
         ? el("a", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time), href: p.url, target: "_blank", rel: "noopener" })
         : el("span", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time) }));
     }
-    if (p.url) right.appendChild(iconButton("pop-out", p.openTitle || "Open", (e) => { e.stopPropagation(); window.open(p.url, "_blank", "noopener"); }));
+    if (p.url) right.appendChild(iconButton("pop-out", p.openTitle || "Open", (e) => { e.stopPropagation(); if (safeLink(p.url)) window.open(p.url, "_blank", "noopener"); }));
     const header = el("div", { class: "post-header" }, [
       avatarEl(who.avatar, who.name, whoClick ? "clickable" : "", whoClick),
       el("div", { class: "post-sender" }, [

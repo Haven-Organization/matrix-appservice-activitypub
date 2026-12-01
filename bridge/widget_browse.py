@@ -1851,7 +1851,7 @@ async def browse_login_callback(
     ok_js = "true" if ok else "false"
     close_delay = "1200" if ok else "4000"
     body = (
-        f"<p>{message}</p><script>"
+        f"<p>{html.escape(message)}</p><script>"
         f"try {{ window.opener && window.opener.postMessage({{type:'fediverse-bridge-login', ok:{ok_js}}}, '*'); }} catch (e) {{}}"
         f"setTimeout(function() {{ window.close(); }}, {close_delay});"
         f"</script>"

@@ -8,6 +8,7 @@ any styles only it needs, and is put together with these by ``build_page``.
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import re
@@ -34,6 +35,21 @@ _THEME_JS = """(function () {
   var shown = theme.indexOf("dark") !== -1 ? "dark" : theme.indexOf("light") !== -1 ? "light" : "";
   if (shown) document.documentElement.setAttribute("data-theme", shown);
 })();"""
+
+
+# Only the page's own scripts ever run, whatever a post it shows contains.
+_POLICY = "; ".join((
+    "default-src 'none'",
+    "script-src 'self' 'sha256-{theme}'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src * data: blob:",
+    "media-src * data: blob:",
+    "font-src 'self'",
+    "connect-src *",
+    "worker-src 'self' blob:",
+    "base-uri 'none'",
+    "form-action 'none'",
+)).format(theme=base64.b64encode(hashlib.sha256(_THEME_JS.encode()).digest()).decode())
 
 
 class Page:
@@ -67,7 +83,11 @@ class Page:
         return name
 
     def response(self) -> HTMLResponse:
-        return HTMLResponse(self.html, headers={"Cache-Control": "no-store, must-revalidate"})
+        return HTMLResponse(self.html, headers={
+            "Cache-Control": "no-store, must-revalidate",
+            "Content-Security-Policy": _POLICY,
+            "X-Content-Type-Options": "nosniff",
+        })
 
     def file_response(self, request: Request, name: str) -> Response:
         """One of the page's files. A page from before an update gets the
@@ -79,7 +99,7 @@ class Page:
         if name not in self._files:
             raise HTTPException(404, "Unknown file")
         media_type, content, zipped = self._files[name]
-        headers = {"Cache-Control": kept, "Vary": "Accept-Encoding"}
+        headers = {"Cache-Control": kept, "Vary": "Accept-Encoding", "X-Content-Type-Options": "nosniff"}
         if "gzip" in request.headers.get("accept-encoding", ""):
             content = zipped
             headers["Content-Encoding"] = "gzip"
