@@ -385,6 +385,7 @@ from bridge.spaces import (
     set_guild_invite_code,
 )
 from bridge.synapse_client import SynapseError
+from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
 
@@ -1091,6 +1092,9 @@ async def _notice(
     room -- e.g. via ``bridge.matrix_links.room_pill_html`` -- so it renders
     as a real clickable pill rather than a bare, unclickable room id."""
     config = request.app.state.config
+    room_id = await say(room_id, message, request.app.state.repository.get_bot_dm_room) or ""
+    if not room_id:
+        return
     if relates_to is None:
         relates_to = _command_relates_to_var.get()
     content: dict = {"msgtype": "m.notice", "body": message}
@@ -3857,6 +3861,9 @@ async def _run_follows_import(
         "format": "org.matrix.custom.html",
         "formatted_body": f"<p>{html.escape(summary)}</p><ul>{items}</ul>",
     }
+    room_id = await say(room_id, plain, request.app.state.repository.get_bot_dm_room) or ""
+    if not room_id:
+        return
     relates_to = _command_relates_to_var.get()
     if relates_to:
         summary_content["m.relates_to"] = relates_to
@@ -11103,6 +11110,9 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
     # homeserver -- confirmation-gated, see _ALLOW_HOMESERVER_WARNING_MARKER.
     if not _HOMESERVER_DOMAIN_RE.match(value):
         await _notice(request, room_id, f"{value} doesn't look like a valid homeserver domain.")
+        return
+    if not room_id:  # the widget, opened on its own
+        await _notice(request, room_id, "Allowing a whole homeserver has to be confirmed in a room: open the widget in one, or use the command.")
         return
     warning = (
         f"⚠️ {_ALLOW_HOMESERVER_WARNING_MARKER} {value} use this bridge at {tier} tier -- that's every "

@@ -109,6 +109,7 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, rooms_of
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
 
@@ -148,7 +149,38 @@ async def require_grant(request: Request) -> None:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
 
-router = APIRouter(dependencies=[Depends(require_grant)])
+# About the room they are run in.
+_ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in (
+    "replace_room", "backfill", "link_profile", "unlink_profile", "delete_profile",
+))
+
+
+async def require_room(request: Request) -> None:
+    """Every room a request names has to be one the user is in: its details
+    are shown, and the bot answers there. None at all is fine, except for
+    what is about one."""
+    request.state.in_room = False
+    entry = _sessions.get(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    if entry is None:
+        return  # refused by whatever needs a session
+    await needs_room(request, _ROOM_ACTIONS)
+    config = request.app.state.config
+    bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    for room_id in {room for room in await rooms_of(request) if room}:
+        try:
+            member = await request.app.state.synapse.get_room_state(room_id, "m.room.member", entry[0], as_user_id=bot)
+        except SynapseError as exc:
+            if exc.errcode == "M_FORBIDDEN" and request.url.path not in _ROOM_ACTIONS:
+                continue  # the bot isn't there: nothing is shown or said of it
+            if exc.errcode not in ("M_FORBIDDEN", "M_NOT_FOUND"):
+                raise HTTPException(503, "Couldn't check that you are in this room. Try again in a moment.") from exc
+            member = {}  # never been in it
+        if (member or {}).get("membership") != "join":
+            raise HTTPException(403, "You need to be in this room to use the widget here.")
+        request.state.in_room = True
+
+
+router = APIRouter(dependencies=[Depends(require_grant), Depends(require_room)], route_class=AnsweringRoute)
 
 # -- sessions ---------------------------------------------------------------
 #
@@ -182,6 +214,7 @@ def _session_user(request: Request) -> str:
         del _sessions[session_id]
         raise HTTPException(401, "Session expired -- re-authenticate.")
     limit(request, matrix_user_id)
+    asked_by(matrix_user_id)
     return matrix_user_id
 
 
@@ -246,6 +279,8 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
 @router.get("/widget/api/context")
 async def widget_context(request: Request, room_id: str) -> JSONResponse:
     matrix_user_id = _session_user(request)
+    if not request.state.in_room:
+        room_id = ""
     config = request.app.state.config
     repository = request.app.state.repository
     domain = config.bridge.domain
@@ -254,7 +289,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
     own_actor = await repository.get_local_actor_by_matrix_id(matrix_user_id)
     is_admin = await _is_matrix_admin(request, matrix_user_id)
 
-    room: dict[str, Any] = {"kind": "unmanaged"}
+    room: dict[str, Any] = {"kind": "unmanaged" if room_id else "none"}
 
     profile_owner = await repository.get_profile_room_owner(room_id)
     remote_room = await repository.get_remote_actor_room_by_room_id(room_id)
@@ -2057,6 +2092,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
+    // Without a room, what the bot would have said there; after any "Done."
+    if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
 
