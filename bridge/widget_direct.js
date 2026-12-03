@@ -115,7 +115,7 @@
       content_html: withEmoji(strOr(base.content, ""), mastodonEmoji(base.emojis)),
       sensitive: !!base.sensitive, spoiler_text: strOr(base.spoiler_text, ""),
       author: {
-        actor_id: account.uri || null, display_name: name, display_name_html: nameHtml(name, mastodonEmoji(account.emojis)),
+        actor_id: actorIdOf(account), display_name: name, display_name_html: nameHtml(name, mastodonEmoji(account.emojis)),
         handle: account.acct || account.username || "", avatar_url: account.avatar || account.avatar_static || null, url: account.url || null,
         local: typeof account.id === "string" && !String(account.acct || "").includes("@") && actorIdOf(account) ? { id: account.id, domain: domain } : null,
       },
@@ -133,7 +133,7 @@
       reply_hint_display_name_html: parent && obj(parent.account).display_name ? nameHtml(obj(parent.account).display_name, mastodonEmoji(obj(parent.account).emojis)) : null,
       reply_hint_handle: typeof mention.acct === "string" ? "@" + mention.acct : null,
       boosted_by: booster ? {
-        actor_id: booster.uri || null, display_name: boosterName, display_name_html: nameHtml(boosterName, mastodonEmoji(booster.emojis)),
+        actor_id: actorIdOf(booster), display_name: boosterName, display_name_html: nameHtml(boosterName, mastodonEmoji(booster.emojis)),
         handle: booster.acct || "", avatar_url: booster.avatar || booster.avatar_static || null,
       } : null,
       instance: hostOf(base.url || base.uri) || domain,
