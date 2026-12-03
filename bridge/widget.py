@@ -2335,7 +2335,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // every grant/revoke action (loadContext() -> render() re-runs the whole
   // tree; a local var would silently reset back to "access" each time).
   let adminSubTab = "access";
-  let settingsSubTab = "notifications";
+  let settingsSubTab = "general";
   // Below the mobile breakpoint the sidebar is a full-page menu; whether
   // it's showing. Always starts closed.
   let mobileMenuOpen = false;
@@ -3726,8 +3726,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
       return;
     }
     app.appendChild(pillTabs([
-      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
+      { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
