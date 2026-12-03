@@ -2508,7 +2508,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const relations = [];
     if (post.in_reply_to) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
-      relations.push(relationLine("↩", "reply to", hint || "", "", hint ? "'s post" : " a post", open));
+      relations.push(relationLine("↩", "reply to", hint || "", post.reply_hint_display_name ? post.reply_hint_display_name_html : "", hint ? "'s post" : " a post", open));
     }
     const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
     const b = post.boosted_by;
@@ -2888,7 +2888,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
             avatarEl(a.avatar_url, a.display_name),
             el("div", { class: "meta" }, [
-              el("div", { class: "name", text: a.display_name }),
+              nameNode("div", "name", a.display_name, a.display_name_html),
               el("div", { class: "handle", text: a.handle }),
             ]),
           ]));
@@ -3306,7 +3306,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     function renderRemote(p) {
       content.innerHTML = "";
       content.appendChild(profileHeader({
-        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: p.handle, bio: p.bio_html,
+        banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, nameHtml: p.display_name_html, handle: p.handle, bio: p.bio_html,
         top: ctx.profile.access === "none" ? [] : [
           small(plainButton("DM", (e) => profileAction("/widget/api/dm", p, e.currentTarget))),
           small(plainButton("Chat", (e) => profileAction("/widget/api/chat", p, e.currentTarget))),
@@ -3327,7 +3327,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         ]).concat([el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on their instance" })]),
       }));
       if (p.has_posts) {
-        renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url }, p.local);
+        renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, display_name_html: p.display_name_html, handle: p.handle, avatar_url: p.avatar_url, url: p.url }, p.local);
       }
     }
     function refresh() {

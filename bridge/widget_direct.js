@@ -130,6 +130,7 @@
       reactions: statusReactions(base),
       in_reply_to: !!base.in_reply_to_id,
       reply_hint_display_name: parent ? obj(parent.account).display_name || null : null,
+      reply_hint_display_name_html: parent && obj(parent.account).display_name ? nameHtml(obj(parent.account).display_name, mastodonEmoji(obj(parent.account).emojis)) : null,
       reply_hint_handle: typeof mention.acct === "string" ? "@" + mention.acct : null,
       boosted_by: booster ? {
         actor_id: booster.uri || null, display_name: boosterName, display_name_html: nameHtml(boosterName, mastodonEmoji(booster.emojis)),
