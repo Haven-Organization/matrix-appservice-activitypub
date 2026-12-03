@@ -74,8 +74,8 @@ async def add_bridge_widget(request: Request, *, room_id: str) -> bool:
     content = {
         "type": "m.custom",
         "url": widget_url,
-        "name": "Fediverse Bridge",
-        "data": {"title": "Fediverse Bridge"},
+        "name": "Fediverse",
+        "data": {"title": "Fediverse"},
     }
     if config.appservice.bot_avatar_mxc:
         # Element's WidgetAvatar component (matrix-react-sdk) reads this

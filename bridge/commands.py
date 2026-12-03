@@ -4720,7 +4720,7 @@ async def _handle_widget(request: Request, *, room_id: str) -> None:
     if await add_bridge_widget(request, room_id=room_id):
         await _notice(
             request, room_id,
-            "Added the Fediverse Bridge widget to this room -- open it from your client's widgets/apps panel.",
+            "Added the Fediverse widget to this room -- open it from your client's widgets/apps panel.",
         )
     else:
         await _notice(request, room_id, "Could not add the widget -- check the bridge's logs.")
