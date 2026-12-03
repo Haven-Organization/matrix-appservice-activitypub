@@ -259,7 +259,8 @@
   .dropdown-menu li.off .text { color: var(--text-2); }
   .dropdown-menu li .push + .dropdown-delete { margin-left: 0; }
   .dropdown-menu li .dropdown-delete { margin-left: auto; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--danger-line); color: var(--danger); display: inline-flex; align-items: center; justify-content: center; }
-  .more-menu li:focus, .more-menu li:hover { background: var(--highlight); outline: none; }
+  .more-menu li:hover, .more-menu li:focus-visible { background: var(--highlight); }
+  .more-menu li:focus { outline: none; }
   .more-menu li.danger .text { color: var(--danger); }
   .dropdown-menu li .dropdown-delete:hover { background: var(--danger); border-color: var(--danger); color: var(--bg); }
   .section-ad { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; max-width: 480px; margin: 48px auto; padding: 0 16px; }
