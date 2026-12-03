@@ -305,6 +305,21 @@ def _status_reactions(status: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _account_actor_id(account: dict[str, Any]) -> str | None:
+    """A Mastodon-API account's ActivityPub address. Pleroma leaves ``uri``
+    empty and gives it as ``pleroma.ap_id``."""
+    pleroma = account.get("pleroma") if isinstance(account.get("pleroma"), dict) else {}
+    found = account.get("uri") or pleroma.get("ap_id")
+    return found if isinstance(found, str) and found else None
+
+
+def _account_handle(account: dict[str, Any], instance_domain: str) -> str:
+    """``user@instance``: an instance gives its own accounts' ``acct``
+    without the domain, which can't be looked up anywhere else."""
+    acct = account.get("acct") or account.get("username") or ""
+    return acct if not acct or "@" in acct else f"{acct}@{instance_domain}"
+
+
 async def _normalize_status(request: Request, status: dict[str, Any], *, instance_domain: str) -> dict[str, Any] | None:
     """A Mastodon-API status -> the shape the widget frontend renders.
     ``None`` if it's too malformed to show at all (missing the basics)."""
@@ -393,15 +408,15 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
         "sensitive": bool(base.get("sensitive")),
         "spoiler_text": base.get("spoiler_text") if isinstance(base.get("spoiler_text"), str) else "",
         "author": {
-            "actor_id": account.get("uri"),
+            "actor_id": _account_actor_id(account),
             "display_name": author_name,
             "display_name_html": _display_name_html(
                 author_name,
                 await _emoji_map_with_actor_fallback(
-                    request, text=author_name, emoji_map=_mastodon_emoji_map(account.get("emojis")), actor_id=account.get("uri")
+                    request, text=author_name, emoji_map=_mastodon_emoji_map(account.get("emojis")), actor_id=_account_actor_id(account)
                 ),
             ),
-            "handle": account.get("acct") or account.get("username") or "",
+            "handle": _account_handle(account, instance_domain),
             "avatar_url": account.get("avatar") or account.get("avatar_static"),
             "url": account.get("url"),
         },
@@ -417,15 +432,15 @@ async def _normalize_status(request: Request, status: dict[str, Any], *, instanc
         "reply_hint_handle": reply_hint_handle,
         "boosted_by": (
             {
-                "actor_id": booster.get("uri"),
+                "actor_id": _account_actor_id(booster),
                 "display_name": booster_name,
                 "display_name_html": _display_name_html(
                     booster_name,
                     await _emoji_map_with_actor_fallback(
-                        request, text=booster_name, emoji_map=_mastodon_emoji_map(booster.get("emojis")), actor_id=booster.get("uri")
+                        request, text=booster_name, emoji_map=_mastodon_emoji_map(booster.get("emojis")), actor_id=_account_actor_id(booster)
                     ),
                 ),
-                "handle": booster.get("acct") or "",
+                "handle": _account_handle(booster, instance_domain),
                 "avatar_url": booster.get("avatar") or booster.get("avatar_static"),
             }
             if booster is not None else None

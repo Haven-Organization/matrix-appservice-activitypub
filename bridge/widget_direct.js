@@ -94,6 +94,11 @@
   }
   function nameHtml(name, map) { return withEmoji(escapeHtml(name), map); }
   function actorIdOf(account) { return account.uri || obj(account.pleroma).ap_id || null; }
+  // user@instance: an instance gives its own accounts' acct without the domain.
+  function fullAcct(account, domain) {
+    const acct = account.acct || account.username || "";
+    return !acct || acct.includes("@") ? acct : acct + "@" + domain;
+  }
 
   function statusReactions(status) {
     return list(obj(obj(status).pleroma).emoji_reactions).filter(isObject)
@@ -116,7 +121,7 @@
       sensitive: !!base.sensitive, spoiler_text: strOr(base.spoiler_text, ""),
       author: {
         actor_id: actorIdOf(account), display_name: name, display_name_html: nameHtml(name, mastodonEmoji(account.emojis)),
-        handle: account.acct || account.username || "", avatar_url: account.avatar || account.avatar_static || null, url: account.url || null,
+        handle: fullAcct(account, domain), avatar_url: account.avatar || account.avatar_static || null, url: account.url || null,
         local: typeof account.id === "string" && !String(account.acct || "").includes("@") && actorIdOf(account) ? { id: account.id, domain: domain } : null,
       },
       media: list(base.media_attachments).filter((m) => isObject(m) && typeof m.url === "string").map((m) => {
@@ -134,7 +139,7 @@
       reply_hint_handle: typeof mention.acct === "string" ? "@" + mention.acct : null,
       boosted_by: booster ? {
         actor_id: actorIdOf(booster), display_name: boosterName, display_name_html: nameHtml(boosterName, mastodonEmoji(booster.emojis)),
-        handle: booster.acct || "", avatar_url: booster.avatar || booster.avatar_static || null,
+        handle: fullAcct(booster, domain), avatar_url: booster.avatar || booster.avatar_static || null,
       } : null,
       instance: hostOf(base.url || base.uri) || domain,
     };
