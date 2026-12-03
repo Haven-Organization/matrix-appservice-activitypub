@@ -2146,7 +2146,6 @@ async def _establish_remote_follow(
             request, room_id=new_room_id, actor_id=remote_actor_id,
             as_user_id=mxid,
         )
-        await add_bridge_widget(request, room_id=new_room_id)
         await _sync_remote_room_history_visibility(request, room_id=new_room_id)
         await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
         await set_ghost_external_handle(request, mxid=mxid, handle=handle, profile_url=extract_actor_url(actor_doc))
@@ -5106,7 +5105,6 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             request, room_id=new_room_id, actor_id=author_actor_id,
             as_user_id=mxid,
         )
-        await add_bridge_widget(request, room_id=new_room_id)
         await _sync_remote_room_history_visibility(request, room_id=new_room_id)
         await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
         await set_ghost_external_handle(
@@ -6578,7 +6576,6 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
         request, room_id=new_room_id, actor_id=actor_url(base, channel_id),
         as_user_id=bot_mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
@@ -10484,7 +10481,6 @@ async def _replace_remote_actor_room(
         request, room_id=new_room_id, actor_id=remote_room.actor_id,
         as_user_id=mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
     await _sync_remote_room_history_visibility(request, room_id=new_room_id)
     await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
     await set_ghost_external_handle(
@@ -10619,7 +10615,6 @@ async def _replace_dm_room(
         request, room_id=new_room_id, actor_id=actor_id,
         as_user_id=mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
 
     tombstone_body = f"This room has been replaced -- your DMs with {display_name} now continue in {new_room_id} instead."
     await _send_tombstone(request, old_room_id=old_room_id, new_room_id=new_room_id, as_user_id=mxid, body=tombstone_body)
@@ -10713,7 +10708,6 @@ async def _replace_chat_room(
         request, room_id=new_room_id, actor_id=actor_id,
         as_user_id=mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
 
     tombstone_body = (
         f"This room has been replaced -- your chat with {display_name} now continues in {new_room_id} instead."

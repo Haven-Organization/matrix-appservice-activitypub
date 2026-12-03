@@ -98,7 +98,6 @@ from bridge.note_mirroring import (
     source_post_url,
 )
 from bridge.repository import ActorRecord, FederatedEvent, LemmyCommunityRecord, LemmyCommunityRoom
-from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -246,7 +245,6 @@ async def ensure_lemmy_community_room(
     await send_bridge_info(
         request, room_id=room_id, actor_id=community_actor_id, as_user_id=bot_mxid,
     )
-    await add_bridge_widget(request, room_id=room_id)
     await sync_community_moderators(request, record, actor_doc=actor_doc)
     return record
 
@@ -1190,7 +1188,6 @@ async def mint_owned_community(
         request, room_id=room_id, actor_id=actor_url(base, community_id),
         as_user_id=bot_mxid,
     )
-    await add_bridge_widget(request, room_id=room_id)
     return record
 
 

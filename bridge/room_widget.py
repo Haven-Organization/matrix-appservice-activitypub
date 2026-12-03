@@ -1,8 +1,9 @@
 """Adds the bridge's own room widget (the web UI served by ``bridge.widget``)
 to a room as a state event -- split out from
 ``bridge.commands._handle_widget`` so it can also run automatically
-whenever the bridge creates a room, not just on explicit ``;widget``
-request. Deliberately its own module rather than living in
+whenever the bridge creates a local user's Profile Room or Notifications
+room, not just on explicit ``;widget`` request. No other room gets it by
+itself. Deliberately its own module rather than living in
 ``bridge.note_mirroring`` alongside sibling room-shape constants like
 ``SOCIAL_PROFILE_ROOM_TYPE``: ``bridge.notifications`` needs to call this
 too, and ``bridge.note_mirroring`` already imports from

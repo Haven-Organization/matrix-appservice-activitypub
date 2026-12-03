@@ -346,7 +346,7 @@ Bare `;refresh` checks for poll-thread context FIRST, before falling back to the
 
 **Syntax:** `;widget`, run in whatever room should get it.
 
-**What it does:** Adds the bridge's room widget, buttons for most of the commands above, scoped to whatever kind of room it's added to.
+**What it does:** Adds the bridge's room widget, buttons for most of the commands above. It is the same in every room. The bridge adds it by itself only to your Profile Room and Notifications room; anywhere else, use this.
 
 **Who can run it:** Any local user, in any room.
 
@@ -410,7 +410,7 @@ Publishing and managing a PeerTube-compatible video channel. Opt-in (`bridge.pee
 
 **Syntax:** `;create channel <id> [as <number|id>] [display name]`. `<id>` becomes the channel's fediverse username (`id@bridge-domain`); everything after it, if given, becomes its display name (defaults to `<id>` itself).
 
-**What it does:** Mints a real, federating PeerTube-compatible video channel: a `Group`-typed ActivityPub actor with its own keypair, owned by one of your already-linked Profiles. Creates a brand-new Matrix room (bot as creator/admin), invites you and sets your power level to 99, adds the room widget, and adds it to your personal Fediverse space. Channels and profiles share one global actor-username namespace (both are ultimately served at the same `/actor/{username}` URL shape), so an `<id>` already taken by either kind is rejected.
+**What it does:** Mints a real, federating PeerTube-compatible video channel: a `Group`-typed ActivityPub actor with its own keypair, owned by one of your already-linked Profiles. Creates a brand-new Matrix room (bot as creator/admin), invites you and sets your power level to 99, and adds it to your personal Fediverse space. Channels and profiles share one global actor-username namespace (both are ultimately served at the same `/actor/{username}` URL shape), so an `<id>` already taken by either kind is rejected.
 
 **Who can run it:** Any local user with a linked profile.
 
@@ -482,7 +482,7 @@ Following/mirroring a remote Lemmy community (`bridge.lemmy_communities_enabled`
 
 **Syntax:** `;create community <id> [as <number|id>] [display name]`. `<id>` becomes the community's fediverse username (`id@bridge-domain`); everything after it, if given, becomes its display name (defaults to `<id>` itself).
 
-**What it does:** Mints a real, federating Lemmy-compatible community: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself (unlike mirroring, this bridge is the authoritative home instance). Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- a community has no single all-powerful owner, matching real Lemmy's own model), adds the room widget, and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels (all ultimately served at `/actor/{username}`), so an `<id>` already taken by any of them is rejected.
+**What it does:** Mints a real, federating Lemmy-compatible community: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself (unlike mirroring, this bridge is the authoritative home instance). Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- a community has no single all-powerful owner, matching real Lemmy's own model), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels (all ultimately served at `/actor/{username}`), so an `<id>` already taken by any of them is rejected.
 
 **Who can run it:** Any local user with a linked profile.
 
@@ -510,7 +510,7 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Syntax:** `;create group <id> [as <number|id>] [display name]`. Same grammar as [`;create community`](#create-community-id-as-numberid-display-name).
 
-**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- any member can post, not just the owner, same "no single all-powerful owner" model as a Lemmy community), adds the room widget, and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels/communities. Unlike `;create community`, the room gets no MSC4501 `room_type` at all -- `social.group` specifically denotes a forum-of-posts shape, which doesn't describe a flat chat room.
+**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- any member can post, not just the owner, same "no single all-powerful owner" model as a Lemmy community), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels/communities. Unlike `;create community`, the room gets no MSC4501 `room_type` at all -- `social.group` specifically denotes a forum-of-posts shape, which doesn't describe a flat chat room.
 
 **Who can run it:** Any local user with a linked profile.
 

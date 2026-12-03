@@ -61,7 +61,6 @@ from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_to_matri
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id
 from bridge.note_mirroring import resolve_and_invite_ghost, resolve_event_ts, resolve_mention_pills
 from bridge.repository import ChannelRoom, FederatedEvent
-from bridge.room_widget import add_bridge_widget
 from bridge.shadow_identity import ensure_shadow_actor, is_third_party_still_allowed, shadow_created_notice
 from bridge.spaces import add_channel_room_to_guild_space
 from bridge.synapse_client import SynapseError
@@ -160,7 +159,6 @@ async def ensure_channel_room(
     )
     await repository.register_channel_room(record)
     added_to_space = await add_channel_room_to_guild_space(request, guild_actor_id=guild_actor_id, child_room_id=room_id)
-    await add_bridge_widget(request, room_id=room_id)
     return record, added_to_space
 
 

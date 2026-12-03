@@ -23,7 +23,6 @@ import logging
 
 from fastapi import Request
 
-from bridge.room_widget import add_bridge_widget
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -81,7 +80,6 @@ async def ensure_user_space(request: Request, *, matrix_user_id: str) -> str | N
         return None
 
     await repository.register_user_space(matrix_user_id, space_room_id)
-    await add_bridge_widget(request, room_id=space_room_id)
     return space_room_id
 
 
@@ -226,7 +224,6 @@ async def ensure_guild_space(
         return None
 
     await repository.set_guild_space(guild_actor_id, space_room_id)
-    await add_bridge_widget(request, room_id=space_room_id)
     return space_room_id
 
 
