@@ -103,7 +103,7 @@ from bridge.identity_settings import GENERAL_KEYS, NOTIFICATION_KEYS, apply_set,
 from bridge.identity_settings import known_settings as known_identity_settings
 from bridge.notifications import notification_preference
 from bridge.shadow_identity import default_actor_username, effective_identity_tier, homeserver_of, resolve_third_party_tier
-from bridge.spaces import get_guild_invite_code
+from bridge.spaces import get_guild_invite_code, replace_user_space
 from bridge.peertube import (
     COMMON_LANGUAGES,
     VIDEO_CATEGORIES,
@@ -698,6 +698,38 @@ async def widget_rejoin_room(request: Request) -> JSONResponse:
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
     return JSONResponse({"ok": True})
+
+
+async def _replace_space(request: Request, user: str) -> JSONResponse:
+    try:
+        new_space = await replace_user_space(request, matrix_user_id=user)
+    except LookupError as exc:
+        raise HTTPException(404, "There is no space to replace yet.") from exc
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
+    return JSONResponse({"ok": True, "room_id": new_space})
+
+
+@router.post("/widget/api/replace_space")
+async def widget_replace_space(request: Request) -> JSONResponse:
+    """Replace the session user's own Fediverse space (see
+    ``replace_user_space``). The page asks first: a space has no timeline
+    for the bot to ask in."""
+    return await _replace_space(request, _session_user(request))
+
+
+@router.post("/widget/api/admin/replace_space")
+async def widget_admin_replace_space(request: Request) -> JSONResponse:
+    """Replace someone's Fediverse space, for an admin. Same admin-gating
+    pattern as ``widget_admin_grants``."""
+    matrix_user_id = _session_user(request)
+    if not await _is_matrix_admin(request, matrix_user_id):
+        raise HTTPException(403, "Only a Matrix server admin can do this.")
+    body = await request.json()
+    user = body.get("user")
+    if not isinstance(user, str) or not user.startswith("@"):
+        raise HTTPException(400, "Whose space?")
+    return await _replace_space(request, user)
 
 
 @router.get("/widget/api/guilds")
@@ -3627,6 +3659,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on the fediverse. You and the bot have to be in it, and the bot asks you to confirm there.")
         .then((room) => { if (room) roomAction("/widget/api/link_profile", room.room_id, null, btn, reload); }) }], row.label + " actions");
     }
+    if (row.kind === "space" && info.room_id) return moreMenu([replaceSpace("/widget/api/replace_space", {}, reload)], row.label + " actions");
     if (info.status !== "open") return null;
     if (row.kind === "profile") {
       return moreMenu([
@@ -4764,6 +4797,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       }
     } else if (it.kind === "Remote User Room") items = backfillItems(id).concat([replace]);
     else if (it.kind === "DM" || it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    else if (it.kind === "Personal Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
       api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
@@ -4988,6 +5022,16 @@ _PAGE = Page(build_page(r"""<!doctype html>
       { label: "Backfill latest " + ctx.backfill_default_count + " posts", run: (btn) => roomAction("/widget/api/backfill", roomId, null, btn) },
       ctx.is_admin ? { label: "Backfill custom amount…", run: (btn) => askNumber("Backfill", "Number of posts").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: n }, btn); }) } : null,
     ];
+  }
+  // A space has no timeline for the bot to ask in, so this asks here.
+  function replaceSpace(path, body, after) {
+    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+      btn.disabled = true;
+      return api(path, { method: "POST", body: body })
+        .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } };
   }
   const REPLACE_ROOM = "Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.";
   const UNLINK_PROFILE = "Detach this room from its identity? It can be relinked later. The bot asks you to confirm in the room.";

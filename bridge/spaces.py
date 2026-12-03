@@ -179,6 +179,61 @@ async def remove_room_from_space(request: Request, *, matrix_user_id: str, child
     await _set_space_child(request, space_room_id=space_room_id, child_room_id=child_room_id, add=False)
 
 
+async def replace_user_space(request: Request, *, matrix_user_id: str) -> str:
+    """Give ``matrix_user_id`` a fresh Fediverse space in place of the one
+    they have: made the way ``ensure_user_space`` makes one, holding every
+    room the old one held (in the same order), with the old one emptied and
+    tombstoned to point at it. Returns the new space's room ID; raises
+    ``SynapseError`` if it can't be made, and ``LookupError`` if they have
+    no space yet."""
+    repository = request.app.state.repository
+    synapse = request.app.state.synapse
+    config = request.app.state.config
+    bot_mxid = _bot_mxid(config)
+    old_space = await repository.get_user_space(matrix_user_id)
+    if old_space is None:
+        raise LookupError("no space yet")
+    try:
+        state = await synapse.get_full_room_state(old_space, as_user_id=bot_mxid)
+    except SynapseError:
+        logger.info("Could not read the old space %s", old_space, exc_info=True)
+        state = []
+    children = {
+        e["state_key"]: e.get("content") or {}
+        for e in state
+        if e.get("type") == "m.space.child" and (e.get("content") or {}).get("via")
+    }
+    predecessor: dict[str, str] = {"room_id": old_space}
+    try:
+        last = (await synapse.get_room_messages(old_space, limit=1, direction="b", as_user_id=bot_mxid)).get("chunk") or []
+        if last:
+            predecessor["event_id"] = last[0]["event_id"]
+    except SynapseError:
+        pass
+    new_space = await synapse.create_room(
+        as_user_id=bot_mxid,
+        name=SPACE_NAME,
+        invite=[matrix_user_id],
+        avatar_mxc=config.appservice.bot_avatar_mxc,
+        room_type=_SPACE_ROOM_TYPE,
+        predecessor=predecessor,
+        # As ensure_user_space: the creator stays out of its own users.
+        power_level_content_override={"users": {matrix_user_id: 99}},
+    )
+    await repository.register_user_space(matrix_user_id, new_space)
+    for child, content in children.items():
+        await _set_space_child(request, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
+        await _set_space_child(request, space_room_id=old_space, child_room_id=child, add=False)
+    try:
+        await synapse.send_state_event(
+            old_space, "m.room.tombstone", "", {"body": "This space has been replaced.", "replacement_room": new_space},
+            as_user_id=bot_mxid,
+        )
+    except SynapseError:
+        logger.info("Could not tombstone the old space %s", old_space, exc_info=True)
+    return new_space
+
+
 async def ensure_guild_space(
     request: Request, *, guild_actor_id: str, guild_name: str, invite_matrix_user_id: str
 ) -> str | None:
