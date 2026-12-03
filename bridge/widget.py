@@ -924,6 +924,28 @@ async def widget_admin_rooms(request: Request) -> JSONResponse:
     return JSONResponse({"rooms": rooms}, headers={"Cache-Control": "no-store"})
 
 
+@router.post("/widget/api/admin/room_invite")
+async def widget_admin_room_invite(request: Request) -> JSONResponse:
+    """Invite the calling admin into one of the bridge's rooms (``room``,
+    not ``room_id``: they aren't in it yet), so they can act on it there.
+    Same admin-gating pattern as ``widget_admin_grants``."""
+    matrix_user_id = _session_user(request)
+    if not await _is_matrix_admin(request, matrix_user_id):
+        raise HTTPException(403, "Only a Matrix server admin can do this.")
+    body = await request.json()
+    room_id = room_in(str(body.get("room") or ""))
+    if room_id is None or not room_id.startswith("!"):
+        raise HTTPException(400, "That isn't a room ID.")
+    try:
+        await _rejoin_invite(
+            request, room_id="", target_room_id=room_id,
+            target_mxid=matrix_user_id, as_user_id=_bot_mxid(request.app.state.config),
+        )
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
+    return JSONResponse({"ok": True})
+
+
 @router.get("/widget/api/admin/backstage_space")
 async def widget_admin_backstage_space(request: Request) -> JSONResponse:
     """The bridge's single backstage space (see ``bridge.backstage_space``)
@@ -3313,7 +3335,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
           small(p.is_following
             ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
             : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))),
-        ],
+          p.room_id && ctx.is_admin ? moreMenu([{ label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More") : null,
+        ].filter(Boolean),
         extra: (ctx.profile.access === "none" ? [] : [
           toggleRow("Mute", "", p.is_muted, (on, input) => profileAction(on ? "/widget/api/mute" : "/widget/api/unmute", p, input)),
           el("div", { class: "row" }, [
@@ -3324,6 +3347,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
                   (btn) => profileAction("/widget/api/block", p, btn)
                 ))),
           ]),
+          p.room_id && (p.is_following || ctx.is_admin) ? el("div", { class: "row" }, backfillItems(p.room_id).filter(Boolean).map((it) => small(plainButton(it.label.replace("…", ""), (e) => it.run(e.currentTarget))))) : null,
         ]).concat([el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on their instance" })]),
       }));
       if (p.has_posts) {
@@ -3596,11 +3620,30 @@ _PAGE = Page(build_page(r"""<!doctype html>
     { kind: "space", label: "Space" },
   ];
 
+  // What else there is to do with one of these rooms.
+  function recoveryMenu(row, info, reload) {
+    const replace = (question) => ({ label: "Replace room", confirm: question, run: (btn) => roomAction("/widget/api/replace_room", info.room_id, null, btn, reload) });
+    if (row.kind === "profile" && info.status === "not_created") {
+      return moreMenu([{ label: "Link a room", run: (btn) => rooms.pick("Link a room", "What you post in it is then published on the fediverse. You and the bot have to be in it, and the bot asks you to confirm there.")
+        .then((room) => { if (room) roomAction("/widget/api/link_profile", room.room_id, null, btn, reload); }) }], row.label + " actions");
+    }
+    if (info.status !== "open") return null;
+    if (row.kind === "profile") {
+      return moreMenu([
+        replace(REPLACE_ROOM),
+        { label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, reload) },
+        { label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
+      ], row.label + " actions");
+    }
+    if (row.kind === "notifications") return moreMenu([replace("Create a fresh notifications room and retire this one? The bot asks you to confirm in the room.")], row.label + " actions");
+    return null;
+  }
+
   function renderRoomRecoveryCard(app) {
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself." }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. More is under each one's …" }),
       list,
     ]));
 
@@ -3627,7 +3670,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
           }
-          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn)]));
+          list.appendChild(el("div", { class: "list-item" }, [meta, small(actionBtn), recoveryMenu(row, info, load)]));
         });
       }).catch(() => {
         list.innerHTML = "";
@@ -3708,7 +3751,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
     renderSourcesCard(app);
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);
-    renderRoomsCard(app);
 
     const leaveCard = el("div", { class: "section" }, [
       el("h2", { text: "Leave unfollowed rooms" }),
@@ -4708,6 +4750,29 @@ _PAGE = Page(build_page(r"""<!doctype html>
     }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
   }
 
+  // An admin's actions on one of the bridge's rooms. Those the bot asks
+  // about in the room need them in it: "Invite me" gets them there.
+  function adminRoomMenu(it) {
+    const id = it.room_id;
+    const replace = { label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", id, null, btn) };
+    let items = [];
+    if (it.kind === "Profile") {
+      items = [replace];
+      if (it.owner_matrix_id === ctx.matrix_user_id) {
+        items.push({ label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
+        items.push({ label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
+      }
+    } else if (it.kind === "Remote User Room") items = backfillItems(id).concat([replace]);
+    else if (it.kind === "DM" || it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    return moreMenu([{ label: "Invite me", run: (btn) => {
+      btn.disabled = true;
+      api("/widget/api/admin/room_invite", { method: "POST", body: { room: id } })
+        .then(() => toast("Invited, check your invites.", true))
+        .catch((e) => toast(e.message, false))
+        .finally(() => { btn.disabled = false; });
+    } }].concat(items), "Room actions");
+  }
+
   function renderAdminRoomsSubTab(app) {
     let allItems = [];
     const filterInput = el("input", { type: "search", placeholder: "Filter by room id, maps to, owner…" });
@@ -4735,6 +4800,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
             el("div", { class: "name wrap" }, [badge(it.kind, true), el("span", { text: it.room_id })]),
             el("div", { class: "note", text: "maps to: " + it.maps_to + " · owner: " + (it.owner_matrix_id || "(shared, no single owner)") }),
           ]),
+          adminRoomMenu(it),
         ]));
       });
     }
@@ -4907,45 +4973,25 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   // What is about a room, in one the user chooses: everything else is the
   // same wherever the widget is opened.
-  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+  const rooms = roomChooser({ api: api });
 
-  function renderRoomsCard(app) {
-    app.appendChild(rooms.card("Bring in older posts, replace a room, or link or unlink your profile. The bot asks and answers in the room.", (r, card) => {
-      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
-      const act = (path, body) => (btn) => rooms.action(path, body, btn);
-      const clicked = (path, body) => (e) => rooms.action(path, body && body(), e.target);
-      if (r.kind === "profile" && r.is_owner) {
-        card.appendChild(el("div", { class: "sub", text: "Your profile." }));
-        row([
-          plainButton("Replace room", withConfirm("Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))),
-          dangerButton("Unlink profile", withConfirm("Detach this room from your identity? You can relink later. The bot asks you to confirm in the room.", act("/widget/api/unlink_profile"))),
-          dangerButton("Delete profile", withConfirm("Permanently delete your fediverse identity and notify followers? This cannot be undone. The bot asks you to confirm in the room.", act("/widget/api/delete_profile"))),
-        ]);
-      } else if (r.kind === "profile") {
-        card.appendChild(el("div", { class: "sub", text: "Somebody else's profile." }));
-      } else if (r.kind === "remote_actor") {
-        row([plainButton("View full profile", () => openAccountProfile(r.actor_id)), r.is_following ? badge("Following", true) : null].filter(Boolean));
-        const backfill = [primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", clicked("/widget/api/backfill"))];
-        if (ctx.is_admin) {
-          const count = el("input", { type: "number", min: "1", placeholder: "custom count" });
-          backfill.push(count, plainButton("Backfill custom amount", clicked("/widget/api/backfill", () => ({ count: parseInt(count.value || "0", 10) }))));
-          backfill.push(plainButton("Replace room", withConfirm("Create a fresh replacement room for this account and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))));
-        }
-        row(backfill);
-      } else if (r.kind === "dm" || r.kind === "chat") {
-        card.appendChild(el("div", { class: "sub", text: r.kind === "dm" ? "A direct message." : "A chat." }));
-        row([
-          plainButton("View their profile", () => openAccountProfile(r.actor_id)),
-          plainButton("Replace room", withConfirm("Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))),
-        ]);
-      } else if (r.kind === "notifications") {
-        row([plainButton("Replace room", withConfirm("Create a fresh notifications room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room")))]);
-      } else {
-        card.appendChild(el("div", { class: "sub", text: "You can make it your profile: what you post in it is then published on the fediverse. The bot asks you to confirm in the room." }));
-        row([plainButton("Link to my profile", clicked("/widget/api/link_profile"))]);
-      }
-    }));
+  // What is about a room runs in it: the bot asks and answers there.
+  function roomAction(path, roomId, body, btn, after) {
+    if (btn) btn.disabled = true;
+    return api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) })
+      .then(() => { toast("Done. The bot's answer is in that room.", true); if (after) after(); })
+      .catch((e) => toast(e.message, false))
+      .finally(() => { if (btn) btn.disabled = false; });
   }
+  function backfillItems(roomId) {
+    return [
+      { label: "Backfill latest " + ctx.backfill_default_count + " posts", run: (btn) => roomAction("/widget/api/backfill", roomId, null, btn) },
+      ctx.is_admin ? { label: "Backfill custom amount…", run: (btn) => askNumber("Backfill", "Number of posts").then((n) => { if (n) roomAction("/widget/api/backfill", roomId, { count: n }, btn); }) } : null,
+    ];
+  }
+  const REPLACE_ROOM = "Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.";
+  const UNLINK_PROFILE = "Detach this room from its identity? It can be relinked later. The bot asks you to confirm in the room.";
+  const DELETE_PROFILE = "Permanently delete this fediverse identity and notify its followers? This cannot be undone. The bot asks you to confirm in the room.";
 
   async function loadContext() {
     const first = !ctx;

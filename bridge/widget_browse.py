@@ -1635,15 +1635,19 @@ async def browse_thread(
 
 
 async def _relation(request: Request, matrix_user_id: str, actor_id: str) -> dict[str, bool]:
-    """How the user's Active identity stands to ``actor_id``."""
+    """How the user's Active identity stands to ``actor_id``, and the
+    account's room here, if it has one (for bringing in older posts)."""
     repository = request.app.state.repository
+    remote_room = await repository.get_remote_actor_room(actor_id)
+    room = {"room_id": remote_room.room_id if remote_room is not None else None}
     active = await repository.get_active_local_actor(matrix_user_id)
     if active is None:
-        return {"is_following": False, "is_blocked": False, "is_muted": False}
+        return {"is_following": False, "is_blocked": False, "is_muted": False, **room}
     return {
         "is_following": await repository.is_following(active.username, actor_id),
         "is_blocked": await repository.is_blocked(active.username, actor_id),
         "is_muted": await repository.is_muted(active.username, actor_id),
+        **room,
     }
 
 

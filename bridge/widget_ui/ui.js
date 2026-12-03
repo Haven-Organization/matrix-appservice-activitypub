@@ -142,6 +142,102 @@
     return iconButton("copy", title, () => { try { navigator.clipboard.writeText(text); toast("Copied.", true); } catch (e) {} });
   }
 
+  // A "..." button opening a short list of actions. Each item is
+  // { label, run(btn), danger, confirm }: one with confirm asks first, beside
+  // the button. Returns null when no item is left, so a row can leave it out.
+  function moreMenu(items, title) {
+    const shown = items.filter(Boolean);
+    if (!shown.length) return null;
+    let menu = null;
+    const btn = iconButton("overflow-horizontal", title || "More", (e) => { e.stopPropagation(); if (menu) close(); else open(); });
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
+    function close() {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      btn.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    }
+    function outside(e) { if (!menu.contains(e.target) && !btn.contains(e.target)) close(); }
+    function onScroll(e) { if (menu && !menu.contains(e.target)) close(); }
+    function onKey(e) {
+      const items = [...menu.querySelectorAll("li")];
+      const at = items.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.preventDefault(); close(); btn.focus(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); items[(at + 1) % items.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); items[(at - 1 + items.length) % items.length].focus(); }
+      else if (e.key === "Tab") close();
+    }
+    function pick(it) {
+      close();
+      btn.focus();
+      if (it.confirm) withConfirm(it.confirm, it.run)({ currentTarget: btn });
+      else it.run(btn);
+    }
+    function open() {
+      menu = el("ul", { class: "dropdown-menu more-menu", role: "menu" }, shown.map((it) => el("li", {
+        role: "menuitem", tabindex: "-1", class: it.danger ? "danger" : null,
+        onclick: () => pick(it), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(it); } },
+      }, [el("span", { class: "text", text: it.label })])));
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      const width = Math.min(260, window.innerWidth - 16);
+      menu.style.width = width + "px";
+      menu.style.left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)) + "px";
+      const below = window.innerHeight - r.bottom - 8;
+      if (below >= Math.min(menu.scrollHeight, 200) || below >= r.top) {
+        menu.style.top = (r.bottom + 4) + "px";
+        menu.style.maxHeight = below + "px";
+      } else {
+        menu.style.bottom = (window.innerHeight - r.top + 4) + "px";
+        menu.style.maxHeight = (r.top - 8) + "px";
+      }
+      btn.setAttribute("aria-expanded", "true");
+      document.addEventListener("pointerdown", outside, true);
+      document.addEventListener("keydown", onKey, true);
+      window.addEventListener("resize", close);
+      window.addEventListener("scroll", onScroll, true);
+      menu.querySelector("li").focus();
+    }
+    return btn;
+  }
+
+  // Asks for one value in a dialog: resolves to what check(text) makes of
+  // it, or null if cancelled. check returns an error message as { error }.
+  function askValue(title, label, note, input, check) {
+    return new Promise((resolve) => {
+      let value = null;
+      const body = modalBody(title);
+      const error = errorBox();
+      function submit() {
+        const got = check(input.value.trim());
+        if (got && got.error) { error.show(got.error); return; }
+        value = got;
+        closeModal();
+      }
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+      if (note) body.appendChild(el("div", { class: "sub", text: note }));
+      body.appendChild(field(label, input));
+      body.appendChild(error);
+      body.appendChild(modalActions([plainButton("Cancel", closeModal), primaryButton("OK", submit)]));
+      openModal(body, () => resolve(value));
+      input.focus();
+    });
+  }
+  function askNumber(title, label, note) {
+    return askValue(title, label, note, el("input", { type: "number", min: "1", step: "1" }), (text) => {
+      const n = parseInt(text, 10);
+      return n > 0 ? n : { error: "Enter a number above 0." };
+    });
+  }
+  function askText(title, label, note) {
+    return askValue(title, label, note, el("input", { type: "text" }), (text) => text || { error: "Enter something." });
+  }
+
   // Asks inline before running run(btn): the widget's frame is sandboxed, so
   // the browser's own confirm() does nothing there.
   function withConfirm(message, run) {
@@ -467,12 +563,9 @@
   // -- rooms ------------------------------------------------------------------------------------------
 
   // For what is about a room: the user chooses it, from the rooms the bridge
-  // knows them to be in or by its ID, address or link. p: {api, reload, render}.
-  // pick() asks for one (a promise of it, or null), card() is the section of
-  // Settings for one, which draw(room, card) fills, and action() is a request
-  // about the one chosen there.
+  // knows them to be in or by its ID, address or link. p: {api}. pick() asks
+  // for one: a promise of it, or null.
   function roomChooser(p) {
-    let chosen = null;
     const load = (ref) => p.api("/widget/api/room?room=" + encodeURIComponent(ref));
 
     function pick(title, note) {
@@ -519,37 +612,7 @@
       });
     }
 
-    function choose(note) {
-      return pick("Choose a room", note).then((room) => { if (room) { chosen = room; p.render(); } });
-    }
-
-    function action(path, body, btn) {
-      const room = chosen.room_id;
-      if (btn) btn.disabled = true;
-      return p.api(path, { method: "POST", body: Object.assign({ room_id: room }, body || {}) })
-        .then(() => {
-          toast("Done. The bot's answer is in that room.", true);
-          // It may be another kind of room now, or not the user's any more.
-          return load(room).then((r) => { chosen = r; }, () => { chosen = null; }).then(p.reload).catch(() => {});
-        })
-        .catch((e) => toast(e.message, false))
-        .finally(() => { if (btn) btn.disabled = false; });
-    }
-
-    function card(text, draw) {
-      const node = el("div", { class: "section" }, [el("h2", { text: "Rooms" }), el("div", { class: "sub", text: text })]);
-      if (chosen) {
-        node.appendChild(el("div", { class: "row" }, [
-          el("span", { class: "grow name", text: chosen.name || chosen.room_id }),
-          small(linkButton("Open", "https://matrix.to/#/" + encodeURIComponent(chosen.room_id))),
-        ]));
-        draw(chosen, node);
-      }
-      node.appendChild(el("div", { class: "row" }, [plainButton(chosen ? "Choose another room" : "Choose a room", () => choose())]));
-      return node;
-    }
-
-    return { pick: pick, action: action, card: card };
+    return { pick: pick };
   }
 
   // -- loading from elsewhere -----------------------------------------------------------------------
