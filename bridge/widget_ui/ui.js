@@ -144,7 +144,9 @@
 
   // A "..." button opening a short list of actions. Each item is
   // { label, run(btn), danger, confirm }: one with confirm asks first, beside
-  // the button. Returns null when no item is left, so a row can leave it out.
+  // the button if it is a question, in confirmDialog if it is one's
+  // { title, ... }. Returns null when no item is left, so a row can leave it
+  // out.
   function moreMenu(items, title) {
     const shown = items.filter(Boolean);
     if (!shown.length) return null;
@@ -175,7 +177,8 @@
     function pick(it) {
       close();
       btn.focus();
-      if (it.confirm) withConfirm(it.confirm, it.run)({ currentTarget: btn });
+      if (it.confirm && typeof it.confirm === "object") confirmDialog(it.confirm).then((yes) => { if (yes) it.run(btn); });
+      else if (it.confirm) withConfirm(it.confirm, it.run)({ currentTarget: btn });
       else it.run(btn);
     }
     function open() {
@@ -204,6 +207,21 @@
       menu.querySelector("li").focus();
     }
     return btn;
+  }
+
+  // Says in a dialog what an action will do, before it is done: for those
+  // that can't simply be taken back. c: { title, text, points (a list of
+  // what happens), button, danger }. Resolves to whether to go ahead.
+  function confirmDialog(c) {
+    return new Promise((resolve) => {
+      let yes = false;
+      const body = modalBody(c.title);
+      if (c.text) body.appendChild(el("div", { class: "sub", text: c.text }));
+      if (c.points && c.points.length) body.appendChild(el("ul", { class: "confirm-points" }, c.points.map((p) => el("li", { text: p }))));
+      const go = (c.danger ? dangerButton : primaryButton)(c.button || "Continue", () => { yes = true; closeModal(); });
+      body.appendChild(modalActions([plainButton("Cancel", closeModal), go]));
+      openModal(body, () => resolve(yes));
+    });
   }
 
   // Asks for one value in a dialog: resolves to what check(text) makes of

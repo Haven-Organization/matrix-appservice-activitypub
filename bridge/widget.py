@@ -3665,11 +3665,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (row.kind === "profile") {
       return moreMenu([
         replace(REPLACE_ROOM),
-        { label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, reload) },
-        { label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
+        { label: "Unlink profile", danger: true, confirm: unlinkProfile(info.identity), run: (btn) => roomAction("/widget/api/unlink_profile", info.room_id, null, btn, reload) },
+        { label: "Delete profile", danger: true, confirm: deleteProfile(info.identity), run: (btn) => roomAction("/widget/api/delete_profile", info.room_id, null, btn, reload) },
       ], row.label + " actions");
     }
-    if (row.kind === "notifications") return moreMenu([replace("Create a fresh notifications room and retire this one? The bot asks you to confirm in the room.")], row.label + " actions");
+    if (row.kind === "notifications") return moreMenu([replace(REPLACE_NOTIFICATIONS)], row.label + " actions");
     return null;
   }
 
@@ -4794,11 +4794,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (it.kind === "Profile") {
       items = [replace];
       if (it.owner_matrix_id === ctx.matrix_user_id) {
-        items.push({ label: "Unlink profile", danger: true, confirm: UNLINK_PROFILE, run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
-        items.push({ label: "Delete profile", danger: true, confirm: DELETE_PROFILE, run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
+        items.push({ label: "Unlink profile", danger: true, confirm: unlinkProfile(it.maps_to), run: (btn) => roomAction("/widget/api/unlink_profile", id, null, btn) });
+        items.push({ label: "Delete profile", danger: true, confirm: deleteProfile(it.maps_to), run: (btn) => roomAction("/widget/api/delete_profile", id, null, btn) });
       }
     } else if (it.kind === "Remote User Room") items = backfillItems(id).concat([replace]);
-    else if (it.kind === "DM" || it.kind === "Chat" || it.kind === "Notifications") items = [replace];
+    else if (it.kind === "Notifications") items = [Object.assign({}, replace, { confirm: REPLACE_NOTIFICATIONS })];
+    else if (it.kind === "DM" || it.kind === "Chat") items = [replace];
     else if (it.kind === "Personal Space" && it.owner_matrix_id) items = [replaceSpace("/widget/api/admin/replace_space", { user: it.owner_matrix_id })];
     return moreMenu([{ label: "Invite me", run: (btn) => {
       btn.disabled = true;
@@ -5027,7 +5028,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
   // A space has no timeline for the bot to ask in, so this asks here.
   function replaceSpace(path, body, after) {
-    return { label: "Replace space", confirm: "Create a fresh space with the same rooms in it, and retire this one?", run: (btn) => {
+    return { label: "Replace space", confirm: { title: "Replace this space?", button: "Replace space", points: [
+      "A new space is made, and every room in this one is moved into it, in the same order.",
+      "This space is emptied and marked as replaced. The rooms themselves don't change.",
+      "You're invited to the new space: accept the invite to see it.",
+    ] }, run: (btn) => {
       btn.disabled = true;
       return api(path, { method: "POST", body: body })
         .then(() => { toast("Done. Accept the invite to the new space.", true); if (after) after(); })
@@ -5035,9 +5040,36 @@ _PAGE = Page(build_page(r"""<!doctype html>
         .finally(() => { btn.disabled = false; });
     } };
   }
-  const REPLACE_ROOM = "Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.";
-  const UNLINK_PROFILE = "Detach this room from its identity? It can be relinked later. The bot asks you to confirm in the room.";
-  const DELETE_PROFILE = "Permanently delete this fediverse identity and notify its followers? This cannot be undone. The bot asks you to confirm in the room.";
+  // What each of these does, said before it is done (see confirmDialog).
+  const ASKS_IN_ROOM = "The bot then asks you to confirm in the room. Nothing happens until you do.";
+  const REPLACE_ROOM = { title: "Replace this room?", button: "Replace room", danger: true, text: "A new room takes this one's place. Nothing changes on the fediverse.", points: [
+    "A new room is made for the same purpose, set up the way the bridge sets rooms up now, and linked to this one.",
+    "This room is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Nobody is removed from it, and its history stays.",
+    "For a Profile Room or an account's room, the other people of this server in it are invited to the new one too.",
+    ASKS_IN_ROOM,
+  ] };
+  const REPLACE_NOTIFICATIONS = { title: "Replace your Notifications room?", button: "Replace room", danger: true, points: [
+    "A new Notifications room is made, and the bot's notifications go there from then on.",
+    "This one is closed off (tombstoned) and renamed to end in \"(Replaced\" and the date. Its history stays.",
+    ASKS_IN_ROOM,
+  ] };
+  function unlinkProfile(who) {
+    return { title: "Unlink " + (who || "this identity") + " from its Profile Room?", button: "Unlink", danger: true, points: [
+      "Nothing posted in the room is published any more.",
+      "Anyone with enough power in the room could then make it a different identity's Profile Room.",
+      "The identity keeps its followers, follows and keys, and nothing is sent to the fediverse. You can link it to a room again later.",
+      ASKS_IN_ROOM,
+    ] };
+  }
+  function deleteProfile(who) {
+    return { title: "Delete " + (who || "this identity") + "?", button: "Delete identity", danger: true, text: "This can't be undone.", points: [
+      "Every follower's instance is told the account is deleted.",
+      "Its keys, followers and follows are erased for good.",
+      "You're removed from the other rooms the bridge made for it, and from your space if it's your last identity.",
+      "The Profile Room stays, renamed to end in \"(Deleted)\", for you to leave when you like.",
+      "The bot lists all of this in the room and asks you to confirm there. Nothing happens until you do.",
+    ] };
+  }
 
   async function loadContext() {
     const first = !ctx;
