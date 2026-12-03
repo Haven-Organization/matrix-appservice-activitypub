@@ -1303,6 +1303,16 @@ async def _build_post_view(
     )
 
 
+# How many posts of one profile page are built at once (see
+# _build_profile_post_views): each holds a database connection now and then.
+_POST_VIEW_CONCURRENCY = asyncio.Semaphore(6)
+
+
+async def _build_post_view_limited(request: Request, federated: FederatedEvent, matrix_event: dict) -> "PostView | None":
+    async with _POST_VIEW_CONCURRENCY:
+        return await _build_post_view(request, federated, matrix_event=matrix_event)
+
+
 async def _build_profile_post_views(
     request: Request, record, *, from_token: str | None = None
 ) -> tuple[list[PostView], str | None]:
@@ -1352,6 +1362,7 @@ async def _build_profile_post_views(
             break
 
         chunk = history.get("chunk", [])
+        found: list[tuple[FederatedEvent, dict]] = []
         for matrix_event in chunk:
             if matrix_event.get("type") != "m.room.message" or matrix_event.get("sender") != record.matrix_user_id:
                 continue
@@ -1372,9 +1383,11 @@ async def _build_profile_post_views(
                 # unaffected by this filter) -- just not listed here as if
                 # each were its own fresh post.
                 continue
-            view = await _build_post_view(request, federated, matrix_event=matrix_event)
-            if view is not None:
-                posts.append(view)
+            found.append((federated, matrix_event))
+        # Each post takes a handful of homeserver and database lookups:
+        # a few at a time, in the batch's order.
+        views = await asyncio.gather(*(_build_post_view_limited(request, f, e) for f, e in found))
+        posts.extend(view for view in views if view is not None)
 
         end_token = history.get("end")
         # This batch was empty, or Synapse's own cursor stopped advancing --

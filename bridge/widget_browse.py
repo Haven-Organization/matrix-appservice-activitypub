@@ -1798,15 +1798,15 @@ async def _fetch_local_actor_profile_page(
     past_room_ids = await repository.get_profile_room_history(record.username)
     room_ids = [record.room_id] + [r for r in past_room_ids if r != record.room_id]
 
+    # Rooms whose history was exhausted on an earlier page aren't read again.
+    wanted = [r for r in room_ids if not (r in cursor_map and cursor_map[r] is None)]
+    pages = await asyncio.gather(*(
+        _build_profile_post_views(request, dataclasses.replace(record, room_id=room_id), from_token=cursor_map.get(room_id))
+        for room_id in wanted
+    ))
     views = []
     next_cursor_map: dict[str, str] = {}
-    for room_id in room_ids:
-        if room_id in cursor_map and cursor_map[room_id] is None:
-            continue  # this room's own history was already exhausted on an earlier page
-        room_record = dataclasses.replace(record, room_id=room_id)
-        room_posts, next_token = await _build_profile_post_views(
-            request, room_record, from_token=cursor_map.get(room_id)
-        )
+    for room_id, (room_posts, next_token) in zip(wanted, pages):
         views.extend(room_posts)
         if next_token:
             next_cursor_map[room_id] = next_token
