@@ -240,6 +240,7 @@ async def _update_member_events(synapse: SynapseClient, mxid: str, changes: dict
 async def set_ghost_profile(
     http_client: httpx.AsyncClient, synapse: SynapseClient, repository: ActorRepository, config,
     *, actor_id: str, mxid: str, display_name: str | None = None, avatar_mxc: str | None = None, tag: list[dict] | None = None,
+    new: bool = False,
 ) -> str | None:
     """Set what changed of a ghost's profile (None: unchanged): its
     displayname, with its MSC4589 formatted version where that's on (or
@@ -251,7 +252,12 @@ async def set_ghost_profile(
     join hook then has to put back ("made no changes"). With MSC4069
     (``bridge.use_msc4069_inhibit_propagation``) a room gets one event:
     written here, complete, for a ghost with a formatted displayname;
-    otherwise Synapse's copy of the last write, which has both."""
+    otherwise Synapse's copy of the last write, which has both.
+
+    ``new``: the ghost has no recorded profile yet. If it's in no rooms,
+    there's nothing to copy, and (with MSC4069) Synapse is told not to: it
+    copies in the background, so it would also rewrite the member event of
+    a room the ghost joins a moment later ("made no changes")."""
     formatting = config.bridge.use_msc4589_formatted_displayname
     msc4069 = config.bridge.use_msc4069_inhibit_propagation
     formatted_body = None
@@ -268,6 +274,11 @@ async def set_ghost_profile(
                 pass
     update_formatted = bool(display_name) and (formatted_body is not None or had_formatted)
     inhibit = msc4069 and (update_formatted or had_formatted)
+    if new and msc4069 and not inhibit:
+        try:
+            inhibit = not await synapse.get_joined_rooms(mxid)
+        except SynapseError:
+            pass
     # Not copied yet: the avatar's copy right after this has the name too.
     name_waits = msc4069 and bool(display_name) and bool(avatar_mxc)
     if display_name:
@@ -302,6 +313,25 @@ async def set_ghost_profile(
     if changes:
         await _update_member_events(synapse, mxid, changes)
     return formatted_body
+
+
+async def join_content(synapse: SynapseClient, config, mxid: str) -> dict:
+    """What a ghost's join event should contain besides what the homeserver
+    fills in: its MSC4589 formatted displayname, if it has one. Synapse puts
+    a join request's body in the event, so the ghost's name is complete from
+    the start; on a homeserver that doesn't,
+    ``maybe_add_formatted_displayname_on_join`` adds it afterwards."""
+    if (
+        not config.bridge.use_msc4589_formatted_displayname
+        or not mxid.startswith(f"@{config.appservice.user_prefix}")
+        or not mxid.endswith(f":{config.synapse.server_name}")
+    ):
+        return {}
+    try:
+        formatted = (await synapse.get_profile(mxid)).get(FORMATTED_DISPLAYNAME_FIELD)
+    except SynapseError:
+        return {}
+    return {FORMATTED_DISPLAYNAME_FIELD: formatted} if formatted else {}
 
 
 async def maybe_add_formatted_displayname_on_join(synapse: SynapseClient, config, event: dict) -> None:
@@ -440,7 +470,6 @@ async def sync_ghost_profile(
     except SynapseError as exc:
         if exc.errcode != "M_USER_IN_USE":
             raise
-    await join_ghost_to_backstage_space(synapse, repository, config, mxid)
 
     cached = await repository.get_ghost_profile(actor_id)
     cached_display_name = cached.display_name if cached else None
@@ -457,7 +486,11 @@ async def sync_ghost_profile(
         formatted_body = await set_ghost_profile(
             http_client, synapse, repository, config, actor_id=actor_id, mxid=mxid,
             display_name=display_name if name_changed else None, avatar_mxc=avatar_mxc, tag=tag,
+            new=cached is None,
         )
+    # After the profile, so a new ghost's first joins already have its name
+    # and avatar, and the homeserver isn't still copying them into its rooms.
+    await join_ghost_to_backstage_space(synapse, repository, config, mxid)
     if name_changed:
         # The Remote User Room's name follows the ghost's displayname, with
         # its formatted version (MSC4591) when there is one, in one event:

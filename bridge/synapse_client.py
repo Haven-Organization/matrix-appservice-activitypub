@@ -14,6 +14,7 @@ bridge handlers that call these methods.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -81,6 +82,8 @@ class SynapseClient:
         # Fetched once and cached (a running homeserver's own configured
         # default doesn't change) -- see _resolve_room_version_for_creation.
         self._default_room_version: str | None = None
+        # Extra content for a user's join event (see bridge.ghosts.join_content).
+        self.join_content: Callable[[str], Awaitable[dict[str, Any]]] | None = None
 
     def set_timeout(self, timeout: float) -> None:
         """Change the request timeout of the live client (a
@@ -478,10 +481,12 @@ class SynapseClient:
                 member = {}  # not in the room (or can't see it): join
             if member.get("membership") == "join":
                 return room_id_or_alias
+        extra = await self.join_content(as_user_id) if as_user_id and self.join_content else {}
         result = await self._request(
             "POST",
             f"/_matrix/client/v3/join/{room_id_or_alias}",
             token=self._as_token,
+            json_body=extra or None,
             as_user_id=as_user_id,
         )
         return result["room_id"]

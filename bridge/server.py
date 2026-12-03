@@ -27,7 +27,7 @@ from bridge.appservice_routes import router as appservice_router
 from bridge.bridge_settings import apply_runtime_settings, effective_config
 from bridge.commands import configure_command_prefix
 from bridge.config import BridgeConfig, ConfigError
-from bridge.ghosts import sync_bot_profile
+from bridge.ghosts import join_content, sync_bot_profile
 from bridge.outage_recovery import outage_recovery_loop
 from bridge.repository import ActorRepository
 from bridge.safe_network import outbound_client
@@ -178,6 +178,8 @@ def create_app(
             admin_token=config.synapse.admin_token,
             timeout=config.federation.request_timeout,
         )
+        # app.state.config is read at each join, for live settings changes.
+        app.state.synapse.join_content = lambda mxid: join_content(app.state.synapse, app.state.config, mxid)
         await _wait_for_synapse_ready(app.state.synapse, config.synapse.base_url)
         # The HTTP clients, key cache and log level above were set up from
         # config.yaml; apply any stored overrides to them now.
