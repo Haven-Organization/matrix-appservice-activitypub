@@ -671,10 +671,11 @@ async def widget_recovery_rooms(request: Request) -> JSONResponse:
             return {"room_id": room_id, "status": "rejoin"}
         return {"room_id": room_id, "status": "open" if matrix_user_id in members else "rejoin"}
 
-    return JSONResponse(
-        {kind: await status_for(kind) for kind in _RECOVERY_ROOM_KINDS},
-        headers={"Cache-Control": "no-store"},
-    )
+    out = {kind: await status_for(kind) for kind in _RECOVERY_ROOM_KINDS}
+    active = await request.app.state.repository.get_active_local_actor(matrix_user_id)
+    if active is not None:
+        out["profile"]["identity"] = f"@{active.username}@{request.app.state.config.bridge.domain}"
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/widget/api/rejoin_room")
@@ -3676,7 +3677,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Room recovery" }),
-      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. More is under each one's …" }),
+      el("div", { class: "sub", text: "Locked out of one of these? Re-invite yourself. Each one's … menu has advanced options for managing it." }),
       list,
     ]));
 
@@ -3687,6 +3688,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           const info = data[row.kind] || { room_id: null, status: "not_created" };
           const meta = el("div", { class: "meta" }, [
             el("div", { class: "name", text: row.label }),
+            info.identity ? el("div", { class: "note", text: "For " + info.identity }) : null,
             info.room_id ? el("div", { class: "mono muted", text: info.room_id }) : null,
           ]);
           let actionBtn;
