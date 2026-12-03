@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import html
 import re
 from pathlib import Path
 
@@ -52,13 +53,36 @@ _POLICY = "; ".join((
 )).format(theme=base64.b64encode(hashlib.sha256(_THEME_JS.encode()).digest()).decode())
 
 
+def _icons() -> dict[str, list[tuple[str, bool]]]:
+    """``icons.js``'s icons: name to [(path, evenodd)]."""
+    text = (_DIR / "icons.js").read_text(encoding="utf-8")
+    return {name: [(d, bool(odd)) for d, odd in re.findall(r'\["([^"]+)"(?:,\s*(1))?\]', body)]
+            for name, body in re.findall(r'^\s*"([\w-]+)":\s*\[(.*)\],?\s*$', text, re.MULTILINE)}
+
+
+def nav_html(items: list[tuple[str, str]]) -> str:
+    """The sidebar's sections, (icon, label) each, drawn as the page's
+    script draws them (``navItem``) with the first one current. They show
+    before the script has loaded, which then draws them anew."""
+    icons = _icons()
+    out = []
+    for i, (name, label) in enumerate(items):
+        paths = "".join(f'<path d="{html.escape(d)}"' + (' fill-rule="evenodd" clip-rule="evenodd"' if odd else "") + "></path>"
+                        for d, odd in icons.get(name, []))
+        out.append(f'<button class="nav-item{" active" if i == 0 else ""}" type="button" title="{html.escape(label)}"'
+                   + (' aria-current="page"' if i == 0 else "")
+                   + f'><span class="icon"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{paths}</svg></span>'
+                   + f'<span class="label">{html.escape(label)}</span></button>')
+    return "".join(out)
+
+
 class Page:
     """A page from ``build_page``, with its styles and script as files of
     their own. Each is named after its content, so a browser keeps it until
     it changes, while the page that names them (a couple of kB) is never
     kept: a client's webview would go on showing it after an update."""
 
-    def __init__(self, html: str) -> None:
+    def __init__(self, html: str, nav: list[tuple[str, str]] = ()) -> None:
         style = re.search(r"<style>\n(.*?)</style>", html, re.DOTALL)
         script = re.search(r"<script>\n(.*?)</script>\s*</body>", html, re.DOTALL)
         if style is None or script is None:
@@ -66,6 +90,10 @@ class Page:
         self._files: dict[str, tuple[str, bytes, bytes]] = {}
         self.css = self._add("css", "text/css", style.group(1))
         self.js = self._add("js", "text/javascript", script.group(1))
+        if nav:
+            html = html.replace('<div id="sidebar-nav"></div>', f'<div id="sidebar-nav">{nav_html(list(nav))}</div>', 1)
+            style = re.search(r"<style>\n(.*?)</style>", html, re.DOTALL)
+            script = re.search(r"<script>\n(.*?)</script>\s*</body>", html, re.DOTALL)
         self.html = (
             html[: style.start()]
             + f"<script>{_THEME_JS}</script>\n"

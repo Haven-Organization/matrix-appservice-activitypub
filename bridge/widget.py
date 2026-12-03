@@ -5036,4 +5036,5 @@ _PAGE = Page(build_page(r"""<!doctype html>
 </script>
 </body>
 </html>
-""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")))
+""").replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")),
+             nav=[("public", "Home"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
