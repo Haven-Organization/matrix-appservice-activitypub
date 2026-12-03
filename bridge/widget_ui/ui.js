@@ -557,14 +557,16 @@
   // Asks before the page loads posts straight from sources (host names).
   // The answer is kept in this browser with "Don't ask again", otherwise
   // while the widget stays open. The object this returns has ask(sources)
-  // (a promise of true or false), choice(sources) (true, false or null),
+  // (a promise of true or false; closing the dialog without answering fails
+  // it, as does asking again, unless that is ask(sources, true), from a
+  // button: see loadFailed), choice(sources) (true, false or null),
   // choose(sources, allowed) for a setting, and answered() (what was said
   // of each so far).
   // Where several are asked about, each can be unticked, and onskip(sources)
   // is told of those: they aren't to be used at all. none: {title, text} for
   // when every one is.
   function sourcePermission(storageKey, title, explanation, declineLabel, onskip, none) {
-    const session = {};
+    const session = {}, closed = new Set(); // closed: the dialog was, without an answer
     let asking = Promise.resolve();
     function saved() { const all = recall(storageKey); return all && typeof all === "object" ? all : {}; }
     function choice(sources) {
@@ -581,7 +583,7 @@
       const wanted = sources.filter((s) => choice([s]) === null);
       const choosable = !!onskip && wanted.length > 1;
       return new Promise((resolve) => {
-        let allowed = false, skipped = [];
+        let allowed = false, answered = false, skipped = [];
         const body = modalBody(title);
         const heading = body.querySelector("h2");
         const said = typeof explanation === "function" ? explanation() : explanation;
@@ -602,23 +604,35 @@
         }
         function answer(yes) {
           allowed = yes;
+          answered = true;
           skipped = unticked();
           if (again.input.checked) choose(wanted.filter((s) => !skipped.includes(s)), yes);
           closeModal();
         }
         update();
         openModal(body, () => {
+          if (!answered) { wanted.forEach((s) => closed.add(s)); resolve(false); return; }
           wanted.forEach((s) => { if (!skipped.includes(s)) session[s] = allowed; });
           if (skipped.length) onskip(skipped);
-          resolve(allowed);
+          resolve(true);
         });
       });
     }
+    function undecided(sources) {
+      const e = new Error("Choose where to load posts from.");
+      e.undecided = true;
+      e.answered = () => !sources.some((s) => choice([s]) === null);
+      e.reopen = () => sources.forEach((s) => closed.delete(s));
+      return e;
+    }
     // One question at a time; whoever asks meanwhile gets its answer.
-    function ask(sources) {
-      const result = asking.then(() => {
+    function ask(sources, again) {
+      const result = asking.then(async () => {
         const known = choice(sources);
-        return known === null ? prompt(sources).then(() => choice(sources) === true) : known;
+        if (known !== null) return known;
+        if (again) sources.forEach((s) => closed.delete(s));
+        if (sources.some((s) => choice([s]) === null && closed.has(s)) || !(await prompt(sources))) throw undecided(sources);
+        return choice(sources) === true;
       });
       asking = result.catch(() => {});
       return result;
@@ -807,18 +821,30 @@
   async function loadPage(load) {
     const started = Date.now();
     try { return await load(); } catch (e) {
-      if (Date.now() - started > 5000) throw e;
+      if (e.undecided || Date.now() - started > 5000) throw e;
       await new Promise((resolve) => setTimeout(resolve, 1500));
       return load();
     }
   }
 
-  // Ends a list whose next page didn't load.
-  function loadFailed(message, retry) {
+  // Ends a list whose next page didn't load, or stands for what didn't: for
+  // want of an answer (sourcePermission), with a button that asks again.
+  function loadFailed(problem, retry) {
+    if (problem && problem.undecided) {
+      return el("div", { class: "placeholder" }, [
+        el("div", { class: "sub", text: problem.message }),
+        primaryButton("Choose", () => { problem.reopen(); retry(); }),
+      ]);
+    }
     return el("div", { class: "placeholder" }, [
-      el("div", { class: "sub", text: message || "Couldn't load posts." }),
+      el("div", { class: "sub", text: (problem && problem.message) || "Couldn't load posts." }),
       plainButton("Try again", retry),
     ]);
+  }
+
+  // The same for a page of one thing, where trying again is going back.
+  function pageFailed(problem, fallback, retry) {
+    return problem && problem.undecided ? loadFailed(problem, retry) : loadingNote((problem && problem.message) || fallback);
   }
 
   function skeletonCard() {

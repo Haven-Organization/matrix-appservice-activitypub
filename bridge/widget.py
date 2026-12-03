@@ -2893,7 +2893,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
             ]),
           ]));
         });
-      } catch (err) { toast(err.message, false); }
+      } catch (err) { if (err.undecided) searchResults.appendChild(loadFailed(err, runSearchOrImport)); else toast(err.message, false); }
     }
     // One box, two jobs: a handle or name looks accounts up, a pasted link
     // opens that post.
@@ -2992,6 +2992,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
     function renderFeedList() { syncChildren(feed, feedNodes()); }
     refreshHome = renderFeedList;
     function retryLoad() { state.failed = null; loadMore(); }
+    // Answered meanwhile, in Settings.
+    if (state.failed && state.failed.undecided && state.failed.answered()) state.failed = null;
 
     async function loadMore() {
       if (state.loading || state.done || state.failed) return;
@@ -3040,7 +3042,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         // empty (confirmed live 2026-10-25). Not "done" either: one failed
         // page would end the feed for good. The list ends with the reason
         // and a Try again button instead.
-        state.failed = e.message || "Couldn't load posts.";
+        state.failed = e;
       } finally {
         state.loading = false;
         if (state === homeState) refreshHome();
@@ -3102,7 +3104,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           done = !cursor;
         })
         .catch((e) => {
-          failure = loadFailed(e.message, () => loadMorePosts(true));
+          failure = loadFailed(e, () => loadMorePosts(true));
           feed.appendChild(failure);
         })
         .finally(() => { loading = false; });
@@ -3345,9 +3347,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
         return refresh();
       });
     }
-    (view.local ? refresh().catch((e) => { if (actorId || !view.handle) throw e; view.local = null; return resolveThenRefresh(); }) : actorId ? refresh() : resolveThenRefresh()).catch(() => {
+    (view.local ? refresh().catch((e) => { if (e.undecided || actorId || !view.handle) throw e; view.local = null; return resolveThenRefresh(); }) : actorId ? refresh() : resolveThenRefresh()).catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote("Couldn't load that profile."));
+      content.appendChild(e.undecided ? loadFailed(e, render) : loadingNote("Couldn't load that profile."));
     });
   }
 
@@ -3396,7 +3398,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       }))));
     }).catch((e) => {
       content.innerHTML = "";
-      content.appendChild(loadingNote(e.message || "Couldn't load that thread."));
+      content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
     });
   }
 
@@ -3488,7 +3490,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // in a popup instead, reusing startOAuthLogin/openPasswordLoginForm
   // verbatim rather than a second, parallel sign-in implementation.
   async function openSignInModal(domain, onDone) {
-    if (isDomain(domain) && domain !== known().domain && permission.choice([domain]) === null) await permission.ask([domain]);
+    if (isDomain(domain) && domain !== known().domain && permission.choice([domain]) === null) {
+      try { await permission.ask([domain], true); } catch (e) { return; } // closed without an answer
+    }
     const body = modalBody("Sign in to " + domain);
     if (signsInDirectly(domain)) body.appendChild(el("div", { class: "sub", text: "You'll be signed in from this browser only: the bridge never sees the token." }));
     body.appendChild(modalActions([
