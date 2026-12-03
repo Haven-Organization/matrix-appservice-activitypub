@@ -496,7 +496,8 @@
         let allowed = false, skipped = [];
         const body = modalBody(title);
         const heading = body.querySelector("h2");
-        const text = el("div", { class: "sub", text: explanation });
+        const said = typeof explanation === "function" ? explanation() : explanation;
+        const text = el("div", { class: "sub", text: said });
         const rows = wanted.map((s) => choosable ? checkRow(s, true, update) : el("div", { class: "list-item" }, [el("span", { class: "name", text: s })]));
         const again = checkRow("Don't ask again", false);
         const actions = modalActions([]);
@@ -505,10 +506,10 @@
         function update() {
           const nothing = choosable && unticked().length === wanted.length;
           heading.textContent = nothing ? none.title : title;
-          text.textContent = nothing ? none.text : explanation + (choosable ? " Untick any you don't want to use." : "");
+          text.textContent = nothing ? none.text : said + (choosable ? " Untick any you don't want to use." : "");
           again.classList.toggle("hidden", nothing);
           actions.replaceChildren(...(nothing ? [primaryButton("Continue", () => answer(false))] : [
-            plainButton(declineLabel, () => answer(false)), primaryButton("Load directly", () => answer(true)),
+            plainButton(typeof declineLabel === "function" ? declineLabel() : declineLabel, () => answer(false)), primaryButton("Load directly", () => answer(true)),
           ]));
         }
         function answer(yes) {

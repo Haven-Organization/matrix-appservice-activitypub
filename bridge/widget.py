@@ -109,6 +109,7 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
+from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, rooms_of
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
@@ -125,6 +126,18 @@ _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
 ))
 
 
+async def _tier(request: Request, user: str) -> str | None:
+    """What a third party has been granted, if anything."""
+    if not request.app.state.config.bridge.third_party_access:
+        return None
+    return await resolve_third_party_tier(request.app.state.repository, mxid=user, homeserver=homeserver_of(user))
+
+
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    return auth[len("bearer "):].strip() if auth.lower().startswith("bearer ") else ""
+
+
 async def require_grant(request: Request) -> None:
     """Every action here is one a command does, so it is for whom the
     command is: a user of this homeserver, or a third party with a grant
@@ -133,16 +146,14 @@ async def require_grant(request: Request) -> None:
     path = request.url.path
     if request.method in ("GET", "HEAD", "OPTIONS") or path.startswith(_OPEN_TO_ALL):
         return
-    entry = _sessions.get(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    entry = _sessions.get(_bearer(request))
     if entry is None:
         return  # refused by the route itself
     user, config = entry[0], request.app.state.config
     # Taking an identity down is always up to its owner.
     if homeserver_of(user) == config.synapse.server_name or path == "/widget/api/delete_profile":
         return
-    tier = None
-    if config.bridge.third_party_access:
-        tier = await resolve_third_party_tier(request.app.state.repository, mxid=user, homeserver=homeserver_of(user))
+    tier = await _tier(request, user)
     if tier is None:
         raise HTTPException(403, f"This is only for users of {config.synapse.server_name}.")
     if tier != "full" and path not in _SHADOW_TIER:
@@ -160,9 +171,11 @@ async def require_room(request: Request) -> None:
     are shown, and the bot answers there. None at all is fine, except for
     what is about one."""
     request.state.in_room = False
-    entry = _sessions.get(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    entry = _sessions.get(_bearer(request))
     if entry is None:
         return  # refused by whatever needs a session
+    if _bearer(request) in _outsiders:
+        widget_outsiders.check(request, entry[0])
     await needs_room(request, _ROOM_ACTIONS)
     config = request.app.state.config
     bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
@@ -195,8 +208,20 @@ _SESSION_TTL_SECONDS = 3600
 _sessions: dict[str, tuple[str, float]] = {}  # session_id -> (matrix_user_id, expires_at)
 
 
-def _new_session(matrix_user_id: str) -> str:
+# Sessions of outsiders: users of other homeservers without a grant.
+_outsiders: set[str] = set()
+
+
+def _new_session(matrix_user_id: str, *, outsider: bool = False) -> str:
+    now = time.monotonic()
+    for old in [s for s, entry in _sessions.items() if entry[1] < now]:
+        del _sessions[old]
+    _outsiders.intersection_update(_sessions)
+    if outsider and len(_outsiders) >= widget_outsiders.MAX_SESSIONS:
+        raise HTTPException(429, "Too many users of other homeservers are signed in right now. Try again later.")
     session_id = secrets.token_urlsafe(32)
+    if outsider:
+        _outsiders.add(session_id)
     _sessions[session_id] = (matrix_user_id, time.monotonic() + _SESSION_TTL_SECONDS)
     return session_id
 
@@ -213,6 +238,8 @@ def _session_user(request: Request) -> str:
     if time.monotonic() > expires_at:
         del _sessions[session_id]
         raise HTTPException(401, "Session expired -- re-authenticate.")
+    if session_id in _outsiders:
+        widget_outsiders.check(request, matrix_user_id)
     limit(request, matrix_user_id)
     asked_by(matrix_user_id)
     return matrix_user_id
@@ -230,19 +257,19 @@ async def widget_session(request: Request) -> JSONResponse:
         raise HTTPException(400, "access_token and matrix_server_name are required")
 
     config = request.app.state.config
-    if matrix_server_name != config.synapse.server_name:
-        # This widget is only ever registered in rooms on our own
-        # homeserver -- a token vouching for some other server would mean
-        # either a misconfigured client or something actively suspicious.
-        # No real federation lookup is even attempted for it.
+    outsider = False
+    if matrix_server_name == config.synapse.server_name:
+        matrix_user_id = await request.app.state.synapse.verify_openid_token(access_token)
+        if matrix_user_id is None or homeserver_of(matrix_user_id) != config.synapse.server_name:
+            raise HTTPException(403, "Could not verify your identity with the homeserver.")
+    elif config.bridge.widget_other_homeservers:
+        matrix_user_id = await widget_outsiders.verify(request, matrix_server_name, access_token)
+        outsider = await _tier(request, matrix_user_id) is None
+    else:
         raise HTTPException(403, "This widget only works for accounts on this homeserver.")
 
-    matrix_user_id = await request.app.state.synapse.verify_openid_token(access_token)
-    if matrix_user_id is None:
-        raise HTTPException(403, "Could not verify your identity with the homeserver.")
-
-    session_id = _new_session(matrix_user_id)
-    return JSONResponse({"session_id": session_id, "matrix_user_id": matrix_user_id})
+    session_id = _new_session(matrix_user_id, outsider=outsider)
+    return JSONResponse({"session_id": session_id, "matrix_user_id": matrix_user_id, "outsider": outsider})
 
 
 async def _default_profile(request: Request, user: str) -> dict[str, Any]:
@@ -250,12 +277,11 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     ``access`` is "eligible", "shadow" (a third party whose grant doesn't
     include a profile) or "none"."""
     config = request.app.state.config
-    repository = request.app.state.repository
     server = homeserver_of(user)
     third_party = server != config.synapse.server_name
     access = "eligible"
     if third_party:
-        tier = await resolve_third_party_tier(repository, mxid=user, homeserver=server) if config.bridge.third_party_access else None
+        tier = await _tier(request, user)
         access = {"full": "eligible", "shadow": "shadow"}.get(tier or "", "none")
     localpart = user.lstrip("@").split(":", 1)[0]
     # Someone who can't have one here would have one on their own server.
@@ -263,10 +289,12 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
         f"@{localpart}@{server}" if access == "none"
         else f"@{default_actor_username(user, is_third_party=third_party)}@{config.bridge.domain}"
     )
-    try:
-        name = (await request.app.state.synapse.get_profile(user)).get("displayname")
-    except SynapseError:
-        name = None
+    name = None
+    if access != "none":  # no asking other homeservers for those who only browse
+        try:
+            name = (await request.app.state.synapse.get_profile(user)).get("displayname")
+        except SynapseError:
+            pass
     return {
         "access": access, "handle": handle, "display_name": name or localpart,
         "custom": access == "eligible" and config.bridge.custom_identities_enabled,
@@ -287,7 +315,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
     base = config.bridge.public_base_url
 
     own_actor = await repository.get_local_actor_by_matrix_id(matrix_user_id)
-    is_admin = await _is_matrix_admin(request, matrix_user_id)
+    is_admin = _bearer(request) not in _outsiders and await _is_matrix_admin(request, matrix_user_id)
 
     room: dict[str, Any] = {"kind": "unmanaged" if room_id else "none"}
 
@@ -2034,6 +2062,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // -- bridge backend API -----------------------------------------------
 
   let sessionId = null;
+  // Someone of another homeserver without a grant here: the bridge loads
+  // nothing for them, so only these are asked of it.
+  let outsider = false;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|direct_login\/)/;
 
   // Establishes (or re-establishes) this widget's own session with the
   // bridge backend -- the same OpenID handshake start() runs at launch,
@@ -2045,7 +2077,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
-    sessionId = session.session_id;
+    sessionId = session.session_id; outsider = !!session.outsider;
   }
 
   // Shared across every concurrent 401 so a burst of calls failing at
@@ -2066,6 +2098,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
@@ -2442,8 +2475,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // -- where posts come from: the instance itself if the user allows it, or else the bridge --
 
   const permission = sourcePermission("fediverse-bridge-sources", "Load posts straight from these instances?",
-    "Their posts, threads and profiles can come straight from the instances below. Each then sees your IP address, as they already do for the pictures and videos you see. Otherwise this bridge's server loads them for you.",
-    "Use this server",
+    () => "Their posts, threads and profiles can come straight from the instances below. Each then sees your IP address, as they already do for the pictures and videos you see. " + (outsider ? "They can't be shown here otherwise." : "Otherwise this bridge's server loads them for you."),
+    () => outsider ? "Don't load" : "Use this server",
     (skipped) => { skipped.forEach((d) => instances.set(d, false)); if (refreshHomeMenu) refreshHomeMenu(); },
     { title: "Continue without any?", text: "None of these instances will be used. You can switch them back on in the list on Home, or add the ones you want there with Add instance." });
 
@@ -2478,9 +2511,13 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const viaBridge = await bridgeLoginDomains();
     const able = others.filter((d) => browserLogins.token(d) || !viaBridge.includes(d));
     const unanswered = able.filter((d) => permission.choice([d]) === null);
-    if (unanswered.length) await permission.ask(unanswered);
+    if (unanswered.length) {
+      await signedIn(); // what is asked depends on who they are
+      await permission.ask(unanswered);
+    }
     return able.filter((d) => permission.choice([d]) === true);
   }
+  async function signedIn() { if (!sessionId && signIn) await signIn.done.catch(() => {}); }
   const bridgeSoftware = (domain) => api("/widget/api/browse/software?domain=" + encodeURIComponent(domain));
 
   // {supported, needs_login, posts, next_max_id}; throws DirectFailure.
@@ -2517,6 +2554,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const out = { supported: false, none: !wanted.length, needs_login_domains: [], timed_out_domains: [], posts: [], next: {} };
     async function viaBridge(domains) {
       if (!domains.length) return;
+      await signedIn();
+      if (outsider) {
+        if (!own.length) throw new Error("This server doesn't load posts for users of other homeservers. Allow loading from instances in Settings.");
+        out.timed_out_domains.push(...domains.filter((d) => own.includes(d)));
+        return;
+      }
       const data = await api("/widget/api/browse/home?domains=" + encodeURIComponent(domains.join(",")) + "&max_id_map=" + encodeURIComponent(JSON.stringify(cursors)));
       out.supported = out.supported || data.supported;
       out.needs_login_domains.push(...data.needs_login_domains);
@@ -2573,7 +2616,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (local && (await directDomains([local.domain])).length) {
       try {
         const profile = await direct.profile(local.domain, local.id, browserLogins.token(local.domain));
-        return Object.assign(profile, await api("/widget/api/known/account?actor_id=" + encodeURIComponent(profile.actor_id)));
+        return Object.assign(profile, await api("/widget/api/known/account?actor_id=" + encodeURIComponent(profile.actor_id)).catch((e) => { if (!outsider) throw e; return {}; }));
       } catch (e) { /* the bridge may do better */ }
     }
     if (!actorId) throw new Error("Couldn't load that profile.");
@@ -2581,7 +2624,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   async function loadSearch(q, domain) {
-    if (!q.replace(/^@/, "").includes("@") && (await directDomains([domain])).length) {
+    if ((outsider || !q.replace(/^@/, "").includes("@")) && (await directDomains([domain])).length) {
       try {
         const family = await familyOf(domain, bridgeSoftware);
         return { accounts: family ? await direct.search(domain, family, q, browserLogins.token(domain)) : [] };
@@ -2633,7 +2676,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let instancesChanged = false;
   function browseInstanceOptions(selectedDomain, onAdded, onRemoved) {
     const options = [{ value: "", label: "All Instances" }];
-    if (known().domain) options.push({ value: known().domain, label: known().domain, note: "Your homeserver" });
+    if (known().domain && !outsider) options.push({ value: known().domain, label: known().domain, note: "Your homeserver" });
     const listed = instances.all().filter((d) => d !== known().domain);
     listed.forEach((d) => options.push({
       value: d, label: d, checked: instances.isOn(d),
@@ -2718,7 +2761,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       // see loadBrowseChoice's own comment for how it tells that apart
       // from an explicit, remembered choice of Whole Known Network
       // (stored as "").
-      const initialDomain = loadBrowseChoice(known().domain);
+      const initialDomain = loadBrowseChoice(outsider ? "" : known().domain);
       homeState = {
         mode: initialDomain ? "instance" : "home", domain: initialDomain,
         scope: "federated", cursor: "", homeCursorMap: "", posts: [], loading: false, done: false,
@@ -2775,7 +2818,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         return;
       }
       try {
-        const data = await loadSearch(q, state.domain || known().domain || "");
+        const data = await loadSearch(q, state.domain || (outsider ? instances.enabled()[0] : known().domain) || "");
         if (!data.accounts.length) { searchResults.appendChild(el("div", { class: "muted", text: "No accounts found." })); return; }
         data.accounts.forEach((a) => {
           searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
@@ -3080,7 +3123,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -3320,7 +3363,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   // Where the page loads an instance itself, it signs in there itself too,
   // and the token stays in this browser.
-  function signsInDirectly(domain) { return isDomain(domain) && permission.choice([domain]) === true; }
+  function signsInDirectly(domain) { return isDomain(domain) && (outsider || permission.choice([domain]) === true); }
 
   function startOAuthLogin(domain, btn, onDone) {
     if (!domain) { toast("Enter an instance domain first.", false); return; }
@@ -3424,7 +3467,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     if (!domains.length) return;
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Where posts come from" }),
-      el("div", { class: "sub", text: "Instances whose posts this page loads itself: faster, and they see your IP address. The bridge's server loads the others for you, and any you're signed in to through it." }),
+      el("div", { class: "sub", text: "Instances whose posts this page loads itself: faster, and they see your IP address. " + (outsider ? "The others aren't shown." : "The bridge's server loads the others for you, and any you're signed in to through it.") }),
       ...domains.map((d) => toggleRow("Load straight from " + d, "", permission.choice([d]) === true, (on) => permission.choose([d], on))),
     ]));
   }
@@ -3433,7 +3476,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     const domainInput = el("input", { type: "text", placeholder: "instance.example" });
     function loadLogins() {
-      loadBridgeLogins().then((logins) => {
+      (outsider ? Promise.resolve([]) : loadBridgeLogins()).then((logins) => {
         const own = Object.entries(browserLogins.all());
         list.innerHTML = "";
         if (!logins.length && !own.length) list.appendChild(el("div", { class: "muted", text: "Not signed into any instance yet." }));
@@ -4939,7 +4982,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
       });
       if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id;
+      sessionId = session.session_id; outsider = !!session.outsider;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();

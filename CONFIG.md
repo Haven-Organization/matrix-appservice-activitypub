@@ -28,6 +28,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Default backfill count (`bridge.backfill_default_count`)](#bridge-backfill_default_count)
     - [Backstage space enabled (`bridge.backstage_space_enabled`)](#bridge-backstage_space_enabled)
     - [Widget requests per minute (`bridge.widget_requests_per_minute`)](#bridge-widget_requests_per_minute)
+    - [Widget for other homeservers (`bridge.widget_other_homeservers`)](#bridge-widget_other_homeservers)
     - [Max instance sign-ins (`bridge.max_instance_logins`)](#bridge-max_instance_logins)
   - [Replies](#replies)
     - [Reply cross-posting (`bridge.reply_cross_post_mode`)](#bridge-reply_cross_post_mode)
@@ -197,6 +198,16 @@ Whether the bridge maintains a single shared "backstage" Matrix space that every
 **Default:** `120`
 
 Every feed page, search, thread and profile shown in the widget is fetched by the bridge. This is how many of those, plus imports, follows and backfills, one user's widget may ask for each minute. Past it the widget says to wait a minute. `0` means no limit. Home counts for more the more instances it merges.
+
+---
+
+<a id="bridge-widget_other_homeservers"></a>
+
+#### Widget for other homeservers (`bridge.widget_other_homeservers`)
+
+**Default:** `false`
+
+Lets users of other homeservers sign in to the widget. Their homeserver is asked who they are (found by `.well-known`, an explicit port or port 8448; SRV records are not looked up). One [granted access](COMMANDS.md) uses it as that grant allows. Anyone else can only browse, and everything they see is loaded by their own browser from its source, not through this server.
 
 ---
 

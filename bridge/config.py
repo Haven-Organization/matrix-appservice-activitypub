@@ -355,6 +355,9 @@ class BridgeSection:
     # How many feed pages, searches, threads and the like one user's widget
     # may ask for each minute. 0: no limit.
     widget_requests_per_minute: int = 120
+    # Let users of other homeservers sign in to the widget. Without a grant
+    # they can only browse, loading everything from its source.
+    widget_other_homeservers: bool = False
     # How many instances one user may stay signed in to in the widget.
     max_instance_logins: int = 10
     # Whether a remote actor's reply into a conversation that's ALREADY
@@ -701,6 +704,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         groups_enabled=bool(bridge_raw.get("groups_enabled", False)),
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
+        widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
         max_instance_logins=int(bridge_raw.get("max_instance_logins", 10)),
         custom_identities_enabled=bool(bridge_raw.get("custom_identities_enabled", False)),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
