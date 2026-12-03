@@ -260,6 +260,17 @@
   .dropdown-menu li .push + .dropdown-delete { margin-left: 0; }
   .dropdown-menu li .dropdown-delete { margin-left: auto; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--danger-line); color: var(--danger); display: inline-flex; align-items: center; justify-content: center; }
   .dropdown-menu li .dropdown-delete:hover { background: var(--danger); border-color: var(--danger); color: var(--bg); }
+  .section-ad { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; max-width: 480px; margin: 48px auto; padding: 0 16px; }
+  .section-ad > .icon { width: 48px; height: 48px; color: var(--accent); }
+  .section-ad h2 { margin: 0; }
+  .section-ad ul { list-style: none; margin: 8px 0 16px; padding: 0; display: flex; flex-direction: column; gap: 10px; text-align: left; }
+  .section-ad li { display: flex; gap: 8px; align-items: flex-start; }
+  .section-ad li .icon { width: 20px; height: 20px; flex-shrink: 0; color: var(--accent); }
+  .profile-sample { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .profile-ad-text { margin: 24px 0; }
+  .profile-ad-text.big { text-align: center; }
+  .profile-ad-text.big .row { justify-content: center; }
+  .profile-ad-text.big .btn.primary { font-size: 17px; padding: 12px 32px; min-height: 48px; }
   .check-list { margin: 12px 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); max-height: 40vh; overflow-y: auto; }
   .dropdown-menu li.separated { border-top: 1px solid var(--line); margin-top: 4px; }
 

@@ -99,7 +99,7 @@ from bridge.commands import (
 from bridge.identity_settings import GENERAL_KEYS, NOTIFICATION_KEYS, apply_set, get_effective_settings
 from bridge.identity_settings import known_settings as known_identity_settings
 from bridge.notifications import notification_preference
-from bridge.shadow_identity import effective_identity_tier, homeserver_of, resolve_third_party_tier
+from bridge.shadow_identity import default_actor_username, effective_identity_tier, homeserver_of, resolve_third_party_tier
 from bridge.spaces import get_guild_invite_code
 from bridge.peertube import (
     COMMON_LANGUAGES,
@@ -212,6 +212,34 @@ async def widget_session(request: Request) -> JSONResponse:
     return JSONResponse({"session_id": session_id, "matrix_user_id": matrix_user_id})
 
 
+async def _default_profile(request: Request, user: str) -> dict[str, Any]:
+    """What ``;create profile`` would give the user, and whether they may:
+    ``access`` is "eligible", "shadow" (a third party whose grant doesn't
+    include a profile) or "none"."""
+    config = request.app.state.config
+    repository = request.app.state.repository
+    server = homeserver_of(user)
+    third_party = server != config.synapse.server_name
+    access = "eligible"
+    if third_party:
+        tier = await resolve_third_party_tier(repository, mxid=user, homeserver=server) if config.bridge.third_party_access else None
+        access = {"full": "eligible", "shadow": "shadow"}.get(tier or "", "none")
+    localpart = user.lstrip("@").split(":", 1)[0]
+    # Someone who can't have one here would have one on their own server.
+    handle = (
+        f"@{localpart}@{server}" if access == "none"
+        else f"@{default_actor_username(user, is_third_party=third_party)}@{config.bridge.domain}"
+    )
+    try:
+        name = (await request.app.state.synapse.get_profile(user)).get("displayname")
+    except SynapseError:
+        name = None
+    return {
+        "access": access, "handle": handle, "display_name": name or localpart,
+        "custom": access == "eligible" and config.bridge.custom_identities_enabled,
+    }
+
+
 # -- context -------------------------------------------------------------------
 
 
@@ -282,6 +310,7 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
             "is_admin": is_admin,
             "has_profile": own_actor is not None,
             "can_import": await may_import(request, matrix_user_id),
+            "profile": await _default_profile(request, matrix_user_id),
             "own_username": own_actor.username if own_actor else None,
             "backfill_default_count": config.bridge.backfill_default_count,
             "command_prefix": _COMMAND_PREFIX,
@@ -1733,6 +1762,28 @@ async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONRespon
 # -- icon ----------------------------------------------------------------------
 
 
+_AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
+
+
+@router.get("/widget/api/my_avatar")
+async def my_avatar(request: Request) -> Response:
+    """The user's Matrix avatar, for the page to show what their profile
+    would look like."""
+    user = _session_user(request)
+    synapse = request.app.state.synapse
+    try:
+        mxc = str((await synapse.get_profile(user)).get("avatar_url") or "")
+        server, _, media_id = mxc.removeprefix("mxc://").partition("/")
+        download = await synapse.download_media(server, media_id) if mxc.startswith("mxc://") and media_id and "/" not in media_id else None
+    except SynapseError:
+        download = None
+    if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
+        raise HTTPException(404, "No avatar")
+    return Response(download.content, media_type=download.content_type, headers={
+        "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/widget/icon")
 async def widget_icon(request: Request) -> Response:
     """The bridge bot's own avatar, proxied so it can be used as the
@@ -2117,15 +2168,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function renderIdentityCard(bar) {
     if (!ctx) return;
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), "Create profile", "", () => {
-        createNewIdentity("")
-          .then((data) => {
-            if (data && data.ok === false) { toast(data.message || "Could not create a profile.", false); return; }
-            toast("Profile created.", true);
-            return loadContext();
-          })
-          .catch((err) => toast(err.message, false));
-      }));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
       return;
     }
     const active = identityState.active;
@@ -2993,7 +3036,65 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // dropdown instead, see renderIdentityCard), so this is a real tab
   // (dispatched from render() like Settings/Admin), not an overlay --
   // no "← Back", nowhere to go back TO from a top-level tab.
+  // -- without a profile -----------------------------------------------------------
+
+  const REPOSITORY = "https://github.com/Haven-Organization/matrix-appservice-activitypub";
+  function openProfileTab() { currentTab = "profile"; profileView = null; threadView = null; createIdentityView = false; channelView = null; communityView = null; groupView = null; mobileMenuOpen = false; render(); }
+  let myAvatar = null;
+  function loadMyAvatar() {
+    if (!myAvatar) {
+      myAvatar = fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myAvatar;
+  }
+  function renderNoProfile(app, options) {
+    const p = ctx.profile;
+    app.appendChild(profileAd(Object.assign({
+      network: "fediverse", place: "the fediverse", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), repository: REPOSITORY,
+    }, options)));
+  }
+  function renderSectionAd(app, p) {
+    app.appendChild(sectionAd(Object.assign({
+      action: primaryButton(ctx.profile.access === "eligible" ? "Create your profile first" : "How to get a profile", openProfileTab),
+    }, p)));
+  }
+
+  function openCustomProfile() {
+    const body = modalBody("Choose another name");
+    const error = errorBox();
+    const input = el("input", { type: "text", placeholder: "name" });
+    const create = primaryButton("Create Profile", (e) => {
+      if (!input.value.trim()) { error.show("Choose a name first."); return; }
+      error.hide();
+      createProfile(e.currentTarget, input.value.trim(), error.show).then((ok) => { if (ok) closeModal(); });
+    });
+    body.appendChild(el("div", { class: "sub", text: "Letters, numbers and underscores. Your handle will be @name@" + ctx.domain + "." }));
+    body.appendChild(el("div", { class: "row" }, [input]));
+    body.appendChild(error);
+    body.appendChild(modalActions([plainButton("Cancel", closeModal), create]));
+    openModal(body);
+    setTimeout(() => input.focus(), 0);
+  }
+  // Resolves to whether it was made.
+  function createProfile(btn, customId, onError) {
+    if (btn) btn.disabled = true;
+    return api("/widget/api/create_profile", { method: "POST", body: { room_id: roomId, custom_id: customId } })
+      .then((data) => {
+        if (data && data.ok === false) throw new Error(data.message || "Couldn't create a profile.");
+        toast("Profile created.", true);
+        return loadContext().then(() => true);
+      })
+      .catch((e) => { onError(e.message); return false; })
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+
   function renderOwnProfileTab(app) {
+    if (!ctx.can_import) {
+      renderNoProfile(app, { onDefault: (e) => createProfile(e.currentTarget, "", (message) => toast(message, false)), onCustom: openCustomProfile });
+      return;
+    }
     const page = bleedPage(null);
     page.appendChild(loadingNote());
     app.appendChild(page);
@@ -3060,14 +3161,14 @@ _PAGE = Page(build_page(r"""<!doctype html>
       content.innerHTML = "";
       content.appendChild(profileHeader({
         banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, handle: p.handle, bio: p.bio_html,
-        top: [
+        top: ctx.profile.access === "none" ? [] : [
           small(plainButton("DM", (e) => profileAction("/widget/api/dm", p, e.currentTarget))),
           small(plainButton("Chat", (e) => profileAction("/widget/api/chat", p, e.currentTarget))),
           small(p.is_following
             ? dangerButton("Unfollow", (e) => profileAction("/widget/api/unfollow", p, e.currentTarget))
             : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))),
         ],
-        extra: [
+        extra: (ctx.profile.access === "none" ? [] : [
           toggleRow("Mute", "", p.is_muted, (on, input) => profileAction(on ? "/widget/api/mute" : "/widget/api/unmute", p, input)),
           el("div", { class: "row" }, [
             small(p.is_blocked
@@ -3077,8 +3178,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
                   (btn) => profileAction("/widget/api/block", p, btn)
                 ))),
           ]),
-          el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on their instance" }),
-        ],
+        ]).concat([el("a", { href: p.url, target: "_blank", rel: "noopener", text: "View on their instance" })]),
       }));
       if (p.has_posts) {
         renderProfilePostFeed(content, p.actor_id, { actor_id: p.actor_id, display_name: p.display_name, handle: p.handle, avatar_url: p.avatar_url, url: p.url }, p.local);
@@ -3396,6 +3496,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // Profile": account-wide, not-room-bound, not identity-display tools.
 
   function renderSettingsTab(app) {
+    if (!ctx.has_profile) { // only what's for anyone browsing
+      renderSourcesCard(app);
+      renderInstanceLoginsCard(app);
+      return;
+    }
     app.appendChild(pillTabs([
       { label: "Notifications", icon: "notifications", active: settingsSubTab === "notifications", onclick: () => { settingsSubTab = "notifications"; render(); } },
       { label: "General", icon: "settings", active: settingsSubTab === "general", onclick: () => { settingsSubTab = "general"; render(); } },
@@ -3451,17 +3556,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    if (!ctx.has_profile) {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "Get started" }),
-        el("div", { class: "sub", text: "You don't have a fediverse profile yet." }),
-        el("div", { class: "row" }, [
-          primaryButton("Create my profile", (e) => doAction("/widget/api/create_profile", {}, e.target)),
-        ]),
-      ]));
-      return;
-    }
-
     renderThisRoomSection(app);
     renderPreferencesCard(app);
     renderSourcesCard(app);
@@ -3572,6 +3666,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function renderChannelsTab(app) {
     if (!ctx.peertube_channels_enabled) { placeholder(app, "PeerTube channels aren't enabled on this bridge."); return; }
+    const ad = { icon: "video-call", title: "Channels", text: "Host your own video channel, followed from PeerTube and the rest of the fediverse.", points: ["Upload videos from the widget, and edit or unpublish them later", "Anyone on the fediverse can follow and comment", "Its comments and likes arrive in your room"] };
+    if (!ctx.has_profile) { renderSectionAd(app, ad); return; }
     const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       sectionHead("PeerTube Channels", [
@@ -3584,7 +3680,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     ]));
     api("/widget/api/channels").then((data) => {
       list.innerHTML = "";
-      if (!data.channels.length) { list.appendChild(el("div", { class: "muted", text: "No channels yet." })); return; }
+      if (!data.channels.length) { if (!ctx.can_import) { app.innerHTML = ""; renderSectionAd(app, ad); return; } list.appendChild(el("div", { class: "muted", text: "No channels yet." })); return; }
       data.channels.forEach((c) => {
         list.appendChild(entityTile(c, () => openChannelPage(c.username)));
       });
@@ -3593,6 +3689,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function renderCommunitiesTab(app) {
     if (!ctx.lemmy_community_hosting_enabled) { placeholder(app, "Lemmy communities aren't enabled on this bridge."); return; }
+    const ad = { icon: "group", title: "Communities", text: "Run a forum-style community that people on Lemmy and the fediverse can join.", points: ["Posts and comments, threaded in a Matrix room", "Subscribers from any Lemmy instance", "You moderate it from Matrix"] };
+    if (!ctx.has_profile) { renderSectionAd(app, ad); return; }
     const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       sectionHead("Lemmy Communities", [
@@ -3605,7 +3703,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     ]));
     api("/widget/api/communities").then((data) => {
       list.innerHTML = "";
-      if (!data.communities.length) { list.appendChild(el("div", { class: "muted", text: "No communities yet." })); return; }
+      if (!data.communities.length) { if (!ctx.can_import) { app.innerHTML = ""; renderSectionAd(app, ad); return; } list.appendChild(el("div", { class: "muted", text: "No communities yet." })); return; }
       data.communities.forEach((c) => {
         list.appendChild(entityTile(c, () => openCommunityPage(c.username)));
       });
@@ -3637,6 +3735,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGroupsTab(app) {
     if (!ctx.groups_enabled) { placeholder(app, "Groups aren't enabled on this bridge."); return; }
+    const ad = { icon: "chat", title: "Groups", text: "Create or join group chats that work across the fediverse.", points: ["Everyone in the group sees every message", "Members from other instances take part", "It's an ordinary Matrix room on your side"] };
+    if (!ctx.has_profile) { renderSectionAd(app, ad); return; }
     const list = el("div", { class: "tile-grid" }, [el("div", { class: "muted", text: "Loading…" })]);
     const headerButtons = [
       primaryButton("Create Group", () => openCreateEntityModal(
@@ -3653,7 +3753,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     ]));
     api("/widget/api/groups").then((data) => {
       list.innerHTML = "";
-      if (!data.groups.length) { list.appendChild(el("div", { class: "muted", text: "No groups yet." })); return; }
+      if (!data.groups.length) { if (!ctx.can_import) { app.innerHTML = ""; renderSectionAd(app, ad); return; } list.appendChild(el("div", { class: "muted", text: "No groups yet." })); return; }
       data.groups.forEach((g) => {
         list.appendChild(entityTile(
           Object.assign({ foot: g.kind === "hosted" ? "Hosted here" : "Joined" }, g),
@@ -3804,6 +3904,8 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGuildsTab(app) {
+    const ad = { icon: "host", title: "Guilds", text: "Join guilds on Shoot, with their channels as Matrix rooms.", points: ["Join with an invite", "Every channel in one Matrix space", "Chat from your own account"] };
+    if (!ctx.has_profile) { renderSectionAd(app, ad); return; }
     const list = el("div", { class: "list" }, [el("div", { class: "muted", text: "Loading…" })]);
     app.appendChild(el("div", { class: "section" }, [
       sectionHead("Guilds", [
@@ -3816,7 +3918,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       list.appendChild(el("div", { class: "muted", text: "Loading…" }));
       api("/widget/api/guilds").then((data) => {
         list.innerHTML = "";
-        if (!data.guilds.length) { list.appendChild(el("div", { class: "muted", text: "Not a member of any guilds yet." })); return; }
+        if (!data.guilds.length) { if (!ctx.can_import) { app.innerHTML = ""; renderSectionAd(app, ad); return; } list.appendChild(el("div", { class: "muted", text: "Not a member of any guilds yet." })); return; }
         data.guilds.forEach((g) => {
           const actions = [small(plainButton("Leave", () => openLeaveGuildModal(g, loadGuilds)))];
           if (data.is_admin) actions.unshift(small(plainButton("Invite Code", () => openGuildInviteCodeModal(g))));

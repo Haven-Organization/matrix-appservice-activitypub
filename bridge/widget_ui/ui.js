@@ -573,6 +573,66 @@
     };
   }
 
+  // -- without a profile ----------------------------------------------------------------------------
+
+  // What a section is for, for someone who can't use it yet. p: {icon,
+  // title, text, points: [], action: node}.
+  function sectionAd(p) {
+    return el("div", { class: "section-ad" }, [
+      icon(p.icon),
+      el("h2", { text: p.title }),
+      el("div", { class: "sub", text: p.text }),
+      el("ul", {}, p.points.map((point) => el("li", {}, [icon("check"), el("span", { text: point })]))),
+      p.action,
+    ]);
+  }
+
+  // What the user's profile would look like. p: {network, place, name, handle,
+  // avatar (a promise of a URL or ""), access, problem, custom, domain,
+  // server, repository, onDefault(click event), onCustom, extra: [nodes]}.
+  function profileAd(p) {
+    const own = p.access === "eligible" && !p.problem;
+    const avatar = el("div", { class: "profile-avatar-wrap" }, [avatarEl("", p.name, "profile-avatar")]);
+    Promise.resolve(p.avatar).then((url) => { if (url) avatar.replaceChildren(avatarEl(url, p.name, "profile-avatar")); }, () => {});
+    let what;
+    if (own) {
+      what = [
+        el("h2", { text: "Your " + p.network + " profile could look like this" }),
+        el("div", { class: "sub", text: "It starts with your Matrix name and picture. You get a room of your own: what you post there is published on " + (p.place || p.network) + ", and you can follow, reply and react." }),
+        el("div", { class: "row" }, [
+          primaryButton("Create Profile", p.onDefault),
+          p.custom ? plainButton("Choose another name", p.onCustom) : null,
+        ]),
+      ];
+    } else if (p.problem || p.access === "not_enabled") {
+      what = [el("h2", { text: "You can't have a profile here yet" }), el("div", { class: "sub", text: p.problem || "This server hasn't enabled them for your account. Its admin can." })];
+    } else if (p.access === "shadow") {
+      what = [
+        el("h2", { text: "Your access doesn't include a profile" }),
+        el("div", { class: "sub", text: "The admin of " + p.domain + " has let you take part without one. Ask them for full access to have a profile like this." }),
+      ];
+    } else {
+      what = [
+        el("h2", { text: "Have a " + p.network + " profile on " + p.server }),
+        el("div", { class: "sub", text: "Profiles here are for users of " + p.domain + ". Ask the admin of your homeserver, " + p.server + ", to set up this bridge, and you could have one like this." }),
+        el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
+      ];
+    }
+    return el("div", { class: "profile-ad" }, [
+      el("div", { class: "profile-sample" }, [
+        el("div", { class: "profile-banner-wrap" }),
+        el("div", { class: "profile-header" }, [
+          avatar,
+          el("div", { class: "profile-top" }, [badge(own ? "Preview" : "Example")]),
+          el("div", { class: "profile-name", text: p.name }),
+          el("div", { class: "profile-handle" }, [el("span", { text: p.handle })]),
+          el("div", { class: "profile-extra" }, [el("div", { class: "sub", text: "0 followers · 0 following · 0 posts" })]),
+        ]),
+      ]),
+      el("div", { class: "profile-ad-text" + (own ? " big" : "") }, what.filter(Boolean)),
+    ].concat(p.extra || []));
+  }
+
   // -- pages ------------------------------------------------------------------------------------------
 
   // A page that reaches the column's edges, with Haven's "← Back" bar.
