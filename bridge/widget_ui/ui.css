@@ -486,6 +486,7 @@
   .file-preview img { width: 64px; height: 36px; object-fit: cover; border-radius: 4px; background: var(--system); }
   .file-preview .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .file-preview .size { font-size: 13px; color: var(--text-2); }
+  .room-list { max-height: 40vh; overflow-y: auto; }
   .toast {
     position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 90; display: none; align-items: center; gap: 8px; max-width: calc(100% - 32px);
     padding: 8px 24px 8px 16px; border-radius: 20px; font-size: 14px; font-weight: 500; line-height: 20px; box-shadow: 0 4px 24px rgba(27, 29, 34, .1);

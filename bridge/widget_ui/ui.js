@@ -464,6 +464,94 @@
     if (closed) closed();
   }
 
+  // -- rooms ------------------------------------------------------------------------------------------
+
+  // For what is about a room: the user chooses it, from the rooms the bridge
+  // knows them to be in or by its ID, address or link. p: {api, reload, render}.
+  // pick() asks for one (a promise of it, or null), card() is the section of
+  // Settings for one, which draw(room, card) fills, and action() is a request
+  // about the one chosen there.
+  function roomChooser(p) {
+    let chosen = null;
+    const load = (ref) => p.api("/widget/api/room?room=" + encodeURIComponent(ref));
+
+    function pick(title, note) {
+      return new Promise((resolve) => {
+        let picked = null, all = null;
+        const body = modalBody(title);
+        const input = el("input", { type: "text" });
+        const list = el("div", { class: "list room-list" }, [el("div", { class: "muted", text: "Loading…" })]);
+        const error = errorBox();
+        const choose = primaryButton("Choose", () => use(input.value.trim()));
+        function use(ref) {
+          if (!ref) { error.show("Pick a room, or enter its ID, address or link."); return; }
+          error.hide();
+          body.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+          load(ref).then((room) => { picked = room; closeModal(); }).catch((e) => {
+            error.show(e.message);
+            body.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+          });
+        }
+        function fill() {
+          if (!all) return;
+          const q = input.value.trim().toLowerCase();
+          const found = all.filter((r) => (r.name + " " + r.kind + " " + r.room_id).toLowerCase().includes(q));
+          list.textContent = "";
+          found.slice(0, 50).forEach((r) => list.appendChild(el("div", { class: "list-item" }, [
+            el("div", { class: "meta" }, [el("div", { class: "name", text: r.name }), el("div", { class: "note", text: r.kind })]),
+            small(plainButton("Choose", () => use(r.room_id))),
+          ])));
+          if (found.length > 50) list.appendChild(el("div", { class: "muted", text: "And " + (found.length - 50) + " more: type to narrow it down." }));
+          if (!found.length) list.appendChild(el("div", { class: "muted", text: all.length ? "None of your bridged rooms." : "You have no bridged rooms." }));
+        }
+        input.addEventListener("input", fill);
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") use(input.value.trim()); });
+        if (note) body.appendChild(el("div", { class: "sub", text: note }));
+        body.appendChild(field("Filter, or a room's ID, address or link", input));
+        body.appendChild(list);
+        body.appendChild(error);
+        body.appendChild(modalActions([plainButton("Cancel", closeModal), choose]));
+        openModal(body, () => resolve(picked));
+        p.api("/widget/api/rooms").then((data) => { all = data.rooms; fill(); }).catch((e) => {
+          list.textContent = "";
+          list.appendChild(el("div", { class: "muted", text: e.message || "Couldn't load your rooms." }));
+        });
+      });
+    }
+
+    function choose(note) {
+      return pick("Choose a room", note).then((room) => { if (room) { chosen = room; p.render(); } });
+    }
+
+    function action(path, body, btn) {
+      const room = chosen.room_id;
+      if (btn) btn.disabled = true;
+      return p.api(path, { method: "POST", body: Object.assign({ room_id: room }, body || {}) })
+        .then(() => {
+          toast("Done. The bot's answer is in that room.", true);
+          // It may be another kind of room now, or not the user's any more.
+          return load(room).then((r) => { chosen = r; }, () => { chosen = null; }).then(p.reload).catch(() => {});
+        })
+        .catch((e) => toast(e.message, false))
+        .finally(() => { if (btn) btn.disabled = false; });
+    }
+
+    function card(text, draw) {
+      const node = el("div", { class: "section" }, [el("h2", { text: "Rooms" }), el("div", { class: "sub", text: text })]);
+      if (chosen) {
+        node.appendChild(el("div", { class: "row" }, [
+          el("span", { class: "grow name", text: chosen.name || chosen.room_id }),
+          small(linkButton("Open", "https://matrix.to/#/" + encodeURIComponent(chosen.room_id))),
+        ]));
+        draw(chosen, node);
+      }
+      node.appendChild(el("div", { class: "row" }, [plainButton(chosen ? "Choose another room" : "Choose a room", () => choose())]));
+      return node;
+    }
+
+    return { pick: pick, action: action, card: card };
+  }
+
   // -- loading from elsewhere -----------------------------------------------------------------------
 
   // Asks before the page loads posts straight from sources (host names).

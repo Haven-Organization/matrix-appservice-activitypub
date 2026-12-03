@@ -11111,9 +11111,12 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
     if not _HOMESERVER_DOMAIN_RE.match(value):
         await _notice(request, room_id, f"{value} doesn't look like a valid homeserver domain.")
         return
-    if not room_id:  # the widget, opened on its own
-        await _notice(request, room_id, "Allowing a whole homeserver has to be confirmed in a room: open the widget in one, or use the command.")
-        return
+    if not room_id:  # the widget
+        room_id = await request.app.state.repository.get_bot_dm_room(sender) or ""
+        if not room_id:
+            await _notice(request, "", "Allowing a whole homeserver has to be confirmed in a room, and you have no notifications room: use the command.")
+            return
+        await _notice(request, "", "Reply to the bot's message in your notifications room to confirm.")
     warning = (
         f"⚠️ {_ALLOW_HOMESERVER_WARNING_MARKER} {value} use this bridge at {tier} tier -- that's every "
         "account on a server you don't control, not just people you already trust. This can be "

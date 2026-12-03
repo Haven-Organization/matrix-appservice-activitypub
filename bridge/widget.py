@@ -3,16 +3,19 @@
 web UI any widget-capable Matrix client can embed in a room.
 
 Authentication never trusts the widget's own URL parameters (a client
-substitutes ``$matrix_user_id``/``$matrix_room_id`` into the widget URL,
-but nothing stops a hand-crafted URL from claiming to be anyone) -- the
+substitutes ``$matrix_user_id`` into the widget URL, but nothing stops a hand-crafted URL from claiming to be anyone) -- the
 widget instead performs the standard Matrix Widget API "get_openid_token"
 handshake with its host client, then this module verifies that token
 against Synapse's own federation ``openid/userinfo`` endpoint
 (``SynapseClient.verify_openid_token``) to get a real, server-vouched
 ``@user:server`` before establishing a session. Every ``/widget/api/*``
 action endpoint below requires that session (``Authorization: Bearer
-<session_id>``) and re-derives the room's context from the bridge's own
-repository -- never from anything the client-side JS asserts about
+<session_id>``).
+
+The widget is the same wherever it is opened, in a room or not. What is
+about a room (backfilling it, replacing it, linking it) asks the user to
+choose one, checks they are in it, and derives what it is from the bridge's
+own repository -- never from anything the client-side JS asserts about
 itself.
 
 Every action reuses the exact same ``bridge.commands`` handler a chat
@@ -110,7 +113,7 @@ from bridge.peertube import (
 )
 from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
-from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, rooms_of
+from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in, rooms_of
 from bridge.widget_limits import limit
 from bridge.widget_ui import Page, build_page, font_response
 
@@ -160,37 +163,38 @@ async def require_grant(request: Request) -> None:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
 
-# About the room they are run in.
+# About the room they name, which the user chose.
 _ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in (
     "replace_room", "backfill", "link_profile", "unlink_profile", "delete_profile",
 ))
 
 
 async def require_room(request: Request) -> None:
-    """Every room a request names has to be one the user is in: its details
-    are shown, and the bot answers there. None at all is fine, except for
-    what is about one."""
-    request.state.in_room = False
+    """Every room a request names has to be one the user is in: the bot
+    answers there. None at all is fine, except for what is about one."""
     entry = _sessions.get(_bearer(request))
     if entry is None:
         return  # refused by whatever needs a session
     if _bearer(request) in _outsiders:
         widget_outsiders.check(request, entry[0])
     await needs_room(request, _ROOM_ACTIONS)
+    for room_id in {room for room in await rooms_of(request) if room}:
+        await _check_member(request, entry[0], room_id)
+
+
+async def _check_member(request: Request, user: str, room_id: str) -> None:
+    if room_in(room_id) != room_id:
+        raise HTTPException(400, "That isn't a room.")
     config = request.app.state.config
     bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
-    for room_id in {room for room in await rooms_of(request) if room}:
-        try:
-            member = await request.app.state.synapse.get_room_state(room_id, "m.room.member", entry[0], as_user_id=bot)
-        except SynapseError as exc:
-            if exc.errcode == "M_FORBIDDEN" and request.url.path not in _ROOM_ACTIONS:
-                continue  # the bot isn't there: nothing is shown or said of it
-            if exc.errcode not in ("M_FORBIDDEN", "M_NOT_FOUND"):
-                raise HTTPException(503, "Couldn't check that you are in this room. Try again in a moment.") from exc
-            member = {}  # never been in it
-        if (member or {}).get("membership") != "join":
-            raise HTTPException(403, "You need to be in this room to use the widget here.")
-        request.state.in_room = True
+    try:
+        member = await request.app.state.synapse.get_room_state(room_id, "m.room.member", user, as_user_id=bot)
+    except SynapseError as exc:
+        if exc.errcode not in ("M_FORBIDDEN", "M_NOT_FOUND"):
+            raise HTTPException(503, "Couldn't check that you are in that room. Try again in a moment.") from exc
+        member = {}  # the bot isn't there, or the user never was
+    if (member or {}).get("membership") != "join":
+        raise HTTPException(403, f"You and {bot} both need to be in that room.")
 
 
 router = APIRouter(dependencies=[Depends(require_grant), Depends(require_room)], route_class=AnsweringRoute)
@@ -305,19 +309,46 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
 
 
 @router.get("/widget/api/context")
-async def widget_context(request: Request, room_id: str) -> JSONResponse:
+async def widget_context(request: Request) -> JSONResponse:
     matrix_user_id = _session_user(request)
-    if not request.state.in_room:
-        room_id = ""
     config = request.app.state.config
     repository = request.app.state.repository
     domain = config.bridge.domain
-    base = config.bridge.public_base_url
 
     own_actor = await repository.get_local_actor_by_matrix_id(matrix_user_id)
     is_admin = _bearer(request) not in _outsiders and await _is_matrix_admin(request, matrix_user_id)
 
-    room: dict[str, Any] = {"kind": "unmanaged" if room_id else "none"}
+    return JSONResponse(
+        {
+            "matrix_user_id": matrix_user_id,
+            "domain": domain,
+            "is_admin": is_admin,
+            "has_profile": own_actor is not None,
+            "can_import": await may_import(request, matrix_user_id),
+            "profile": await _default_profile(request, matrix_user_id),
+            "own_username": own_actor.username if own_actor else None,
+            "backfill_default_count": config.bridge.backfill_default_count,
+            "command_prefix": _COMMAND_PREFIX,
+            "custom_identities_enabled": config.bridge.custom_identities_enabled,
+            "peertube_channels_enabled": config.bridge.peertube_channels_enabled,
+            "lemmy_community_hosting_enabled": config.bridge.lemmy_community_hosting_enabled,
+            "groups_enabled": config.bridge.groups_enabled,
+            # Admin-curated Browse-instance shortlist (bridge.default_timeline_domains) --
+            # the Browse domain dropdown merges this with the user's own
+            # locally-remembered instances (see renderHomeTimeline's own
+            # domainSelect, which is the only consumer of this field).
+            "default_timeline_domains": config.bridge.default_timeline_domains,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _room_details(request: Request, matrix_user_id: str, room_id: str) -> dict[str, Any]:
+    """What a room is to the bridge, for the actions there are for it."""
+    repository = request.app.state.repository
+    base = request.app.state.config.bridge.public_base_url
+    own_actor = await repository.get_local_actor_by_matrix_id(matrix_user_id)
+    room: dict[str, Any] = {"kind": "unmanaged"}
 
     profile_owner = await repository.get_profile_room_owner(room_id)
     remote_room = await repository.get_remote_actor_room_by_room_id(room_id)
@@ -365,29 +396,69 @@ async def widget_context(request: Request, room_id: str) -> JSONResponse:
         room = {"kind": "chat", "actor_id": chat_actor_id}
     elif notification_owner is not None:
         room = {"kind": "notifications", "is_owner": notification_owner == matrix_user_id}
+    return room
 
+
+async def _room_label(request: Request, actor_id: str) -> str:
+    """The handle of a remote actor, as far as it is known."""
+    ghost = await request.app.state.repository.get_ghost_profile(actor_id)
+    return (ghost.handle if ghost else None) or f"@{actor_id.rstrip('/').rsplit('/', 1)[-1]}@{urlsplit(actor_id).hostname}"
+
+
+@router.get("/widget/api/rooms")
+async def widget_rooms(request: Request) -> JSONResponse:
+    """The bridged rooms the user can choose from, for what is about one.
+    Whether they are in it is checked once it is chosen."""
+    matrix_user_id = _session_user(request)
+    repository = request.app.state.repository
+    domain = request.app.state.config.bridge.domain
+    rooms: list[dict[str, str]] = []
+    followed: dict[str, None] = {}
+    for actor in await repository.list_local_actors_by_matrix_id(matrix_user_id):
+        if actor.room_id:
+            rooms.append({"room_id": actor.room_id, "name": f"@{actor.username}@{domain}", "kind": "Your profile"})
+        followed.update(dict.fromkeys(await repository.list_following(actor.username)))
+    notifications = await repository.get_bot_dm_room(matrix_user_id)
+    if notifications:
+        rooms.append({"room_id": notifications, "name": "Notifications", "kind": "Notifications"})
+    for kind, room_ids, actor_of in (
+        ("Direct message", await repository.list_ghost_dm_rooms_for_user(matrix_user_id), repository.get_ghost_dm_room_actor_id),
+        ("Chat", await repository.list_ghost_chat_rooms_for_user(matrix_user_id), repository.get_ghost_chat_room_actor_id),
+    ):
+        for room_id in room_ids:
+            actor_id = await actor_of(room_id)
+            if actor_id:
+                rooms.append({"room_id": room_id, "name": await _room_label(request, actor_id), "kind": kind})
+    for actor_id in followed:
+        remote = await repository.get_remote_actor_room(actor_id)
+        if remote is not None:
+            label = await _room_label(request, actor_id)
+            name = f"{remote.display_name} ({label})" if remote.display_name else label
+            rooms.append({"room_id": remote.room_id, "name": name, "kind": "Account you follow"})
+    return JSONResponse({"rooms": rooms}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/widget/api/room")
+async def widget_room(request: Request, room: str) -> JSONResponse:
+    """A room the user chose, by its ID, address or a link to it."""
+    matrix_user_id = _session_user(request)
+    synapse = request.app.state.synapse
+    room_id = room_in(room)
+    if room_id is None:
+        raise HTTPException(400, "That isn't a room's ID, address or link.")
+    if room_id.startswith("#"):
+        try:
+            room_id = str(await synapse.resolve_room_alias(room_id))
+        except SynapseError as exc:
+            raise HTTPException(404, "There is no room with that address.") from exc
+    await _check_member(request, matrix_user_id, room_id)
+    try:
+        named = await synapse.get_room_state(room_id, "m.room.name", as_user_id=_bot_mxid(request.app.state.config))
+    except SynapseError:
+        named = None
+    details = await _room_details(request, matrix_user_id, room_id)
     return JSONResponse(
-        {
-            "matrix_user_id": matrix_user_id,
-            "domain": domain,
-            "is_admin": is_admin,
-            "has_profile": own_actor is not None,
-            "can_import": await may_import(request, matrix_user_id),
-            "profile": await _default_profile(request, matrix_user_id),
-            "own_username": own_actor.username if own_actor else None,
-            "backfill_default_count": config.bridge.backfill_default_count,
-            "command_prefix": _COMMAND_PREFIX,
-            "custom_identities_enabled": config.bridge.custom_identities_enabled,
-            "peertube_channels_enabled": config.bridge.peertube_channels_enabled,
-            "lemmy_community_hosting_enabled": config.bridge.lemmy_community_hosting_enabled,
-            "groups_enabled": config.bridge.groups_enabled,
-            # Admin-curated Browse-instance shortlist (bridge.default_timeline_domains) --
-            # the Browse domain dropdown merges this with the user's own
-            # locally-remembered instances (see renderHomeTimeline's own
-            # domainSelect, which is the only consumer of this field).
-            "default_timeline_domains": config.bridge.default_timeline_domains,
-            "room": room,
-        },
+        {**details, "room_id": room_id, "name": str((named or {}).get("name") or "") or details.get("display_name") or room_id},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -459,7 +530,7 @@ async def widget_identities_switch(request: Request) -> JSONResponse:
     # confirmation notice -- any room this session's widget happens to be
     # in works; it's never consulted to resolve WHICH identity, unlike
     # _handle_set below.
-    return await _dispatch(request, body.get("room_id", ""), _handle_id, argument=username)
+    return await _dispatch(request, "", _handle_id, argument=username)
 
 
 @router.get("/widget/api/identities/settings")
@@ -540,8 +611,7 @@ async def widget_leave_unfollowed_preview(request: Request) -> JSONResponse:
 
 @router.post("/widget/api/leave_unfollowed/execute")
 async def widget_leave_unfollowed_execute(request: Request) -> JSONResponse:
-    body = await request.json()
-    return await _dispatch(request, body.get("room_id", ""), _execute_leave_unfollowed)
+    return await _dispatch(request, "", _execute_leave_unfollowed)
 
 
 _RECOVERY_ROOM_KINDS = ("profile", "notifications", "space")
@@ -617,13 +687,12 @@ async def widget_rejoin_room(request: Request) -> JSONResponse:
     matrix_user_id = _session_user(request)
     body = await request.json()
     kind = body.get("kind", "")
-    notice_room_id = body.get("room_id", "")
     target_room_id = await _resolve_recovery_room_id(request, matrix_user_id=matrix_user_id, kind=kind)
     if target_room_id is None:
         raise HTTPException(404, "That room hasn't been created yet")
     try:
         await _rejoin_invite(
-            request, room_id=notice_room_id, target_room_id=target_room_id,
+            request, room_id="", target_room_id=target_room_id,
             target_mxid=matrix_user_id, as_user_id=_bot_mxid(request.app.state.config),
         )
     except SynapseError as exc:
@@ -647,7 +716,7 @@ async def widget_guilds_join(request: Request) -> JSONResponse:
     if not code or not domain:
         raise HTTPException(400, "Both a code and a domain are required")
     return await _dispatch(
-        request, body.get("room_id", ""), _handle_joinguild, argument=f"{code}@{domain}",
+        request, "", _handle_joinguild, argument=f"{code}@{domain}",
     )
 
 
@@ -741,7 +810,7 @@ async def widget_admin_allow(request: Request) -> JSONResponse:
     argument = f"{rule_type} {value.strip()}"
     if isinstance(tier, str) and tier.strip():
         argument += f" {tier.strip()}"
-    return await _dispatch(request, body.get("room_id", ""), _handle_allow, argument=argument)
+    return await _dispatch(request, "", _handle_allow, argument=argument)
 
 
 @router.post("/widget/api/admin/disallow")
@@ -751,7 +820,7 @@ async def widget_admin_disallow(request: Request) -> JSONResponse:
     value = body.get("value", "")
     if rule_type not in _ALLOW_RULE_TYPES or not isinstance(value, str) or not value.strip():
         raise HTTPException(400, f"rule_type must be one of {_ALLOW_RULE_TYPES} and value is required")
-    return await _dispatch(request, body.get("room_id", ""), _handle_disallow, argument=f"{rule_type} {value.strip()}")
+    return await _dispatch(request, "", _handle_disallow, argument=f"{rule_type} {value.strip()}")
 
 
 @router.get("/widget/api/admin/identities")
@@ -1017,8 +1086,8 @@ async def widget_admin_reset_setting(request: Request, key: str) -> JSONResponse
 # Every action below reuses its chat-command counterpart verbatim (same
 # validation, same room notice as user-facing feedback) and just returns
 # {"ok": true} unconditionally -- the widget re-fetches /widget/api/context
-# right after to reflect whatever actually happened; a failure is visible in
-# the room's own timeline exactly the same as if ";follow" had been typed.
+# right after to reflect whatever actually happened, and shows what the bot
+# would have said (bridge.widget_answers).
 
 
 async def _dispatch(request: Request, room_id: str, handler, /, **kwargs) -> JSONResponse:
@@ -1043,7 +1112,7 @@ async def _dispatch(request: Request, room_id: str, handler, /, **kwargs) -> JSO
 async def widget_follow(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_follow, handle=body.get("handle", ""), content={},
+        request, "", _handle_follow, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1051,7 +1120,7 @@ async def widget_follow(request: Request) -> JSONResponse:
 async def widget_unfollow(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_unfollow, handle=body.get("handle", ""), content={},
+        request, "", _handle_unfollow, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1059,7 +1128,7 @@ async def widget_unfollow(request: Request) -> JSONResponse:
 async def widget_block(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_block, handle=body.get("handle", ""), content={},
+        request, "", _handle_block, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1067,7 +1136,7 @@ async def widget_block(request: Request) -> JSONResponse:
 async def widget_unblock(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_unblock, handle=body.get("handle", ""), content={},
+        request, "", _handle_unblock, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1075,7 +1144,7 @@ async def widget_unblock(request: Request) -> JSONResponse:
 async def widget_mute(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_mute, handle=body.get("handle", ""), content={},
+        request, "", _handle_mute, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1083,7 +1152,7 @@ async def widget_mute(request: Request) -> JSONResponse:
 async def widget_unmute(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_unmute, handle=body.get("handle", ""), content={},
+        request, "", _handle_unmute, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1091,7 +1160,7 @@ async def widget_unmute(request: Request) -> JSONResponse:
 async def widget_dm(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_dm, handle=body.get("handle", ""), content={},
+        request, "", _handle_dm, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1099,7 +1168,7 @@ async def widget_dm(request: Request) -> JSONResponse:
 async def widget_chat(request: Request) -> JSONResponse:
     body = await request.json()
     return await _dispatch(
-        request, body["room_id"], _handle_chat, handle=body.get("handle", ""), content={},
+        request, "", _handle_chat, handle=body.get("handle", ""), content={},
     )
 
 
@@ -1122,7 +1191,7 @@ async def widget_import(request: Request) -> JSONResponse:
     if not await may_import(request, matrix_user_id):
         raise HTTPException(403, IMPORT_NEEDS_PROFILE)
     try:
-        await _handle_import(request, sender=matrix_user_id, room_id=body["room_id"], url=url)
+        await _handle_import(request, sender=matrix_user_id, room_id="", url=url)
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
     repository = request.app.state.repository
@@ -1154,12 +1223,8 @@ async def widget_backfill(request: Request) -> JSONResponse:
 async def widget_create_profile(request: Request) -> JSONResponse:
     """Creates a brand-new identity -- the bare form (no ``custom_id``)
     for a first-ever profile, or an additional one when
-    ``custom_identities_enabled``. ``room_id`` is only ever used by
-    ``_handle_create_profile`` for its own confirmation notice (silently
-    swallowed if the room doesn't make sense for it), never to decide
-    WHICH identity gets created -- safe to call from any room the widget
-    happens to be embedded in, including from the sidebar identity
-    switcher rather than a specific room's own tab.
+    ``custom_identities_enabled``. ``_handle_create_profile`` only uses a
+    room for its own notice, so it is given none.
 
     Bespoke, not the generic ``_dispatch`` (which always returns
     ``{"ok": true}`` and leaves failure reasons in a room notice) --
@@ -1173,7 +1238,7 @@ async def widget_create_profile(request: Request) -> JSONResponse:
     matrix_user_id = _session_user(request)
     try:
         ok, message = await _handle_create_profile(
-            request, sender=matrix_user_id, room_id=body.get("room_id", ""), custom_id=custom_id,
+            request, sender=matrix_user_id, room_id="", custom_id=custom_id,
         )
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
@@ -1272,7 +1337,7 @@ async def widget_create_channel(request: Request) -> JSONResponse:
     argument = _build_create_argument(
         channel_id, (body.get("as_identity") or "").strip(), (body.get("display_name") or "").strip()
     )
-    return await _dispatch(request, body.get("room_id", ""), _handle_create_channel, argument=argument)
+    return await _dispatch(request, "", _handle_create_channel, argument=argument)
 
 
 @router.get("/widget/api/channels/{username}")
@@ -1516,7 +1581,7 @@ async def widget_create_community(request: Request) -> JSONResponse:
     argument = _build_create_argument(
         community_id, (body.get("as_identity") or "").strip(), (body.get("display_name") or "").strip()
     )
-    return await _dispatch(request, body.get("room_id", ""), _handle_create_community, argument=argument)
+    return await _dispatch(request, "", _handle_create_community, argument=argument)
 
 
 @router.get("/widget/api/communities/{username}")
@@ -1612,7 +1677,7 @@ async def widget_create_group(request: Request) -> JSONResponse:
     argument = _build_create_argument(
         group_id, (body.get("as_identity") or "").strip(), (body.get("display_name") or "").strip()
     )
-    return await _dispatch(request, body.get("room_id", ""), _handle_create_group, argument=argument)
+    return await _dispatch(request, "", _handle_create_group, argument=argument)
 
 
 @router.get("/widget/api/groups/{username}")
@@ -1702,7 +1767,7 @@ async def widget_upload_banner(request: Request, room_id: str) -> JSONResponse:
 
 
 @router.post("/widget/api/import_follows")
-async def widget_import_follows(request: Request, room_id: str) -> JSONResponse:
+async def widget_import_follows(request: Request) -> JSONResponse:
     """Like ``;import follows``, minus the "must be a reply to an
     already-uploaded file" mechanic -- a widget can just hand over the raw
     file bytes directly, so there's no need to fake a Matrix reply chain
@@ -1722,7 +1787,7 @@ async def widget_import_follows(request: Request, room_id: str) -> JSONResponse:
         )
     task = asyncio.get_running_loop().create_task(
         _run_follows_import(
-            request, sender=matrix_user_id, room_id=room_id, actor_record=actor_record, handles=handles,
+            request, sender=matrix_user_id, room_id="", actor_record=actor_record, handles=handles,
         )
     )
     _RUNNING_FOLLOWS_IMPORTS.add(task)
@@ -1747,7 +1812,7 @@ async def widget_visibility(request: Request) -> JSONResponse:
     # check _resolve_owned_identity already does, not a workaround of it.
     body = await request.json()
     which = body.get("which")
-    target_room_id = body.get("room_id", "")
+    target_room_id = ""
     username = body.get("username")
     if username:
         repository = request.app.state.repository
@@ -1930,7 +1995,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
   "use strict";
   const params = new URLSearchParams(location.search);
   const widgetId = params.get("widgetId") || "";
-  const roomId = params.get("matrix_room_id") || "";
   const theme = params.get("theme") || "";
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
@@ -2125,7 +2189,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     let data = {};
     try { data = await res.json(); } catch (e) {}
     if (!res.ok) throw new Error(errorMessage(data, res.status));
-    // Without a room, what the bot would have said there; after any "Done."
+    // What the bot says of it, after any "Done."
     if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
   }
@@ -2151,7 +2215,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function doAction(path, body, busyBtn) {
     if (busyBtn) busyBtn.disabled = true;
     try {
-      await api(path, { method: "POST", body: Object.assign({ room_id: roomId }, body || {}) });
+      await api(path, { method: "POST", body: body || {} });
       toast("Done.", true);
       await loadContext();
     } catch (e) {
@@ -2263,7 +2327,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         class: "nav-item", type: "button",
         onclick: () => {
           closeModal();
-          api("/widget/api/identities/switch", { method: "POST", body: { room_id: roomId, username: i.username } })
+          api("/widget/api/identities/switch", { method: "POST", body: { username: i.username } })
             .then(() => loadContext()).catch((e2) => toast(e2.message, false));
         },
       }, [icon("user-profile"), el("span", { class: "label", text: i.display_name || i.handle })]));
@@ -2281,7 +2345,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   function createNewIdentity(customId) {
     const needsId = ctx.has_profile; // the very first identity uses the bare form (your Matrix localpart)
     if (needsId && !customId.trim()) return Promise.reject(new Error("Choose an id first."));
-    return api("/widget/api/create_profile", { method: "POST", body: { room_id: roomId, custom_id: customId.trim() } });
+    return api("/widget/api/create_profile", { method: "POST", body: { custom_id: customId.trim() } });
   }
 
   function openCreateIdentity() {
@@ -2384,7 +2448,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
   function importPost(post, btn, onDone) {
     if (btn) btn.disabled = true;
-    api("/widget/api/import", { method: "POST", body: { url: post.uri, room_id: roomId } })
+    api("/widget/api/import", { method: "POST", body: { url: post.uri } })
       .then((data) => {
         toast("Imported.", true);
         post.already_imported = true;
@@ -3048,7 +3112,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     observer.observe(sentinel);
   }
 
-  function openImportFollowsModal(targetRoomId) {
+  function openImportFollowsModal() {
     const fileInput = el("input", { type: "file", accept: ".csv,.txt" });
     const body = modalBody("Import a follows list");
     body.appendChild(el("div", { class: "sub", text: "A Pleroma/Akkoma export (one @user@instance.org per line) or a Mastodon follows CSV." }));
@@ -3059,10 +3123,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
           if (!file) { toast("Choose a file first.", false); return; }
           e.target.disabled = true;
           try {
-            const result = await api("/widget/api/import_follows?room_id=" + encodeURIComponent(targetRoomId), {
+            const result = await api("/widget/api/import_follows", {
               method: "POST", headers: { "Content-Type": "text/plain" }, raw: file,
             });
-            toast("Importing " + result.count + " follows -- a summary will be posted to your Profile Room when it's done.", true);
+            toast("Importing " + result.count + " follows -- a summary will be posted to your notifications room when it's done.", true);
             closeModal();
           } catch (err) {
             toast(err.message, false);
@@ -3160,7 +3224,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // Resolves to whether it was made.
   function createProfile(btn, customId, onError) {
     if (btn) btn.disabled = true;
-    return api("/widget/api/create_profile", { method: "POST", body: { room_id: roomId, custom_id: customId } })
+    return api("/widget/api/create_profile", { method: "POST", body: { custom_id: customId } })
       .then((data) => {
         if (data && data.ok === false) throw new Error(data.message || "Couldn't create a profile.");
         toast("Profile created.", true);
@@ -3232,7 +3296,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     let actorId = view.actorId;
     function profileAction(path, p, btn) {
       if (btn) btn.disabled = true;
-      api(path, { method: "POST", body: { room_id: roomId, handle: p.handle } })
+      api(path, { method: "POST", body: { handle: p.handle } })
         .then(() => { toast("Done.", true); return refresh(); })
         .catch((e) => { toast(e.message, false); if (btn && btn.type === "checkbox") btn.checked = !btn.checked; })
         .finally(() => { if (btn) btn.disabled = false; });
@@ -3345,7 +3409,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       api("/widget/api/following").then((data) => {
         content.innerHTML = "";
         content.appendChild(el("div", { class: "row" }, [
-          small(plainButton("Import Follows", () => openImportFollowsModal(identityState.active && identityState.active.room_id))),
+          small(plainButton("Import Follows", () => openImportFollowsModal())),
         ]));
         if (!data.following.length) { content.appendChild(el("div", { class: "muted", text: "Not following anyone yet." })); return; }
         content.appendChild(el("div", { class: "list" }, data.following.map((f) =>
@@ -3554,7 +3618,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           } else {
             actionBtn = plainButton("Rejoin", (e) => {
               e.target.disabled = true;
-              api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind, room_id: roomId } })
+              api("/widget/api/rejoin_room", { method: "POST", body: { kind: row.kind } })
                 .then(() => { toast("Invited -- check your rooms.", true); load(); })
                 .catch((err) => { toast(err.message, false); e.target.disabled = false; });
             });
@@ -3636,11 +3700,11 @@ _PAGE = Page(build_page(r"""<!doctype html>
   }
 
   function renderGeneralSettings(app) {
-    renderThisRoomSection(app);
     renderPreferencesCard(app);
     renderSourcesCard(app);
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);
+    renderRoomsCard(app);
 
     const leaveCard = el("div", { class: "section" }, [
       el("h2", { text: "Leave unfollowed rooms" }),
@@ -3676,7 +3740,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
                       btn.disabled = true;
                       try {
                         await api("/widget/api/leave_unfollowed/execute", {
-                          method: "POST", body: { room_id: roomId },
+                          method: "POST", body: {},
                         });
                         toast("Done.", true);
                         // Replace the now-stale room list + button directly --
@@ -3805,7 +3869,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     body.appendChild(modalActions([
       primaryButton("Join", (e) => {
         if (!handleInput.value.trim()) return;
-        doAction("/widget/api/follow", { handle: handleInput.value.trim(), room_id: roomId }, e.target)
+        doAction("/widget/api/follow", { handle: handleInput.value.trim() }, e.target)
           .then(() => { closeModal(); if (onJoined) onJoined(); });
       }),
     ]));
@@ -3883,10 +3947,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
       el("p", { text: "This cannot be undone. Deleting this group will:" }),
       el("ul", {}, [
         el("li", { text: "Notify its followers with a signed Delete, so their side actually cleans up." }),
-        el("li", { text: "Rename this room to end in \" (Deleted)\"." }),
+        el("li", { text: "Rename its room to end in \" (Deleted)\"." }),
         el("li", { text: "Permanently erase its fediverse identity -- keys, followers, all of it." }),
       ]),
-      el("p", { text: "This room itself is left alone -- it can keep being used as an ordinary Matrix room, or be left whenever you like." }),
+      el("p", { text: "The room itself is left alone -- it can keep being used as an ordinary Matrix room, or be left whenever you like." }),
     ]));
     body.appendChild(modalActions([
       plainButton("Cancel", closeModal),
@@ -3921,7 +3985,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       const domain = domainInput.value.trim();
       if (!code || !domain) { error.show("Both a code and a domain are required."); return; }
       submitBtn.disabled = true;
-      api("/widget/api/guilds/join", { method: "POST", body: { code: code, domain: domain, room_id: roomId } })
+      api("/widget/api/guilds/join", { method: "POST", body: { code: code, domain: domain } })
         .then(() => { toast("Join request sent -- you'll be notified once it's confirmed.", true); closeModal(); if (onJoined) onJoined(); })
         .catch((e) => { error.show(e.message); })
         .finally(() => { submitBtn.disabled = false; });
@@ -4837,86 +4901,52 @@ _PAGE = Page(build_page(r"""<!doctype html>
     loadSettings();
   }
 
-  // Whatever's specific to the room the widget happens to be embedded in
-  // right now -- there's no more standalone "This Room" tab, so this is
-  // folded into Settings instead (see renderSettingsTab). Room-bound
-  // because each action's own meaning depends on which Matrix room it
-  // runs in (replace/unlink/delete THIS profile room, backfill THIS
-  // account, mute/block THIS DM partner) -- unlike everything else in
-  // Settings, which is account-wide regardless of room.
-  function renderThisRoomSection(app) {
-    const kind = ctx.room.kind;
-    const r = ctx.room;
-    if (kind === "profile") {
-      const card = el("div", { class: "section" }, [el("h2", { text: "This room: your profile" })]);
-      if (r.is_owner) {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("Replace this room", withConfirm(
-            "Create a fresh replacement room and retire this one?",
-            (btn) => doAction("/widget/api/replace_room", {}, btn)
-          )),
-          dangerButton("Unlink profile", withConfirm(
-            "Detach this room from your identity? You can relink later.",
-            (btn) => doAction("/widget/api/unlink_profile", {}, btn)
-          )),
-          dangerButton("Delete profile", withConfirm(
-            "Permanently delete your fediverse identity and notify followers? This cannot be undone.",
-            (btn) => doAction("/widget/api/delete_profile", {}, btn)
-          )),
-        ]));
+  // What is about a room, in one the user chooses: everything else is the
+  // same wherever the widget is opened.
+  const rooms = roomChooser({ api: api, reload: () => loadContext(), render: () => render() });
+
+  function renderRoomsCard(app) {
+    app.appendChild(rooms.card("Bring in older posts, replace a room, or link or unlink your profile. The bot asks and answers in the room.", (r, card) => {
+      const row = (buttons) => card.appendChild(el("div", { class: "row" }, buttons));
+      const act = (path, body) => (btn) => rooms.action(path, body, btn);
+      const clicked = (path, body) => (e) => rooms.action(path, body && body(), e.target);
+      if (r.kind === "profile" && r.is_owner) {
+        card.appendChild(el("div", { class: "sub", text: "Your profile." }));
+        row([
+          plainButton("Replace room", withConfirm("Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))),
+          dangerButton("Unlink profile", withConfirm("Detach this room from your identity? You can relink later. The bot asks you to confirm in the room.", act("/widget/api/unlink_profile"))),
+          dangerButton("Delete profile", withConfirm("Permanently delete your fediverse identity and notify followers? This cannot be undone. The bot asks you to confirm in the room.", act("/widget/api/delete_profile"))),
+        ]);
+      } else if (r.kind === "profile") {
+        card.appendChild(el("div", { class: "sub", text: "Somebody else's profile." }));
+      } else if (r.kind === "remote_actor") {
+        row([plainButton("View full profile", () => openAccountProfile(r.actor_id)), r.is_following ? badge("Following", true) : null].filter(Boolean));
+        const backfill = [primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", clicked("/widget/api/backfill"))];
+        if (ctx.is_admin) {
+          const count = el("input", { type: "number", min: "1", placeholder: "custom count" });
+          backfill.push(count, plainButton("Backfill custom amount", clicked("/widget/api/backfill", () => ({ count: parseInt(count.value || "0", 10) }))));
+          backfill.push(plainButton("Replace room", withConfirm("Create a fresh replacement room for this account and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))));
+        }
+        row(backfill);
+      } else if (r.kind === "dm" || r.kind === "chat") {
+        card.appendChild(el("div", { class: "sub", text: r.kind === "dm" ? "A direct message." : "A chat." }));
+        row([
+          plainButton("View their profile", () => openAccountProfile(r.actor_id)),
+          plainButton("Replace room", withConfirm("Create a fresh replacement room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room"))),
+        ]);
+      } else if (r.kind === "notifications") {
+        row([plainButton("Replace room", withConfirm("Create a fresh notifications room and retire this one? The bot asks you to confirm in the room.", act("/widget/api/replace_room")))]);
       } else {
-        card.appendChild(el("div", { class: "row" }, [
-          plainButton("Link this room to my profile", (e) => doAction("/widget/api/link_profile", {}, e.target)),
-        ]));
+        card.appendChild(el("div", { class: "sub", text: "You can make it your profile: what you post in it is then published on the fediverse. The bot asks you to confirm in the room." }));
+        row([plainButton("Link to my profile", clicked("/widget/api/link_profile"))]);
       }
-      app.appendChild(card);
-    } else if (kind === "remote_actor") {
-      const card = el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (r.display_name || "Fediverse account") }),
-        el("div", { class: "row" }, [
-          plainButton("View full profile", () => openAccountProfile(r.actor_id)),
-          r.is_following ? badge("Following", true) : null,
-        ].filter(Boolean)),
-      ]);
-      const backfillRow = el("div", { class: "row" }, [
-        primaryButton("Backfill latest " + ctx.backfill_default_count + " posts", (e) => doAction("/widget/api/backfill", {}, e.target)),
-      ]);
-      if (ctx.is_admin) {
-        const countInput = el("input", { type: "number", min: "1", placeholder: "custom count" });
-        backfillRow.appendChild(countInput);
-        backfillRow.appendChild(plainButton("Backfill custom amount", (e) =>
-          doAction("/widget/api/backfill", { count: parseInt(countInput.value || "0", 10) }, e.target)));
-        backfillRow.appendChild(plainButton("Replace this room", withConfirm(
-          "Create a fresh replacement room for this account and retire this one?",
-          (btn) => doAction("/widget/api/replace_room", {}, btn)
-        )));
-      }
-      card.appendChild(backfillRow);
-      app.appendChild(card);
-    } else if (kind === "dm" || kind === "chat") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: " + (kind === "dm" ? "Direct message" : "Chat") }),
-        el("div", { class: "row" }, [
-          plainButton("Mute", (e) => doAction("/widget/api/mute", {}, e.target)),
-          dangerButton("Block", withConfirm(
-            "Block this account?",
-            (btn) => doAction("/widget/api/block", {}, btn)
-          )),
-        ]),
-      ]));
-    } else if (kind === "notifications") {
-      app.appendChild(el("div", { class: "section" }, [
-        el("h2", { text: "This room: Notifications" }),
-        el("div", { class: "sub", text: "Your Fediverse Notifications DM with the bridge bot -- nothing to configure here." }),
-      ]));
-    }
-    // kind === "unmanaged": nothing room-specific to show.
+    }));
   }
 
   async function loadContext() {
     const first = !ctx;
     const atHome = () => currentTab === "home" && !(profileView || threadView || createIdentityView || channelView || communityView || groupView);
-    ctx = await api("/widget/api/context?room_id=" + encodeURIComponent(roomId));
+    ctx = await api("/widget/api/context");
     contextKnown();
     contextLoaded();
     rememberHints();

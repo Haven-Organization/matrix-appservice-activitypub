@@ -68,7 +68,7 @@ async def add_bridge_widget(request: Request, *, room_id: str) -> bool:
     widget_id = f"fediverse-bridge-{uuid.uuid4().hex[:12]}"
     widget_url = (
         f"{config.bridge.public_base_url}/widget"
-        "?matrix_user_id=$matrix_user_id&matrix_room_id=$matrix_room_id&theme=$theme"
+        "?matrix_user_id=$matrix_user_id&theme=$theme"
         f"&widgetId={widget_id}"
     )
     content = {
