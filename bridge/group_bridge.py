@@ -96,6 +96,7 @@ from bridge.note_mirroring import (
 )
 from bridge.repository import ActorRecord, FederatedEvent, GroupRecord, GroupRoom
 from bridge.synapse_client import SynapseError
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -408,7 +409,7 @@ async def maybe_distribute_group_room_message(request: Request, event: dict) -> 
 
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):
@@ -764,9 +765,8 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
     if group is None:
         return False
 
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):

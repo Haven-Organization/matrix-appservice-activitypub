@@ -8,6 +8,7 @@ Setting the bridge up, natively or in Docker. For what the bridge does, see [REA
 - [1. Install and configure](#1-install-and-configure)
 - [2. Reverse proxy](#2-reverse-proxy)
 - [3. Register the AppService with your homeserver](#3-register-the-appservice-with-your-homeserver)
+  - [Additional domain bots](#additional-domain-bots)
 - [4. Run the bridge](#4-run-the-bridge)
 - [5. Verify](#5-verify)
 
@@ -62,6 +63,32 @@ docker run --rm --entrypoint python \
 ```
 
 Add the resulting file's path to your homeserver's own application-service registration config (`app_service_config_files` in `homeserver.yaml`, if you're running Synapse), then restart it.
+
+<a id="additional-domain-bots"></a>
+
+### Additional domain bots
+
+An entry of `bridge.additional_domains` with `as_token`/`hs_token` (see [CONFIG.md](CONFIG.md#bridge-additional_domains)) needs a second registration, for that domain's own bot. It only works on a homeserver that serves several server names and can place a registration on one of them. Write it by hand, with fresh random tokens that also go in that entry of `config.yaml`:
+
+```yaml
+id: activitypub-example-com
+url: http://127.0.0.1:8090        # the same address as the main registration
+as_token: "<the entry's as_token>"
+hs_token: "<the entry's hs_token>"
+sender_localpart: bridgebot       # appservice.bot_localpart
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@bridgebot:example\.com'   # exactly the bot, on the entry's matrix_server_name
+  aliases: []
+  rooms: []
+# The key your homeserver uses to place a registration on another of its
+# server names, e.g. synaxis_server_name:
+synaxis_server_name: example.com
+```
+
+With one of these in place, the main registration's user regexes must be pinned to the primary server name (for example `'@ap_.*:example\.org'` and `'@bridgebot:example\.org'` for a primary server name of example.org), so the two registrations never claim the same users. Add the file to the homeserver's registration list next to the main one and restart it.
 
 ## 4. Run the bridge
 

@@ -22,6 +22,10 @@ bridge:
   #   - domain: example.com
   #     public_base_url: https://example.com
   #     matrix_server_name: example.com
+  #     # The tokens of this domain's own bot registration (see INSTALL.md).
+  #     # It welcomes this domain's users and owns their Notifications rooms.
+  #     as_token: "replace_me"
+  #     hs_token: "replace_me"
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

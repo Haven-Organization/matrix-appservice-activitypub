@@ -33,6 +33,7 @@ from bridge.repository import ActorRepository
 from bridge.safe_network import outbound_client
 from bridge.service_actor import load_or_create_service_actor
 from bridge.sqlite_repository import SqliteActorRepository
+from bridge import domain_bots
 from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.third_party_sync import third_party_profile_sync_loop
 from bridge.widget import router as widget_router
@@ -186,7 +187,11 @@ def create_app(
         )
         # app.state.config is read at each join, for live settings changes.
         app.state.synapse.join_content = lambda mxid: join_content(app.state.synapse, app.state.config, mxid)
+        # Additional domains' own bots: their tokens, then their rooms.
+        domain_bots.configure_client(app.state.synapse, config)
         await _wait_for_synapse_ready(app.state.synapse, config.synapse.base_url)
+        await domain_bots.register_bots(app.state.synapse, config)
+        await domain_bots.load_bot_rooms(app.state.synapse, config)
         # The HTTP clients, key cache and log level above were set up from
         # config.yaml; apply any stored overrides to them now.
         apply_runtime_settings(app.state, app.state.config)
@@ -202,6 +207,14 @@ def create_app(
             display_name=app.state.config.appservice.bot_display_name,
             avatar_mxc=app.state.config.appservice.bot_avatar_mxc,
         )
+        for entry in domain_bots.domain_bots(config).values():
+            await sync_bot_profile(
+                app.state.synapse,
+                server_name=entry.matrix_server_name,
+                localpart=config.appservice.bot_localpart,
+                display_name=app.state.config.appservice.bot_display_name,
+                avatar_mxc=app.state.config.appservice.bot_avatar_mxc,
+            )
 
         sync_task = asyncio.create_task(third_party_profile_sync_loop(app))
         outage_task = asyncio.create_task(outage_recovery_loop(app))

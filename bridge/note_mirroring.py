@@ -71,6 +71,7 @@ from bridge.peertube import resolve_media_type
 from bridge.repository import ActorRecord, ActorRepository, FederatedEvent, GhostProfile, RemoteActorRoom
 from bridge.synapse_client import SynapseError
 from bridge.video_thumbnails import cached_source_thumbnail, remember_source_thumbnail, video_info_fields
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -1510,7 +1511,7 @@ async def resolve_old_ghost_room_owner(request: Request, room_id: str) -> tuple[
                 actor_id = channel["id"]
         elif event_type == "m.room.member":
             member = event.get("state_key", "")
-            if member and member != bot_mxid and not member.startswith(ghost_prefix):
+            if member and not is_own_bot(member, config) and not member.startswith(ghost_prefix):
                 matrix_user_id = member
     if actor_id is None or matrix_user_id is None:
         return None

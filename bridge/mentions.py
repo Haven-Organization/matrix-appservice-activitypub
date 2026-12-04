@@ -70,6 +70,7 @@ from bridge import domains
 from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
 from bridge.activitypub.urls import actor_url
 from bridge.activitypub.webfinger import WebfingerError, WebfingerUnreachableError, resolve_remote_actor_id
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -267,12 +268,11 @@ async def resolve_pill_mentions(request: Request, body: str, content: dict) -> t
     config = request.app.state.config
     repository = request.app.state.repository
     ghost_prefix = f"@{config.appservice.user_prefix}"
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
     tags: list[dict] = []
     extra_cc: list[str] = []
     for mxid in mentioned_user_ids:
-        if mxid == bot_mxid:
+        if is_own_bot(mxid, config):
             continue  # tagging the bot is a command, not a mention to federate
 
         if mxid.startswith(ghost_prefix):
@@ -445,13 +445,12 @@ async def resolve_plaintext_mxid_mentions(
     config = request.app.state.config
     repository = request.app.state.repository
     ghost_prefix = f"@{config.appservice.user_prefix}"
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
     tags: list[dict] = []
     extra_cc: list[str] = []
     for match in _PLAINTEXT_MXID_RE.finditer(body):
         mxid = match.group("mxid")
-        if mxid == bot_mxid:
+        if is_own_bot(mxid, config):
             continue  # tagging the bot is a command, not a mention to federate
 
         if mxid.startswith(ghost_prefix):

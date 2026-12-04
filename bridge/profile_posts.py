@@ -76,6 +76,7 @@ from bridge.note_mirroring import (
 )
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -484,7 +485,6 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         return False  # not a linked Profile Room
     room_owner = actor_record
     if actor_record.matrix_user_id != sender:
-        bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
         # A sibling bridge's OWN bot (not a puppeted ghost) posting its
         # native MSC4501 repost record into the room OWNER's own Profile
         # Room, under a com.beeper.per_message_profile naming the owner
@@ -508,7 +508,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         if sibling_repost_for_owner:
             pass
         elif (
-            sender == bot_mxid
+            is_own_bot(sender, config)
             or sender.startswith(f"@{config.appservice.user_prefix}")
             or is_foreign_bridge_user(sender, config)
         ):

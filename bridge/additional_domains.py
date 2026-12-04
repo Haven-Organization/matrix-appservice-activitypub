@@ -14,7 +14,7 @@ domain can be reached under a second name by accident.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -32,6 +32,15 @@ class AdditionalDomain:
     public_base_url: str
     # Whose users it is for: users of this Matrix server name.
     matrix_server_name: str
+    # The tokens of a second appservice registration for this domain's own
+    # bot (its sender is the bridge's bot localpart on matrix_server_name).
+    # Both or neither; never shown anywhere.
+    as_token: str = field(default="", repr=False)
+    hs_token: str = field(default="", repr=False)
+
+    @property
+    def has_bot(self) -> bool:
+        return bool(self.as_token and self.hs_token)
 
     def __str__(self) -> str:
         return f"{self.domain} at {self.public_base_url}, for users of {self.matrix_server_name}"
@@ -63,13 +72,17 @@ def parse(raw: Any, *, primary_domain: str, primary_base_url: str) -> tuple[Addi
         if parts.scheme != "https" or not parts.hostname or parts.path or parts.query or parts.fragment:
             raise ValueError(f"{where}.public_base_url must be an https:// address with no path, like https://bridge.{domain}")
         server = str(entry.get("matrix_server_name") or domain).strip().lower()
+        as_token, hs_token = str(entry.get("as_token") or ""), str(entry.get("hs_token") or "")
+        if bool(as_token) != bool(hs_token):
+            raise ValueError(f"{where}: as_token and hs_token go together (its bot's registration)")
         if domain in taken_domains:
             raise ValueError(f"{where}.domain {domain} is already used")
         if parts.hostname in taken_hosts:
             raise ValueError(f"{where}.public_base_url's host {parts.hostname} is already used")
         taken_domains.add(domain)
         taken_hosts.add(parts.hostname)
-        out.append(AdditionalDomain(domain=domain, public_base_url=base, matrix_server_name=server))
+        out.append(AdditionalDomain(domain=domain, public_base_url=base, matrix_server_name=server,
+                                    as_token=as_token, hs_token=hs_token))
     if len({d.matrix_server_name for d in out}) != len(out):
         raise ValueError("bridge.additional_domains: two entries are for the same matrix_server_name")
     return tuple(out)

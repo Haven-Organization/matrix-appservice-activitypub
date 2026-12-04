@@ -13,11 +13,12 @@ bridge handlers that call these methods.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -56,6 +57,9 @@ def _room_version_is_v12_or_later(version: str) -> bool:
 
 _NO_PROPAGATION = {"org.matrix.msc4069.propagate": "false"}
 
+# The room a Client-Server request is about, from its path.
+_ROOM_PATH = re.compile(r"^/_matrix/client/v[0-9]+/(?:rooms|join)/([^/]+)")
+
 
 class SynapseClient:
     """Wraps the subset of the Client-Server and Admin APIs the bridge needs.
@@ -65,6 +69,11 @@ class SynapseClient:
     the homeserver admin token (used only for the ``/_synapse/admin`` API).
     Pass whichever is appropriate per call site; most bridge code will use
     the AppService token.
+
+    An additional domain's own bot has a registration of its own (see
+    ``bridge.domain_bots``): a request acting as that bot uses its token,
+    and one acting as the primary bot in a room that bot is the bridge's
+    bot in is made as that bot instead (``_acting``).
     """
 
     def __init__(
@@ -84,6 +93,46 @@ class SynapseClient:
         self._default_room_version: str | None = None
         # Extra content for a user's join event (see bridge.ghosts.join_content).
         self.join_content: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+        # Additional domains' own bots (see bridge.domain_bots): the token
+        # each acts with, and the rooms each one is the bridge's bot in.
+        self._primary_bot: str | None = None
+        self._bot_tokens: dict[str, str] = {}
+        self._bot_rooms: dict[str, str] = {}
+
+    def configure_bots(self, primary_bot: str, bot_tokens: dict[str, str]) -> None:
+        """``primary_bot`` is the primary registration's sender;
+        ``bot_tokens`` maps each additional domain's bot to its as_token."""
+        self._primary_bot = primary_bot
+        self._bot_tokens = dict(bot_tokens)
+
+    def note_bot_room(self, room_id: str, bot_user_id: str) -> None:
+        """In ``room_id``, ``bot_user_id`` (a domain bot) acts for the primary bot."""
+        if bot_user_id in self._bot_tokens:
+            self._bot_rooms[room_id] = bot_user_id
+
+    def forget_bot_room(self, room_id: str) -> None:
+        self._bot_rooms.pop(room_id, None)
+
+    def bot_of_room(self, room_id: str) -> str | None:
+        """The domain bot acting in ``room_id``, or None (the primary bot)."""
+        return self._bot_rooms.get(room_id)
+
+    def _acting(self, path: str, token: str | None, as_user_id: str | None) -> tuple[str | None, str | None]:
+        """The user and token a request acts with. The primary bot's request
+        in a domain-bot room is made as that domain bot, and a domain bot
+        always uses its own registration's token."""
+        if not self._bot_tokens or token is None or token != self._as_token:
+            return token, as_user_id
+        acting = as_user_id or self._primary_bot
+        if acting is not None and acting == self._primary_bot and self._bot_rooms:
+            match = _ROOM_PATH.match(path)
+            if match:
+                bot = self._bot_rooms.get(unquote(match.group(1)))
+                if bot is not None:
+                    acting = bot
+        if acting in self._bot_tokens:
+            return self._bot_tokens[acting], acting
+        return token, as_user_id
 
     def set_timeout(self, timeout: float) -> None:
         """Change the request timeout of the live client (a
@@ -115,6 +164,7 @@ class SynapseClient:
         # room state endpoint) are top-level JSON arrays -- Any rather than
         # dict[str, Any] so both are honestly represented; callers that
         # expect an object still get one in practice.
+        token, as_user_id = self._acting(path, token, as_user_id)
         headers: dict[str, str] = {}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -502,6 +552,16 @@ class SynapseClient:
             token=self._as_token,
         )
         return result["room_id"]
+
+    async def leave_room(self, room_id: str, *, as_user_id: str | None = None) -> None:
+        """Leave ``room_id``, or decline an invite to it."""
+        await self._request(
+            "POST",
+            f"/_matrix/client/v3/rooms/{room_id}/leave",
+            token=self._as_token,
+            json_body={},
+            as_user_id=as_user_id,
+        )
 
     async def kick_user(
         self, room_id: str, user_id: str, *, as_user_id: str | None = None, reason: str | None = None

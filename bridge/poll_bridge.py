@@ -55,6 +55,7 @@ from bridge.shadow_identity import (
     shadow_created_notice,
 )
 from bridge.synapse_client import SynapseError
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,7 @@ async def maybe_federate_poll_vote(request: Request, event: dict) -> bool:
     room_id = event.get("room_id", "")
     bot_mxid = _bot_mxid(config)
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):
@@ -337,7 +338,7 @@ async def maybe_federate_poll_close(request: Request, event: dict) -> bool:
     room_id = event.get("room_id", "")
     bot_mxid = _bot_mxid(config)
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):

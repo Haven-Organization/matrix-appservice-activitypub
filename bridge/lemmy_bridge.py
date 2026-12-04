@@ -103,6 +103,7 @@ from bridge.note_mirroring import (
 )
 from bridge.repository import ActorRecord, FederatedEvent, LemmyCommunityRecord, LemmyCommunityRoom
 from bridge.synapse_client import SynapseError
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -975,7 +976,7 @@ async def maybe_distribute_community_message(request: Request, event: dict) -> b
 
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):
@@ -1413,7 +1414,6 @@ async def maybe_handle_owned_community_power_level_change(request: Request, even
 
     config = request.app.state.config
     base = config.bridge.public_base_url
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     target = moderators_url(base, community.username)
     own_actor_id = actor_url(base, community.username)
 
@@ -1421,7 +1421,7 @@ async def maybe_handle_owned_community_power_level_change(request: Request, even
     changed = False
 
     for mxid in newly_modded:
-        if mxid in (bot_mxid,):
+        if is_own_bot(mxid, config):
             continue
         actor_id = await _resolve_mxid_to_actor_id(request, mxid)
         if actor_id is None or actor_id in mod_ids:
@@ -1533,9 +1533,8 @@ async def maybe_distribute_owned_community_message(request: Request, event: dict
     if community is None:
         return False
 
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):

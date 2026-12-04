@@ -47,6 +47,7 @@ the "confirm" reply above.
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
@@ -71,6 +72,7 @@ from bridge.commands import (
     maybe_handle_unlink_profile_confirmation,
 )
 from bridge.delete_bridge import maybe_federate_delete
+from bridge.domain_bots import is_domain_bot, is_own_bot, registration_for_hs_token, track_membership
 from bridge.edit_bridge import maybe_federate_edit
 from bridge.group_bridge import (
     maybe_distribute_group_message,
@@ -120,21 +122,48 @@ router = APIRouter()
 _EMPTY_JSON_RESPONSE_KWARGS = {"status_code": 200, "content": "{}", "media_type": "application/json"}
 
 
-def _check_hs_token(request: Request, authorization: str | None, access_token: str | None) -> None:
+def _check_hs_token(request: Request, authorization: str | None, access_token: str | None) -> str:
     """Verify the request is from our homeserver (per the AS API auth scheme).
 
     Synapse may present hs_token either as a Bearer Authorization header
     (current spec) or an ``access_token`` query parameter (older homeservers).
+    The primary registration's hs_token is accepted, and so is that of any
+    additional domain's own bot (see ``bridge.domain_bots``). Returns which
+    registration it was: ``""`` for the primary one, else the domain.
     """
-    expected = request.app.state.config.appservice.hs_token
     presented: str | None = None
     if authorization and authorization.lower().startswith("bearer "):
         presented = authorization[len("bearer "):]
     elif access_token:
         presented = access_token
 
-    if not presented or presented != expected:
+    registration = registration_for_hs_token(request.app.state.config, presented)
+    if registration is None:
         raise HTTPException(status_code=403, detail="Invalid or missing hs_token")
+    return registration
+
+
+# Event IDs handed to this process recently. A room both the primary bot
+# and a domain bot are in gets each event once per registration, at the
+# same time, so the persisted processed-event check (an await away from
+# the mark that follows the whole handler chain) can't stop the second
+# copy on its own; claiming the ID here, with no await in between, does.
+_RECENT_EVENTS_LIMIT = 20000
+
+
+def _claim_event(request: Request, event_id: str) -> bool:
+    """Whether this is the first time this process sees ``event_id``
+    (bounded memory: the oldest IDs are dropped first)."""
+    state = request.app.state
+    recent = getattr(state, "recent_matrix_events", None)
+    if recent is None:
+        recent = state.recent_matrix_events = OrderedDict()
+    if event_id in recent:
+        return False
+    recent[event_id] = None
+    while len(recent) > _RECENT_EVENTS_LIMIT:
+        recent.popitem(last=False)
+    return True
 
 
 async def _dispatch_outbound_send(request: Request, event: dict) -> None:
@@ -234,7 +263,7 @@ async def resume_encrypted_attachment(
         warning_event = await synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if warning_event.get("sender") != bot_mxid:
+    if not is_own_bot(warning_event.get("sender"), config):
         return False
     warning_content = warning_event.get("content") or {}
     if ENCRYPTED_ATTACHMENT_WARNING_MARKER not in (warning_content.get("body") or ""):
@@ -520,8 +549,9 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
 async def _handle_transaction(
     request: Request, txn_id: str, authorization: str | None, access_token: str | None
 ) -> Response:
-    _check_hs_token(request, authorization, access_token)
+    registration = _check_hs_token(request, authorization, access_token)
     repository = request.app.state.repository
+    config = request.app.state.config
 
     try:
         body: dict[str, Any] = await request.json()
@@ -541,8 +571,18 @@ async def _handle_transaction(
         # real persistent room event) just skips dedup entirely rather
         # than blocking on it.
         event_id = event.get("event_id")
+        # A domain bot's own membership: keep the client's record of its rooms right.
+        track_membership(request.app.state.synapse, config, event)
         if event_id and await repository.has_processed_matrix_event(event_id):
             logger.debug("Ignoring already-processed event %s", event_id)
+            continue
+        if event_id and not _claim_event(request, event_id):
+            logger.debug("Ignoring event %s, already being handled", event_id)
+            continue
+        if is_domain_bot(event.get("sender") or "", config):
+            # Our own domain bot's echo: never acted on, same as the primary bot's.
+            if event_id:
+                await repository.mark_matrix_event_processed(event_id)
             continue
         try:
             await _dispatch_single_event(request, event)
@@ -561,7 +601,8 @@ async def _handle_transaction(
             # that would make Synapse retry this transaction anyway).
             await repository.mark_matrix_event_processed(event_id)
 
-    await repository.mark_transaction_processed(txn_id)
+    # Transaction IDs are per registration.
+    await repository.mark_transaction_processed(f"{registration}/{txn_id}" if registration else txn_id)
     return Response(**_EMPTY_JSON_RESPONSE_KWARGS)
 
 

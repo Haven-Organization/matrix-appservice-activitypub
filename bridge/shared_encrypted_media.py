@@ -46,6 +46,7 @@ from typing import Any
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import Request
 
+from bridge.domain_bots import is_own_bot
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -263,7 +264,7 @@ async def handle_announcement(request: Request, event: dict) -> None:
 
     config = request.app.state.config
     sender = event.get("sender", "")
-    if sender not in _bridges(config) or sender == _bot(config):
+    if sender not in _bridges(config) or is_own_bot(sender, config):
         return
     content = event.get("content") or {}
     relation = content.get("m.relates_to") or {}
@@ -376,7 +377,7 @@ async def maybe_handle_shared_encrypted_media(request: Request, event: dict) -> 
         return True  # answering a sibling bridge's question: it acts on it; never federated from here
     if not reaction:
         return False  # a "confirm" for this bridge: maybe_handle_encrypted_attachment_confirmation
-    if warning.get("sender") != _bot(config) or PROMPT_FIELD not in warning_content:
+    if not is_own_bot(warning.get("sender"), config) or PROMPT_FIELD not in warning_content:
         return False  # a 👍 on anything else is just a reaction
     from bridge.appservice_routes import resume_encrypted_attachment
 

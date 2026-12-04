@@ -43,6 +43,7 @@ from typing import Any
 from fastapi import Request
 
 from bridge.custom_emoji import formatted_name_html
+from bridge.domain_bots import domain_bot_for_user
 from bridge.identity_settings import NOTIFICATION_KEYS, get_effective_setting
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
@@ -117,7 +118,8 @@ async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | 
         return existing
 
     config = request.app.state.config
-    bot_mxid = _bot_mxid(config)
+    # Users of an additional domain with its own bot get theirs from that bot.
+    bot_mxid = domain_bot_for_user(config, matrix_user_id) or _bot_mxid(config)
     try:
         room_id = await request.app.state.synapse.create_room(
             as_user_id=bot_mxid,
@@ -131,6 +133,8 @@ async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | 
         logger.warning("Could not create DM room with %s", matrix_user_id, exc_info=True)
         return None
 
+    if bot_mxid != _bot_mxid(config):
+        request.app.state.synapse.note_bot_room(room_id, bot_mxid)
     await repository.register_bot_dm_room(matrix_user_id, room_id)
     await add_bridge_widget(request, room_id=room_id, owner=matrix_user_id)
     await add_room_to_space(

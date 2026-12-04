@@ -224,7 +224,12 @@ A list of more domains this bridge serves, each at its own address (`public_base
   additional_domains:
     - domain: example.com
       public_base_url: https://example.com
+      # Optional: the domain's own bot (see below).
+      as_token: "replace_me"
+      hs_token: "replace_me"
 ```
+
+`as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. A room it is invited to by one of its domain's users becomes its room unless the primary bot is in it too; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot. Notifications rooms made before the bot was set up stay the primary bot's.
 
 ---
 

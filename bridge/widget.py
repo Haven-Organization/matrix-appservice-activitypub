@@ -51,6 +51,7 @@ from bridge.bridge_settings import (
     known_settings,
     value_of,
 )
+from bridge.domain_bots import domain_bots
 from bridge.ghosts import sync_bot_profile
 from bridge.commands import (
     _ALLOW_RULE_TYPES,
@@ -1042,6 +1043,14 @@ async def _refresh_effective_config(request: Request) -> None:
         display_name=config.appservice.bot_display_name,
         avatar_mxc=config.appservice.bot_avatar_mxc,
     )
+    for entry in domain_bots(config).values():
+        await sync_bot_profile(
+            request.app.state.synapse,
+            server_name=entry.matrix_server_name,
+            localpart=config.appservice.bot_localpart,
+            display_name=config.appservice.bot_display_name,
+            avatar_mxc=config.appservice.bot_avatar_mxc,
+        )
 
 
 @router.get("/widget/api/admin/settings")

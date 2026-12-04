@@ -238,6 +238,7 @@ from bridge.activitypub.webfinger import (
 from bridge.backstage_space import maybe_upgrade_join_rule, room_creation_join_kwargs
 from bridge.config import BridgeConfig
 from bridge.crypto import generate_keypair
+from bridge.domain_bots import bot_for_user, is_own_bot, own_bots
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
     extract_outbound_emoji_tags,
@@ -507,10 +508,10 @@ def _is_tag_addressed(content: dict, config) -> bool:
     ``message_addresses_bot``, split out so ``maybe_handle_command`` can
     tell that case apart from the looser bare-prefix one (see
     ``_looks_like_prefix_address``)."""
-    bot_mxid = _bot_mxid(config)
     mentioned = (content.get("m.mentions") or {}).get("user_ids") or []
     body = content.get("body") or ""
-    return bot_mxid in mentioned or bot_mxid in body
+    # Any of our bots: the primary one or an additional domain's own.
+    return any(bot in mentioned or bot in body for bot in own_bots(config))
 
 
 def _looks_like_prefix_address(body: str) -> bool:
@@ -694,7 +695,6 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
 
     content = event.get("content") or {}
     config = request.app.state.config
-    bot_mxid = _bot_mxid(config)
 
     if not message_addresses_bot(content, config):
         return is_foreign_bot_command(content, config)
@@ -714,7 +714,7 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
     # message_addresses_bot return True for it. Same reasoning extends to
     # a SIBLING bridge's own ghost (see is_foreign_bridge_user) -- its
     # mirrored content could coincidentally start with ";<keyword>" too.
-    if sender == bot_mxid or sender.startswith(f"@{config.appservice.user_prefix}") or is_foreign_bridge_user(
+    if is_own_bot(sender, config) or sender.startswith(f"@{config.appservice.user_prefix}") or is_foreign_bridge_user(
         sender, config
     ):
         return True
@@ -753,7 +753,9 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         # someone just poking the bot to see what it does), and a brief
         # pointer to it otherwise (already tried to say SOMETHING, so a
         # whole command table would bury that they got it wrong).
-        residue = body.replace(bot_mxid, "")
+        residue = body
+        for own_bot in own_bots(config):
+            residue = residue.replace(own_bot, "")
         if config.appservice.bot_display_name:
             residue = residue.replace(config.appservice.bot_display_name, "")
         residue = residue.strip(f" \t\n\r{_COMMAND_PREFIX}")
@@ -1664,10 +1666,9 @@ async def _resolve_tagged_local_actor(request: Request, content: dict) -> ActorR
     works."""
     config = request.app.state.config
     repository = request.app.state.repository
-    bot_mxid = _bot_mxid(config)
     ghost_prefix = f"@{config.appservice.user_prefix}"
     for mxid in _mentioned_mxids(content):
-        if mxid == bot_mxid or mxid.startswith(ghost_prefix):
+        if is_own_bot(mxid, config) or mxid.startswith(ghost_prefix):
             continue
         record = await repository.get_local_actor_by_matrix_id(mxid)
         if record is not None:
@@ -5725,7 +5726,7 @@ async def _resync_guild_members(
     sent = 0
     failed = 0
     for mxid in member_mxids:
-        if mxid == bot_mxid or mxid.startswith(f"@{config.appservice.user_prefix}"):
+        if is_own_bot(mxid, config) or mxid.startswith(f"@{config.appservice.user_prefix}"):
             continue
         actor_record = await repository.get_local_actor_by_matrix_id(mxid)
         if actor_record is None:
@@ -6906,7 +6907,7 @@ async def maybe_handle_link_community_confirmation(request: Request, event: dict
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warning_body = (target_event.get("content") or {}).get("body") or ""
     if _LINK_COMMUNITY_WARNING_MARKER not in warning_body:
@@ -7217,7 +7218,7 @@ async def maybe_handle_link_group_confirmation(request: Request, event: dict) ->
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warning_body = (target_event.get("content") or {}).get("body") or ""
     if _LINK_GROUP_WARNING_MARKER not in warning_body:
@@ -8726,7 +8727,7 @@ async def maybe_handle_link_profile_confirmation(request: Request, event: dict) 
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     if _LINK_PROFILE_WARNING_MARKER not in ((target_event.get("content") or {}).get("body") or ""):
         return False
@@ -8915,7 +8916,7 @@ async def maybe_handle_unlink_profile_confirmation(request: Request, event: dict
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warned_body = (target_event.get("content") or {}).get("body") or ""
     if _UNLINK_PROFILE_WARNING_MARKER not in warned_body:
@@ -9048,7 +9049,7 @@ async def maybe_handle_delete_confirmation(request: Request, event: dict) -> boo
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warned_body = (target_event.get("content") or {}).get("body") or ""
     if _DELETE_PROFILE_WARNING_MARKER not in warned_body:
@@ -9620,7 +9621,7 @@ async def _maybe_handle_delete_hosted_entity_confirmation(request: Request, even
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warned_body = (target_event.get("content") or {}).get("body") or ""
     if marker not in warned_body:
@@ -9795,7 +9796,7 @@ async def maybe_handle_leave_unfollowed_confirmation(request: Request, event: di
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     if _LEAVE_UNFOLLOWED_WARNING_MARKER not in ((target_event.get("content") or {}).get("body") or ""):
         return False
@@ -10081,7 +10082,7 @@ async def maybe_handle_replace_room_confirmation(request: Request, event: dict) 
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     if _REPLACE_ROOM_WARNING_MARKER not in ((target_event.get("content") or {}).get("body") or ""):
         return False
@@ -10256,7 +10257,7 @@ async def maybe_handle_replace_ghost_room_confirmation(request: Request, event: 
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warning_body = (target_event.get("content") or {}).get("body") or ""
     if _REPLACE_GHOST_ROOM_WARNING_MARKER not in warning_body:
@@ -10766,9 +10767,11 @@ async def _replace_notification_room(request: Request, *, old_room_id: str, matr
     if last_event_id:
         predecessor["event_id"] = last_event_id
 
+    # A user of an additional domain with its own bot gets it from that bot.
+    room_bot = bot_for_user(config, matrix_user_id)
     try:
         new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+            as_user_id=room_bot,
             name=_NOTIFICATIONS_ROOM_NAME,
             invite=[matrix_user_id],
             is_direct=True,
@@ -10781,6 +10784,8 @@ async def _replace_notification_room(request: Request, *, old_room_id: str, matr
         await _notice(request, old_room_id, "Could not create a replacement room -- please try again.")
         return
 
+    if room_bot != bot_mxid:
+        synapse.note_bot_room(new_room_id, room_bot)
     await repository.register_bot_dm_room(matrix_user_id, new_room_id)
     await add_bridge_widget(request, room_id=new_room_id, owner=matrix_user_id)
     await add_room_to_space(
@@ -11198,7 +11203,7 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
         target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
     except SynapseError:
         return False
-    if target_event.get("sender") != bot_mxid:
+    if not is_own_bot(target_event.get("sender"), config):
         return False
     warning_body = (target_event.get("content") or {}).get("body") or ""
     if _ALLOW_HOMESERVER_WARNING_MARKER not in warning_body:

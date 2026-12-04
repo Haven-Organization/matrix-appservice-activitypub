@@ -52,6 +52,7 @@ from bridge.mentions import (
 from bridge.note_mirroring import deliver_to_actor_or_followers
 from bridge.reply_bridge import derive_in_reply_to
 from bridge.synapse_client import SynapseError
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     config = request.app.state.config
     sender = event.get("sender", "")
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
-    if sender == bot_mxid or sender.startswith(f"@{config.appservice.user_prefix}"):
+    if is_own_bot(sender, config) or sender.startswith(f"@{config.appservice.user_prefix}"):
         return True  # the bot's/a ghost's own edits (e.g. card fixups) never federate
 
     repository = request.app.state.repository

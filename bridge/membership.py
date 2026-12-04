@@ -93,6 +93,7 @@ from bridge.commands import (
     handle_guild_auto_join,
     is_foreign_bridge_user,
 )
+from bridge.domain_bots import domain_bot_for_user, is_domain_bot, is_own_bot, primary_bot, primary_is_joined
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.matrix_links import matrix_to_room_link
 from bridge.shadow_identity import resolve_third_party_tier
@@ -133,6 +134,9 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
 
     config = request.app.state.config
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    if is_domain_bot(invited_user, config):
+        await _accept_domain_bot_invite(request, event, domain_bot=invited_user)
+        return True
     is_ghost = invited_user.startswith(f"@{config.appservice.user_prefix}")
     is_ours = invited_user == bot_mxid or is_ghost
     if not is_ours:
@@ -226,7 +230,47 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
     return True
 
 
-def _is_fresh_dm_invite(config, content: dict, *, invited_user: str, inviter: str) -> bool:
+async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot: str) -> None:
+    """An additional domain's own bot (see ``bridge.domain_bots``) invited
+    somewhere. It joins for its own domain's users only and declines anyone
+    else. Where the primary bot isn't also in the room, the room becomes the
+    domain bot's (everything the bridge does there as the bot, it does as
+    this one), and a fresh DM gets the same welcome the primary bot gives."""
+    config = request.app.state.config
+    synapse = request.app.state.synapse
+    room_id = event.get("room_id", "")
+    inviter = event.get("sender", "")
+    if domain_bot_for_user(config, inviter) != domain_bot:
+        logger.info("Declining invite for %s into %s from %s, not one of its users", domain_bot, room_id, inviter)
+        try:
+            await synapse.leave_room(room_id, as_user_id=domain_bot)
+        except SynapseError:
+            logger.warning("Failed to decline invite for %s into %s", domain_bot, room_id, exc_info=True)
+        return
+
+    shared = await primary_is_joined(synapse, room_id, primary_bot(config))
+    if not shared:
+        synapse.note_bot_room(room_id, domain_bot)
+    try:
+        await synapse.join_room(room_id, as_user_id=domain_bot)
+    except SynapseError:
+        logger.warning("Failed to accept invite for %s into %s", domain_bot, room_id, exc_info=True)
+        if not shared:
+            synapse.forget_bot_room(room_id)
+        return
+    if shared:
+        return  # the primary bot answers there, as before
+    is_encrypted = await warn_if_encrypted(request, room_id, domain_bot)
+    content = event.get("content") or {}
+    if not is_encrypted and _is_fresh_dm_invite(
+        config, content, invited_user=domain_bot, inviter=inviter, server_name=domain_bot.partition(":")[2],
+    ):
+        await _welcome_dm_invite(request, room_id=room_id, inviter=inviter)
+
+
+def _is_fresh_dm_invite(
+    config, content: dict, *, invited_user: str, inviter: str, server_name: str | None = None,
+) -> bool:
     """Whether this invite for ``invited_user`` looks like a real Matrix
     user on this homeserver starting a fresh 1:1 DM directly with them --
     as opposed to a room the bridge's OWN code created and invited them
@@ -247,6 +291,7 @@ def _is_fresh_dm_invite(config, content: dict, *, invited_user: str, inviter: st
         return False
     if (
         inviter == invited_user
+        or is_own_bot(inviter, config)
         or inviter.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(inviter, config)
     ):
@@ -255,7 +300,7 @@ def _is_fresh_dm_invite(config, content: dict, *, invited_user: str, inviter: st
         # client) would otherwise pass the same-homeserver check below and
         # be mistaken for a genuine human starting a Matrix-native DM.
         return False
-    return inviter.split(":", 1)[1] == config.synapse.server_name
+    return inviter.split(":", 1)[1] == (server_name or config.synapse.server_name)
 
 
 async def _welcome_dm_invite(request: Request, *, room_id: str, inviter: str) -> None:
@@ -398,7 +443,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
     config = request.app.state.config
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        knocker == bot_mxid
+        is_own_bot(knocker, config)
         or knocker.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(knocker, config)
     ):
@@ -523,9 +568,8 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
         return False
 
     config = request.app.state.config
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        joined_user == bot_mxid
+        is_own_bot(joined_user, config)
         or joined_user.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(joined_user, config)
     ):
@@ -865,9 +909,8 @@ async def maybe_handle_leave(request: Request, event: dict) -> bool:
         return False
 
     config = request.app.state.config
-    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        left_user == bot_mxid
+        is_own_bot(left_user, config)
         or left_user.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(left_user, config)
     ):

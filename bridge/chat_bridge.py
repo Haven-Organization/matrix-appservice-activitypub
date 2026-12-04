@@ -46,6 +46,7 @@ from bridge.media import (
 from bridge.note_mirroring import deliver_to_actor_or_followers
 from bridge.repository import FederatedEvent
 from bridge.shadow_identity import ensure_shadow_actor, is_third_party_still_allowed, shadow_created_notice
+from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ async def maybe_federate_chat_message(request: Request, event: dict) -> bool:
     room_id = event.get("room_id", "")
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     if (
-        sender == bot_mxid
+        is_own_bot(sender, config)
         or sender.startswith(f"@{config.appservice.user_prefix}")
         or is_foreign_bridge_user(sender, config)
     ):
