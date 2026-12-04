@@ -50,6 +50,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.nodeinfo import remote_software_name
 from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_reply_fallback, strip_reply_fallback_html
@@ -246,7 +247,7 @@ async def _send_outbound_dm(
     ):
         return False  # an encrypted attachment, confirmation requested, nothing federates yet
 
-    attachment = build_ap_attachment(base, content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), content)
     # A media message's `body` is its real caption only under the caption
     # convention (separate differing `filename`); otherwise it's just the
     # filename, not message text -- see bridge.media.media_caption.
@@ -676,7 +677,7 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 
     base = config.bridge.public_base_url
-    attachment = build_ap_attachment(base, content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), content)
     # A media message's `body` is its real caption only under the caption
     # convention (separate differing `filename`); otherwise it's just the
     # filename, not reply text -- see bridge.media.media_caption.

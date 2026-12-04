@@ -649,7 +649,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
 
     raw_body = (content.get("body") or "").strip()
     base = config.bridge.public_base_url
-    attachment = build_ap_attachment(base, content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), content)
     # A media message's `body` is its real caption only under the caption
     # convention (separate differing `filename` -- how Element X posts an
     # image with text); otherwise it's just the filename, not post text.
@@ -862,7 +862,7 @@ async def maybe_handle_room_avatar_change(request: Request, event: dict) -> bool
 
     config = request.app.state.config
     try:
-        icon_url = media_url(config.bridge.public_base_url, avatar_mxc)
+        icon_url = media_url(domains.base_of(actor_record.username, config.bridge.public_base_url), avatar_mxc)
     except ValueError:
         logger.info("Room avatar %r for %s is not an mxc:// URI; ignoring", avatar_mxc, room_id)
         return True
@@ -898,7 +898,7 @@ async def maybe_handle_room_banner_change(request: Request, event: dict) -> bool
 
     config = request.app.state.config
     try:
-        banner_url = media_url(config.bridge.public_base_url, banner_mxc)
+        banner_url = media_url(domains.base_of(actor_record.username, config.bridge.public_base_url), banner_mxc)
     except ValueError:
         logger.info("Room banner %r for %s is not an mxc:// URI; ignoring", banner_mxc, room_id)
         return True

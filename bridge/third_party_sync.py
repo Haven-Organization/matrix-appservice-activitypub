@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 
+from bridge import domains
 from bridge.activitypub.urls import media_url
 from bridge.note_mirroring import push_profile_update
 from bridge.synapse_client import SynapseError
@@ -74,7 +75,7 @@ async def sync_all_third_party_profiles(app: FastAPI) -> None:
         new_icon_url = None
         if matrix_avatar_mxc:
             try:
-                new_icon_url = media_url(base, matrix_avatar_mxc)
+                new_icon_url = media_url(domains.base_of(record.username, base), matrix_avatar_mxc)
             except ValueError:
                 new_icon_url = None
 

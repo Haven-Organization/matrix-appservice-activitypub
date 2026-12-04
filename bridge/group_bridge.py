@@ -56,6 +56,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, Note, PublicKey
 from bridge.activitypub.nodeinfo import remote_software_name
@@ -67,7 +68,16 @@ from bridge.activitypub.remote_actor import (
     resolve_actor_inbox,
 )
 from bridge.activitypub.sanitize import html_to_plain_text, matrix_body_to_note_html, plain_text_to_note_html, strip_to_matrix_message
-from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url, username_from_actor_url
+from bridge.activitypub.urls import (
+    actor_url,
+    followers_url,
+    following_url,
+    inbox_url,
+    main_key_id,
+    media_url,
+    outbox_url,
+    username_from_actor_url,
+)
 from bridge.backstage_space import room_creation_join_kwargs
 from bridge.crypto import generate_keypair
 from bridge.identity_resolution import resolve_acting_identity
@@ -548,8 +558,9 @@ async def mint_owned_group(
     base = config.bridge.public_base_url
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
-    icon_url = media_url(base, icon_mxc) if icon_mxc else None
-    banner_url = media_url(base, banner_mxc) if banner_mxc else None
+    media_base = domains.base_of(group_id, base)
+    icon_url = media_url(media_base, icon_mxc) if icon_mxc else None
+    banner_url = media_url(media_base, banner_mxc) if banner_mxc else None
 
     private_key_pem, public_key_pem = generate_keypair()
     record = GroupRecord(
@@ -581,14 +592,14 @@ async def push_group_update(request: Request, group: GroupRecord) -> None:
     actor = Actor(
         id=actor_url(base, group.username),
         type="Group",
-        preferred_username=group.username,
+        preferred_username=domains.local_part(group.username),
         name=group.display_name or group.username,
         summary=plain_text_to_note_html(group.summary) if group.summary else group.summary,
         url=actor_url(base, group.username),
-        inbox=f"{base}/inbox/{group.username}",
-        outbox=f"{base}/outbox/{group.username}",
+        inbox=inbox_url(base, group.username),
+        outbox=outbox_url(base, group.username),
         followers=followers_url(base, group.username),
-        following=f"{base}/following/{group.username}",
+        following=following_url(base, group.username),
         discoverable=True,
         icon_url=group.icon_url,
         image_url=group.banner_url,
@@ -682,7 +693,7 @@ async def maybe_handle_owned_group_avatar_change(request: Request, event: dict) 
         return False
     config = request.app.state.config
     try:
-        icon_url = media_url(config.bridge.public_base_url, avatar_mxc)
+        icon_url = media_url(domains.base_of(group.username, config.bridge.public_base_url), avatar_mxc)
     except ValueError:
         return True
     if group.icon_url != icon_url:
@@ -710,7 +721,7 @@ async def maybe_handle_owned_group_banner_change(request: Request, event: dict) 
         return False
     config = request.app.state.config
     try:
-        banner_url = media_url(config.bridge.public_base_url, banner_mxc)
+        banner_url = media_url(domains.base_of(group.username, config.bridge.public_base_url), banner_mxc)
     except ValueError:
         return True
     if group.banner_url != banner_url:
@@ -795,7 +806,7 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
     ):
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 
-    attachment = build_ap_attachment(config.bridge.public_base_url, content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, config.bridge.public_base_url), content)
     if not body and attachment is None:
         return False
 

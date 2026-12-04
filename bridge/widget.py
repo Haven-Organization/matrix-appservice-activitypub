@@ -1449,7 +1449,7 @@ async def widget_channel_videos(request: Request, username: str) -> JSONResponse
             meta = await synapse.get_room_state(channel.room_id, VIDEO_METADATA_STATE_TYPE, local_video_id)
         except SynapseError:
             continue
-        ap_object_id = f"{base}/actor/{channel.username}/videos/{local_video_id}"
+        ap_object_id = f"{actor_url(base, channel.username)}/videos/{local_video_id}"
         federated = await repository.get_federated_event_by_ap_object(ap_object_id)
         thumbnail_mxc = meta.get("thumbnail_mxc")
         videos.append({

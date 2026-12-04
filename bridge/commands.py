@@ -3328,7 +3328,7 @@ async def _handle_banner(request: Request, *, sender: str, room_id: str, argumen
         return
 
     try:
-        icon_url = media_url(config.bridge.public_base_url, mxc)
+        icon_url = media_url(domains.base_of(actor_record.username, config.bridge.public_base_url), mxc)
     except ValueError:
         await _notice(request, room_id, f"{mxc!r} doesn't look like a valid mxc:// URL.")
         return
@@ -6330,7 +6330,7 @@ async def _handle_create_profile(
     icon_url = None
     if matrix_avatar_mxc:
         try:
-            icon_url = media_url(config.bridge.public_base_url, matrix_avatar_mxc)
+            icon_url = media_url(domains.base_of(username, config.bridge.public_base_url), matrix_avatar_mxc)
         except ValueError:
             icon_url = None
         else:
@@ -6534,6 +6534,8 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
 
     # Unlike a profile's own username, a channel id is never "your own
     # Matrix localpart" -- no allow_own_localpart_for exemption applies.
+    # On its owner's domain (bridge.domains), as their identities are.
+    channel_id = domains.stored(channel_id, domains.domain_of(owner.username))
     rejection = await _check_reserved_or_colliding_username(request, channel_id)
     if rejection is not None:
         await _notice(request, room_id, rejection)
@@ -6653,6 +6655,8 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
 
     display_name = rest.strip() or community_id
 
+    # On its owner's domain (bridge.domains), as their identities are.
+    community_id = domains.stored(community_id, domains.domain_of(owner.username))
     rejection = await _check_reserved_or_colliding_username(request, community_id)
     if rejection is not None:
         await _notice(request, room_id, rejection)
@@ -6742,6 +6746,8 @@ async def _handle_link_community(request: Request, *, sender: str, room_id: str,
     if not community_id:
         await _notice(request, room_id, f'Usage: "{_COMMAND_PREFIX}link community <id>", run inside the room.')
         return
+    # On its owner's domain (bridge.domains), as their identities are.
+    community_id = domains.stored(community_id, domains.domain_of(owner.username))
     rejection = await _check_reserved_or_colliding_username(request, community_id)
     if rejection is not None:
         await _notice(request, room_id, rejection)
@@ -6972,6 +6978,8 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
 
     display_name = rest.strip() or group_id
 
+    # On its owner's domain (bridge.domains), as their identities are.
+    group_id = domains.stored(group_id, domains.domain_of(owner.username))
     rejection = await _check_reserved_or_colliding_username(request, group_id)
     if rejection is not None:
         await _notice(request, room_id, rejection)
@@ -7055,6 +7063,8 @@ async def _handle_link_group(request: Request, *, sender: str, room_id: str, arg
     if not group_id:
         await _notice(request, room_id, f'Usage: "{_COMMAND_PREFIX}link group <id>", run inside the room.')
         return
+    # On its owner's domain (bridge.domains), as their identities are.
+    group_id = domains.stored(group_id, domains.domain_of(owner.username))
     rejection = await _check_reserved_or_colliding_username(request, group_id)
     if rejection is not None:
         await _notice(request, room_id, rejection)
@@ -7438,7 +7448,7 @@ async def widget_edit_video(
 
     config = request.app.state.config
     base = config.bridge.public_base_url
-    ap_object_id = f"{base}/actor/{channel.username}/videos/{local_video_id}"
+    ap_object_id = f"{actor_url(base, channel.username)}/videos/{local_video_id}"
     federated = await repository.get_federated_event_by_ap_object(ap_object_id)
     if federated is None:
         return False, "No such video."
@@ -7485,7 +7495,7 @@ async def widget_unpublish_video(
 
     config = request.app.state.config
     base = config.bridge.public_base_url
-    ap_object_id = f"{base}/actor/{channel.username}/videos/{local_video_id}"
+    ap_object_id = f"{actor_url(base, channel.username)}/videos/{local_video_id}"
     federated = await repository.get_federated_event_by_ap_object(ap_object_id)
     if federated is None:
         return False, "No such video."
@@ -7629,7 +7639,7 @@ async def _handle_publish(
     thumbnail_info = info.get("thumbnail_info") or {}
 
     local_video_id = uuid.uuid4().hex
-    video_id = f"{base}/actor/{channel.username}/videos/{local_video_id}"
+    video_id = f"{actor_url(base, channel.username)}/videos/{local_video_id}"
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     owner_actor_id = actor_url(base, owner.username)
     channel_actor_id = actor_url(base, channel.username)
@@ -8580,7 +8590,7 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
     icon_url = None
     if matrix_avatar_mxc:
         try:
-            icon_url = media_url(config.bridge.public_base_url, matrix_avatar_mxc)
+            icon_url = media_url(domains.base_of(username, config.bridge.public_base_url), matrix_avatar_mxc)
         except ValueError:
             icon_url = None
         else:
@@ -10307,7 +10317,7 @@ async def _replace_profile_room(
     icon_url = None
     if matrix_avatar_mxc:
         try:
-            icon_url = media_url(config.bridge.public_base_url, matrix_avatar_mxc)
+            icon_url = media_url(domains.base_of(actor_record.username, config.bridge.public_base_url), matrix_avatar_mxc)
         except ValueError:
             icon_url = None
         else:

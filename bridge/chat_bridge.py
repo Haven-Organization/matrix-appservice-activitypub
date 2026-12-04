@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.models import Activity, ChatMessage
 from bridge.activitypub.sanitize import strip_reply_fallback
 from bridge.activitypub.urls import actor_url, main_key_id
@@ -127,7 +128,7 @@ async def maybe_federate_chat_message(request: Request, event: dict) -> bool:
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 
     base = config.bridge.public_base_url
-    attachment = build_ap_attachment(base, content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), content)
     # A media message's `body` is just its filename (Matrix has no separate
     # caption field) -- only treat it as the message's text for plain ones,
     # same reasoning as bridge.reply_bridge/bridge.profile_posts.

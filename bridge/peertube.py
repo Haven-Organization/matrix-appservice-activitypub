@@ -551,7 +551,7 @@ async def push_channel_update(request: Any, channel: Any) -> None:
         outbox=outbox_url(base, channel.username),
         followers=followers_url(base, channel.username),
         following=following_url(base, channel.username),
-        playlists_url=f"{base}/playlists/{channel.username}",
+        playlists_url=f"{domains.base_of(channel.username, base)}/playlists/{domains.local_part(channel.username)}",
         attributed_to_urls=[actor_url(base, channel.owner_username)],
         discoverable=True,
         icon_url=channel.icon_url,
@@ -669,7 +669,7 @@ async def maybe_handle_channel_avatar_change(request: Any, event: dict) -> bool:
 
     config = request.app.state.config
     try:
-        icon_url = media_url(config.bridge.public_base_url, avatar_mxc)
+        icon_url = media_url(domains.base_of(channel.username, config.bridge.public_base_url), avatar_mxc)
     except ValueError:
         logger.info("Room avatar %r for channel %s is not an mxc:// URI; ignoring", avatar_mxc, room_id)
         return True

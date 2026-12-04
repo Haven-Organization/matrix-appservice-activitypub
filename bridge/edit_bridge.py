@@ -115,7 +115,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     ):
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 
-    attachment = build_ap_attachment(base, new_content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), new_content)
     raw_body = strip_reply_fallback(new_content.get("body") or "")
     # Same convention as the original send paths: a media message's body
     # is a real caption only when a separate differing `filename` exists --

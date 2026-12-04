@@ -225,7 +225,7 @@ async def _build_actor(request: Request, record) -> Actor:
         icon_url = None
         if matrix_avatar_mxc:
             try:
-                icon_url = media_url(base, matrix_avatar_mxc)
+                icon_url = media_url(domains.base_of(record.username, base), matrix_avatar_mxc)
             except ValueError:
                 icon_url = None
         summary = f"{record.matrix_user_id} is a Matrix user."
@@ -296,7 +296,7 @@ async def _build_channel_actor(request: Request, channel: PeerTubeChannelRecord)
         outbox=outbox_url(base, channel.username),
         followers=followers_url(base, channel.username),
         following=following_url(base, channel.username),
-        playlists_url=f"{base}/playlists/{channel.username}",
+        playlists_url=f"{domains.base_of(channel.username, base)}/playlists/{domains.local_part(channel.username)}",
         attributed_to_urls=[actor_url(base, channel.owner_username)],
         discoverable=True,
         icon_url=channel.icon_url,
@@ -1747,7 +1747,7 @@ async def get_note_matrix_source(request: Request, username: str, note_id: str) 
     base = request.app.state.config.bridge.public_base_url
     record = await _get_actor_record(request, username)
     repository: ActorRepository = request.app.state.repository
-    federated = await repository.get_federated_event_by_ap_object(f"{base}/actor/{username}/notes/{note_id}")
+    federated = await repository.get_federated_event_by_ap_object(f"{actor_url(base, username)}/notes/{note_id}")
     if federated is None or federated.author_actor_id != actor_url(base, username):
         raise HTTPException(status_code=404, detail="Not Found")
     if await _is_private_room(repository, federated.room_id):
@@ -1785,7 +1785,7 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
     await _get_actor_record(request, username)
     repository: ActorRepository = request.app.state.repository
 
-    ap_object_id = f"{base}/actor/{username}/notes/{note_id}"
+    ap_object_id = f"{actor_url(base, username)}/notes/{note_id}"
     federated = await repository.get_federated_event_by_ap_object(ap_object_id)
     if federated is None or federated.author_actor_id != actor_url(base, username):
         raise HTTPException(status_code=404, detail="Not Found")
@@ -2130,7 +2130,7 @@ async def get_lemmy_post(request: Request, username: str, post_id: str) -> Respo
     await _get_actor_record(request, username)
     repository: ActorRepository = request.app.state.repository
 
-    ap_object_id = f"{base}/actor/{username}/posts/{post_id}"
+    ap_object_id = f"{actor_url(base, username)}/posts/{post_id}"
     federated = await repository.get_federated_event_by_ap_object(ap_object_id)
     if federated is None or federated.author_actor_id != actor_url(base, username):
         raise HTTPException(status_code=404, detail="Not Found")
@@ -2310,7 +2310,7 @@ async def get_video(request: Request, username: str, video_id: str) -> Response:
     if owner is None:
         raise HTTPException(status_code=404, detail="Not Found")
 
-    ap_object_id = f"{base}/actor/{username}/videos/{video_id}"
+    ap_object_id = f"{actor_url(base, username)}/videos/{video_id}"
     federated = await repository.get_federated_event_by_ap_object(ap_object_id)
     if federated is None:
         raise HTTPException(status_code=404, detail="Not Found")
@@ -2474,7 +2474,7 @@ async def get_playlists(request: Request, username: str) -> JSONResponse:
     record = await _get_actor_or_channel_record(request, username)
     base = request.app.state.config.bridge.public_base_url
     collection = OrderedCollection(
-        id=f"{base}/playlists/{username}", items=[], embed_first=not isinstance(record, PeerTubeChannelRecord),
+        id=f"{domains.base_of(username, base)}/playlists/{domains.local_part(username)}", items=[], embed_first=not isinstance(record, PeerTubeChannelRecord),
     )
     return _collection_or_page(request, collection)
 

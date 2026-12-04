@@ -53,6 +53,7 @@ from datetime import datetime, timezone
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, Note, PublicKey
 from bridge.activitypub.nodeinfo import remote_software_name
@@ -74,9 +75,12 @@ from bridge.activitypub.sanitize import (
 from bridge.activitypub.urls import (
     actor_url,
     followers_url,
+    following_url,
+    inbox_url,
     main_key_id,
     media_url,
     moderators_url,
+    outbox_url,
     username_from_actor_url,
 )
 from bridge.backstage_space import room_creation_join_kwargs
@@ -1172,8 +1176,9 @@ async def mint_owned_community(
     base = config.bridge.public_base_url
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
-    icon_url = media_url(base, icon_mxc) if icon_mxc else None
-    banner_url = media_url(base, banner_mxc) if banner_mxc else None
+    media_base = domains.base_of(community_id, base)
+    icon_url = media_url(media_base, icon_mxc) if icon_mxc else None
+    banner_url = media_url(media_base, banner_mxc) if banner_mxc else None
 
     private_key_pem, public_key_pem = generate_keypair()
     owner_actor_id = actor_url(base, owner.username)
@@ -1224,14 +1229,14 @@ async def push_community_update(request: Request, community: LemmyCommunityRecor
     actor = Actor(
         id=actor_url(base, community.username),
         type="Group",
-        preferred_username=community.username,
+        preferred_username=domains.local_part(community.username),
         name=community.display_name or community.username,
         summary=plain_text_to_note_html(community.summary) if community.summary else community.summary,
         url=actor_url(base, community.username),
-        inbox=f"{base}/inbox/{community.username}",
-        outbox=f"{base}/outbox/{community.username}",
+        inbox=inbox_url(base, community.username),
+        outbox=outbox_url(base, community.username),
         followers=followers_url(base, community.username),
-        following=f"{base}/following/{community.username}",
+        following=following_url(base, community.username),
         attributed_to=moderators_url(base, community.username),
         discoverable=True,
         icon_url=community.icon_url,
@@ -1326,7 +1331,7 @@ async def maybe_handle_owned_community_avatar_change(request: Request, event: di
         return False
     config = request.app.state.config
     try:
-        icon_url = media_url(config.bridge.public_base_url, avatar_mxc)
+        icon_url = media_url(domains.base_of(community.username, config.bridge.public_base_url), avatar_mxc)
     except ValueError:
         return True
     if community.icon_url != icon_url:
@@ -1356,7 +1361,7 @@ async def maybe_handle_owned_community_banner_change(request: Request, event: di
         return False
     config = request.app.state.config
     try:
-        banner_url = media_url(config.bridge.public_base_url, banner_mxc)
+        banner_url = media_url(domains.base_of(community.username, config.bridge.public_base_url), banner_mxc)
     except ValueError:
         return True
     if community.banner_url != banner_url:

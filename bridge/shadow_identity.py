@@ -265,7 +265,8 @@ async def ensure_shadow_actor(request: "Request", *, sender: str, room_id: str) 
         existing_owner = await repository.get_local_actor(username)
         if existing_owner is None or existing_owner.matrix_user_id == sender:
             break
-        username = f"{base_username}_{suffix}"
+        # On the name's own domain: alice_2@example.com, not alice@example.com_2.
+        username = domains.stored(f"{domains.local_part(base_username)}_{suffix}", domains.domain_of(base_username))
         suffix += 1
 
     try:
@@ -278,7 +279,7 @@ async def ensure_shadow_actor(request: "Request", *, sender: str, room_id: str) 
     icon_url = None
     if matrix_avatar_mxc:
         try:
-            icon_url = media_url(config.bridge.public_base_url, matrix_avatar_mxc)
+            icon_url = media_url(domains.base_of(username, config.bridge.public_base_url), matrix_avatar_mxc)
         except ValueError:
             icon_url = None
         else:
