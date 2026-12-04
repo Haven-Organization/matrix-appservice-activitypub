@@ -1177,6 +1177,13 @@
     }
     return card;
   }
+  // While a post's button works: a spinner in place of its icon.
+  function postActionBusy(btn, busy) {
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.classList.toggle("busy", busy);
+    if (busy) btn.setAttribute("aria-busy", "true"); else btn.removeAttribute("aria-busy");
+  }
   // An icon-only button, sitting with the counts at the start of the row.
   function postAction(iconName, title, handler) {
     return el("button", { class: "post-action", type: "button", title: title, "aria-label": title, onclick: (e) => { e.stopPropagation(); handler(e); } }, [icon(iconName)]);
@@ -1188,7 +1195,7 @@
   // beside it when it was imported just now. A real link, since the
   // matrix.to click listener (MSC2931 navigate) only handles those.
   function postOpenInMatrix(href, justImported) {
-    const open = el("a", { class: "post-action", title: "Open in Matrix", "aria-label": "Open in Matrix", href: href, target: "_blank", rel: "noopener" }, [icon("room")]);
+    const open = el("a", { class: "post-action", title: "Open in Matrix", "aria-label": "Open in Matrix", href: href, target: "_blank", rel: "noopener" }, [icon("matrix")]);
     if (!justImported) return open;
     return el("span", { class: "post-action-group" }, [open, el("span", { class: "post-done", title: "Imported", role: "img", "aria-label": "Imported" }, [icon("check-circle-solid")])]);
   }

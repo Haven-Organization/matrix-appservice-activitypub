@@ -338,7 +338,9 @@
   .feed { display: flex; flex-direction: column; gap: 16px; }
   .post-card { position: relative; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
   .post-card.open-thread { cursor: pointer; transition: background .1s; }
-  .post-card.open-thread:hover { background: color-mix(in srgb, var(--bg) 96%, var(--text)); }
+  .post-card.open-thread:hover:not(:has(a:hover, button:hover)) { background: color-mix(in srgb, var(--bg) 96%, var(--text)); }
+  /* A press on a link or button in a card is that one's, not the card's. */
+  .post-card { -webkit-tap-highlight-color: transparent; }
   .post-header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
   .post-sender { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
   .post-sender .name { max-width: 100%; font-weight: 600; overflow-wrap: anywhere; }
@@ -407,6 +409,13 @@
   button.post-action, a.post-action { cursor: pointer; transition: background .1s, color .1s; }
   button.post-action:hover, a.post-action:hover { background: var(--system); color: var(--text); }
   .post-action:disabled { opacity: .5; }
+  button.post-action:active, a.post-action:active { background: var(--system-2); color: var(--text); }
+  .post-action.busy { position: relative; opacity: 1; }
+  .post-action.busy .icon { visibility: hidden; }
+  .post-action.busy::after {
+    content: ""; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+    border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite;
+  }
   .post-action.on { color: var(--accent); }
   .post-action-group { display: flex; align-items: center; gap: 2px; }
   .post-done { display: inline-flex; color: var(--ok); }
@@ -427,7 +436,7 @@
     .bleed.no-back { margin-top: 0; }
   }
   .flat .post-card { border: none; border-radius: 0; background: none; padding: 16px var(--gut); z-index: 1; }
-  .flat .post-card.open-thread:hover { background: color-mix(in srgb, transparent 96%, var(--text)); }
+  .flat .post-card.open-thread:hover:not(:has(a:hover, button:hover)) { background: color-mix(in srgb, transparent 96%, var(--text)); }
   .flat .post-card:not(.focused) > :not(.post-header) { margin-left: 52px; }
   .flat .post-card:not(.focused) > .post-audio { width: calc(100% - 52px); }
   .flat .post-card.focused { cursor: default; }
