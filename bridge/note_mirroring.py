@@ -687,6 +687,14 @@ async def sync_remote_room_history_visibility(request: Request, *, room_id: str)
     config = request.app.state.config
     synapse = request.app.state.synapse
     visibility = "world_readable" if config.bridge.world_readable_remote_rooms else "shared"
+    # The bot is only invited into a room its ghost just made, and takes
+    # the invite asynchronously: joining first (a no-op once it's in)
+    # keeps this from failing, as it did for a few rooms, which then
+    # stayed "shared" (see bridge.room_widget's identical join).
+    try:
+        await synapse.join_room(room_id, as_user_id=_bot_mxid(config))
+    except SynapseError:
+        logger.info("Bot could not join %s before setting its history_visibility", room_id, exc_info=True)
     try:
         await synapse.send_state_event(
             room_id, "m.room.history_visibility", "", {"history_visibility": visibility},
