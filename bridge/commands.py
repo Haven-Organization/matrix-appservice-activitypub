@@ -251,6 +251,7 @@ from bridge.ghosts import (
     sanitize_localpart_component,
     set_ghost_profile,
 )
+from bridge.allowed_posters import add_poster, clear_posters, list_posters, remove_poster
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.shadow_identity import (
     default_actor_username,
@@ -407,7 +408,7 @@ _COMMAND_PREFIX = ";"
 _COMMAND_KEYWORDS = (
     r"unlink|unfollow|following|import|follow|link|delete|create|replace|rejoin|banner|"
     r"dm|chat|boost|repost|set|unblock|block|unmute|mute|backfill|widget|leave|help|"
-    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id"
+    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters"
 )
 
 
@@ -985,6 +986,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await _handle_unmute(request, sender=sender, room_id=room_id, handle=argument, content=content)
         elif subcommand == "banner":
             await _handle_banner(request, sender=sender, room_id=room_id, argument=argument)
+        elif subcommand == "posters":
+            await _handle_posters(request, sender=sender, room_id=room_id, argument=argument)
         elif subcommand == "dm":
             await _handle_dm(request, sender=sender, room_id=room_id, handle=argument, content=content)
         elif subcommand == "chat":
@@ -1266,6 +1269,12 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                 (
                     f"{_COMMAND_PREFIX}banner mxc://server/mediaid",
                     "Set your fediverse profile's banner image from already-uploaded Matrix media.",
+                ),
+                (
+                    f"{_COMMAND_PREFIX}posters [add|remove @user:example.org]",
+                    "Run inside a Profile Room: list who may post as its identity from that room, or (its "
+                    "owner or a bridge admin) allow or remove someone. Their posts there go out as the "
+                    "identity, never as themselves.",
                 ),
             ],
         ),
@@ -3375,6 +3384,101 @@ async def _is_matrix_admin(request: Request, mxid: str) -> bool:
     except SynapseError:
         logger.warning("Could not check admin status for %s", mxid, exc_info=True)
         return False
+
+
+_POSTERS_USAGE = (
+    f"Usage: {_COMMAND_PREFIX}posters (list who may post as this room's identity) | "
+    f"{_COMMAND_PREFIX}posters add @user:example.org | {_COMMAND_PREFIX}posters remove @user:example.org"
+)
+
+
+async def _handle_posters(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """List, add or remove the allowed posters of the identity whose Profile
+    Room this is run in (see ``bridge.allowed_posters``). Anyone in the room
+    may list them; only the identity's owner or a bridge admin may change
+    them. Adding someone invites them to the room if they aren't in it."""
+    config = request.app.state.config
+    repository = request.app.state.repository
+    record = await repository.get_local_actor_by_room_id(room_id) if room_id else None
+    if record is None:
+        await _notice(request, room_id, f'Run "{_COMMAND_PREFIX}posters" from inside a linked Profile Room.')
+        return
+    identity = domains.handle(record.username)
+
+    parts = argument.strip().split()
+    action = parts[0].lower() if parts else "list"
+    if action == "list" and len(parts) <= 1:
+        posters = await list_posters(repository, record.username)
+        if not posters:
+            await _notice(
+                request, room_id,
+                f"Only {record.matrix_user_id} posts as {identity} from this room. "
+                f'Add someone with "{_COMMAND_PREFIX}posters add @user:example.org".',
+            )
+            return
+        lines = [f"Allowed to post as {identity} from this room, besides its owner {record.matrix_user_id}:"]
+        lines.extend(f"- {mxid}" for mxid in posters)
+        await _notice(request, room_id, "\n".join(lines))
+        return
+    if action not in ("add", "remove") or len(parts) != 2:
+        await _notice(request, room_id, _POSTERS_USAGE)
+        return
+
+    if sender != record.matrix_user_id and not await _is_matrix_admin(request, sender):
+        await _notice(request, room_id, f"Only the owner of {identity} or a bridge admin can change who posts as it.")
+        return
+    mxid = parts[1].strip()
+    if not _MXID_RE.match(mxid):
+        await _notice(request, room_id, f"{mxid} doesn't look like a valid MXID (e.g. @user:example.org).")
+        return
+
+    if action == "remove":
+        if await remove_poster(repository, record.username, mxid):
+            await _notice(
+                request, room_id,
+                f"{mxid} can no longer post as {identity}. What they already published stays up.",
+            )
+        else:
+            await _notice(request, room_id, f"{mxid} isn't one of the allowed posters of {identity}.")
+        return
+
+    if mxid == record.matrix_user_id:
+        await _notice(request, room_id, f"{mxid} owns {identity} and already posts as it.")
+        return
+    if (
+        is_own_bot(mxid, config)
+        or mxid.startswith(f"@{config.appservice.user_prefix}")
+        or is_foreign_bridge_user(mxid, config)
+    ):
+        await _notice(
+            request, room_id,
+            f"{mxid} is a bridge account (a bot, or a mirrored account from another network), "
+            "so it can't post as an identity.",
+        )
+        return
+    if not await add_poster(repository, record.username, mxid):
+        await _notice(request, room_id, f"{mxid} can already post as {identity} from this room.")
+        return
+
+    synapse = request.app.state.synapse
+    bot_mxid = _bot_mxid(config)
+    try:
+        membership = (await synapse.get_room_state(room_id, "m.room.member", mxid, as_user_id=bot_mxid)).get("membership")
+    except SynapseError:
+        membership = None
+    invited = ""
+    if membership not in ("join", "invite"):
+        try:
+            await synapse.invite_user(room_id, mxid, as_user_id=bot_mxid)
+            invited = " I've invited them to this room."
+        except SynapseError as exc:
+            logger.warning("Could not invite poster %s to %s: %s", mxid, room_id, exc)
+            invited = " I couldn't invite them to this room, so invite them yourself."
+    await _notice(
+        request, room_id,
+        f"{mxid} can now post as {identity} from this room: their posts, replies, polls and reactions "
+        f"here go out as {identity}, never as themselves.{invited}",
+    )
 
 
 def _forced_encryption_notice(kind_label: str) -> str:
@@ -8879,6 +8983,7 @@ async def _execute_unlink_profile(request: Request, *, sender: str, room_id: str
         return
 
     await repository.register_local_actor(dataclasses.replace(record, room_id=""))
+    await clear_posters(repository, record.username)
 
     await _notice(
         request, room_id,

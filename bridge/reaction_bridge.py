@@ -52,7 +52,8 @@ from fastapi import Request
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url
 from bridge.commands import is_foreign_bridge_user
-from bridge.shadow_identity import ensure_shadow_actor, is_third_party_still_allowed, shadow_created_notice
+from bridge.allowed_posters import ensure_posting_actor, poster_identity
+from bridge.shadow_identity import is_third_party_still_allowed, shadow_created_notice
 from bridge.inbox_dispatch import _fetch_post_preview, _notify_post_owner, build_preview_media_content, quote_block_html
 from bridge.matrix_links import matrix_to_link
 from bridge.media import build_ap_attachment
@@ -939,7 +940,10 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
         # function rather than just the repost branch below.
         return True
 
-    resolution = await ensure_shadow_actor(request, sender=sender, room_id=room_id)
+    # An allowed poster (";posters") reacts from a Profile Room as its identity.
+    resolution = await ensure_posting_actor(request, sender=sender, room_id=room_id)
+    if resolution is None:
+        return True  # an allowed poster of a parked identity
     actor_record = resolution.record
     if actor_record is None:
         try:
@@ -1201,7 +1205,17 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
         )
         return True
 
-    actor_record = await repository.get_local_actor_by_matrix_id(reaction.reactor_matrix_user_id)
+    # An allowed poster's (";posters") reaction went out as the Profile Room's identity.
+    poster = await poster_identity(request, sender=reaction.reactor_matrix_user_id, room_id=reaction.room_id)
+    if poster is not None and poster.parked:
+        await repository.remove_reaction(reaction.activity_id)
+        return True
+    if poster is not None and reaction.activity_id.startswith(
+        actor_url(request.app.state.config.bridge.public_base_url, poster.record.username) + "/"
+    ):
+        actor_record = poster.record
+    else:
+        actor_record = await repository.get_local_actor_by_matrix_id(reaction.reactor_matrix_user_id)
     if actor_record is None:
         await repository.remove_reaction(reaction.activity_id)
         return True

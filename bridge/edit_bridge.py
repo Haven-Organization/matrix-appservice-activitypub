@@ -41,6 +41,7 @@ from bridge import domains
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_reply_fallback, strip_reply_fallback_html
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id
+from bridge.allowed_posters import poster_identity
 from bridge.custom_emoji import extract_outbound_emoji_tags
 from bridge.media import build_ap_attachment, media_caption, resolve_attachment_or_request_confirmation
 from bridge.mentions import (
@@ -90,7 +91,23 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     if federated is None:
         return True  # editing a message that was never federated -- stays Matrix-only
 
-    actor_record = await repository.get_local_actor_by_matrix_id(sender)
+    # An allowed poster (";posters") edits as the Profile Room's identity,
+    # and only a post they sent themselves.
+    poster = await poster_identity(request, sender=sender, room_id=federated.room_id)
+    if poster is not None:
+        if poster.parked:
+            return True
+        try:
+            edited_event = await request.app.state.synapse.get_event(
+                federated.room_id, federated.event_id, as_user_id=bot_mxid
+            )
+        except SynapseError:
+            return True
+        if edited_event.get("sender") != sender:
+            return True
+        actor_record = poster.record
+    else:
+        actor_record = await repository.get_local_actor_by_matrix_id(sender)
     if actor_record is None:
         return True  # no linked profile -- nothing to sign an Update with
     base = config.bridge.public_base_url
@@ -167,6 +184,10 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
         )
     except SynapseError:
         original_event = None
+    if original_event is not None and original_event.get("sender") != sender:
+        # Matrix ignores an edit of someone else's message, so this never
+        # federates either: e.g. the owner "editing" an allowed poster's post.
+        return True
     if original_event is not None:
         published = _ts_to_iso(original_event.get("origin_server_ts"))
         in_reply_to = await derive_in_reply_to(repository, original_event.get("content") or {})

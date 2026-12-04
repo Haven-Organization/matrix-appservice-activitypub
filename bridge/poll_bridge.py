@@ -45,12 +45,12 @@ from fastapi import Request
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note, Question
 from bridge.activitypub.sanitize import plain_text_to_note_html
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id, username_from_actor_url
+from bridge.allowed_posters import ensure_posting_actor, poster_identity
 from bridge.commands import is_foreign_bridge_user
 from bridge.note_mirroring import deliver_to_actor_or_followers, refresh_poll_tallies
 from bridge.repository import FederatedEvent, PollVoteRecord
 from bridge.shadow_identity import (
     effective_identity_tier,
-    ensure_shadow_actor,
     is_third_party_still_allowed,
     shadow_created_notice,
 )
@@ -97,7 +97,9 @@ async def maybe_distribute_profile_poll(request: Request, event: dict) -> bool:
     if actor_record is None:
         return False  # not a linked Profile Room
     if actor_record.matrix_user_id != sender:
-        return False  # guest polls unsupported -- see this function's own docstring
+        # An allowed poster (";posters") polls as this room's identity, same as the owner.
+        if await poster_identity(request, sender=sender, room_id=room_id) is None:
+            return False  # guest polls unsupported, see this function's own docstring
 
     if await effective_identity_tier(request, actor_record) == "shadow":
         return True
@@ -209,7 +211,9 @@ async def maybe_federate_poll_vote(request: Request, event: dict) -> bool:
     if username_from_actor_url(base, target.author_actor_id) is not None:
         return True  # a LOCAL actor's own poll -- Matrix already natively tallies this
 
-    resolution = await ensure_shadow_actor(request, sender=sender, room_id=room_id)
+    resolution = await ensure_posting_actor(request, sender=sender, room_id=room_id)
+    if resolution is None:
+        return True  # an allowed poster of a parked identity (";posters")
     actor_record = resolution.record
     if actor_record is None:
         try:
@@ -349,7 +353,11 @@ async def maybe_federate_poll_close(request: Request, event: dict) -> bool:
     if target is None:
         return False  # ending a purely-local Matrix poll; nothing to federate
 
-    actor_record = await repository.get_local_actor_by_matrix_id(sender)
+    # An allowed poster (";posters") may close only a poll they started themselves.
+    poster = await poster_identity(request, sender=sender, room_id=target.room_id)
+    if poster is not None and poster.parked:
+        return True
+    actor_record = poster.record if poster is not None else await repository.get_local_actor_by_matrix_id(sender)
     if actor_record is None:
         return True  # no linked profile -- nothing to sign an Update with
 
@@ -362,6 +370,8 @@ async def maybe_federate_poll_close(request: Request, event: dict) -> bool:
     try:
         poll_event = await synapse.get_event(target.room_id, target.event_id, as_user_id=bot_mxid)
     except SynapseError:
+        return True
+    if poster is not None and poll_event.get("sender") != sender:
         return True
     poll_start = (poll_event.get("content") or {}).get(_POLL_START_EVENT_TYPE) or {}
     question_text = (poll_start.get("question") or {}).get("org.matrix.msc1767.text") or ""

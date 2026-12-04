@@ -60,6 +60,7 @@ from bridge.commands import (
     is_foreign_bridge_user,
     message_addresses_bot,
 )
+from bridge.allowed_posters import ensure_posting_actor
 from bridge.shadow_identity import ensure_shadow_actor, is_third_party_still_allowed, shadow_created_notice
 from bridge.custom_emoji import extract_outbound_emoji_tags
 from bridge.media import (
@@ -542,7 +543,9 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
             except SynapseError:
                 pass
             if target_sender and is_foreign_bridge_user(target_sender, config):
-                reply_resolution = await ensure_shadow_actor(request, sender=sender, room_id=room_id)
+                reply_resolution = await ensure_posting_actor(request, sender=sender, room_id=room_id)
+                if reply_resolution is None:
+                    return True  # an allowed poster of a parked identity (";posters")
                 reply_actor_record = reply_resolution.record
                 if reply_actor_record is None:
                     try:
@@ -586,7 +589,10 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
             # to non-post content should become.
             return True
 
-    resolution = await ensure_shadow_actor(request, sender=sender, room_id=room_id)
+    # An allowed poster (";posters") replies from a Profile Room as its identity.
+    resolution = await ensure_posting_actor(request, sender=sender, room_id=room_id)
+    if resolution is None:
+        return True  # an allowed poster of a parked identity
     actor_record = resolution.record
     if actor_record is None:
         try:

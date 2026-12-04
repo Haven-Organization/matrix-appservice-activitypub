@@ -19,6 +19,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
   - [`;id`](#id)
   - [`;import follows`](#import-follows-or-import-following)
   - [`;banner`](#banner-mxcservermediaid)
+  - [`;posters`](#posters--posters-addremove-userexampleorg)
 - [General](#general)
   - [`;help` / `;help <section>`](#help--help-section)
   - [`;follow`](#follow-userinstanceorg)
@@ -118,6 +119,16 @@ Setting up and maintaining your own linked fediverse identity.
 **What it does:** Sets your fediverse profile's banner/header image, distinct from your avatar. Matrix has no stable room-level banner state yet, so it's recorded via MSC4221's `m.room.banner` (under that MSC's own unstable prefix), and every run immediately pushes a signed `Update` to your followers.
 
 **Who can run it:** Only your own profile, only from inside your linked Profile Room. Also reachable via the widget's file-upload control, which skips needing an `mxc://` URI in hand first.
+
+---
+
+### `;posters` / `;posters add|remove @user:example.org`
+
+**Syntax:** Run inside a Profile Room. `;posters` (or `;posters list`) lists who may post as that room's identity; `;posters add @user:example.org` allows someone; `;posters remove @user:example.org` takes it back. Any Matrix user, on this homeserver or another one.
+
+**What it does:** Lets other people post as the identity from its Profile Room. An allowed poster's posts, replies, polls, media and reactions there go out exactly as the owner's would, as the room's identity, never as their own; anywhere else nothing changes for them. They can edit and delete only what they posted themselves (the owner can still delete anything). Adding someone who isn't in the room invites them. Removing someone takes effect at once; what they already published stays up. If the identity is parked (a third-party identity without full access), its posters are parked too. The list is dropped when the identity is unlinked or deleted.
+
+**Who can run it:** Anyone in the room can list. Only the identity's owner or a bridge admin can add or remove. The owner themselves, and bridge accounts (the bot, ghosts, another bridge's users), can't be added.
 
 ---
 

@@ -1369,14 +1369,19 @@ async def _build_profile_post_views(
 
         chunk = history.get("chunk", [])
         found: list[tuple[FederatedEvent, dict]] = []
+        own_actor_id = actor_url(config.bridge.public_base_url, record.username)
         for matrix_event in chunk:
-            if matrix_event.get("type") != "m.room.message" or matrix_event.get("sender") != record.matrix_user_id:
+            if matrix_event.get("type") != "m.room.message":
                 continue
             matrix_event_id = matrix_event.get("event_id")
             if not matrix_event_id:
                 continue
             federated = await repository.get_federated_event_by_matrix_event(matrix_event_id)
             if federated is None:
+                continue
+            # The owner's posts, and an allowed poster's (";posters"), which
+            # went out as this identity too; never a guest's.
+            if matrix_event.get("sender") != record.matrix_user_id and federated.author_actor_id != own_actor_id:
                 continue
             if federated.thread_root_event_id:
                 # A reply -- q replying within their own thread (to their
@@ -1543,9 +1548,16 @@ async def _fetch_room_outbox_notes(
         return []
 
     notes: list[tuple[int, Note]] = []
+    own_actor_id = actor_url(base, username)
+    repository: ActorRepository = request.app.state.repository
     for matrix_event in history.get("chunk", []):
-        if matrix_event.get("type") != "m.room.message" or matrix_event.get("sender") != owner_matrix_id:
+        if matrix_event.get("type") != "m.room.message":
             continue
+        if matrix_event.get("sender") != owner_matrix_id:
+            # An allowed poster's (";posters") post went out as this identity too.
+            federated = await repository.get_federated_event_by_matrix_event(matrix_event.get("event_id") or "")
+            if federated is None or federated.author_actor_id != own_actor_id:
+                continue
         note = await _reconstruct_note_from_matrix_event(request, matrix_event=matrix_event, base=base, username=username)
         if note is None:
             continue

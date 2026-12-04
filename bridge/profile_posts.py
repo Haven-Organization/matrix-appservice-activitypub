@@ -53,6 +53,7 @@ from bridge.commands import (
     message_addresses_bot,
 )
 from bridge.shadow_identity import effective_identity_tier, ensure_shadow_actor, shadow_created_notice
+from bridge.allowed_posters import poster_identity
 from bridge.custom_emoji import extract_outbound_emoji_tags
 from bridge.media import (
     OUTBOUND_EVENT_TYPES,
@@ -484,7 +485,12 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
     if actor_record is None:
         return False  # not a linked Profile Room
     room_owner = actor_record
-    if actor_record.matrix_user_id != sender:
+    # Someone the owner allowed to post as this identity (";posters"): their
+    # message goes out exactly as the owner's would, as this room's identity.
+    poster = await poster_identity(request, sender=sender, room_id=room_id)
+    if poster is not None and poster.parked:
+        return True
+    if actor_record.matrix_user_id != sender and poster is None:
         # A sibling bridge's OWN bot (not a puppeted ghost) posting its
         # native MSC4501 repost record into the room OWNER's own Profile
         # Room, under a com.beeper.per_message_profile naming the owner
@@ -612,7 +618,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
             # suppression a native-ghost repost record already gets below.
         if await _maybe_suppress_msc4501_repost_record(
             request, relates_to=relates_to, body=social_repost_body,
-            reposter_matrix_user_id=actor_record.matrix_user_id,
+            reposter_matrix_user_id=sender if poster is not None else actor_record.matrix_user_id,
         ):
             return True
         # Not a bare permalink -- a genuine quote-post (repost + real

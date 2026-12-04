@@ -38,8 +38,10 @@ from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import Activity
 from bridge.activitypub.remote_actor import resolve_actor_inbox
 from bridge.activitypub.urls import actor_url, main_key_id, username_from_actor_url
+from bridge.allowed_posters import poster_identity
 from bridge.note_mirroring import _DELIVERY_SEMAPHORE
 from bridge.repository import FederatedEvent
+from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,21 @@ async def maybe_federate_delete(request: Request, event: dict) -> bool:
     actor_record = await repository.get_local_actor(username)
     if actor_record is None:
         return True  # the actor has since been unlinked -- nothing to sign a Delete with
+
+    # An allowed poster (";posters") deletes only a post they sent
+    # themselves; the owner (and anyone else Matrix lets redact) any.
+    redaction_sender = event.get("sender", "")
+    poster = await poster_identity(request, sender=redaction_sender, room_id=federated.room_id)
+    if poster is not None and poster.record.username == username:
+        try:
+            redacted_event = await request.app.state.synapse.get_event(
+                federated.room_id, redacted_event_id,
+                as_user_id=f"@{config.appservice.bot_localpart}:{config.synapse.server_name}",
+            )
+        except SynapseError:
+            return True
+        if redacted_event.get("sender") != redaction_sender:
+            return True
 
     delete_activity = Activity(
         id=f"{federated.author_actor_id}/deletes/{uuid.uuid4().hex}",

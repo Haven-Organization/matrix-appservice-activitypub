@@ -1824,6 +1824,7 @@ class InMemoryActorRepository:
         state = self._actors.pop(username, None)
         if state is None:
             return
+        self._identity_settings.pop(username, None)
         matrix_user_id = state.record.matrix_user_id
         remaining_usernames: list[str] = []
         if matrix_user_id in self._actors_by_matrix_id:
