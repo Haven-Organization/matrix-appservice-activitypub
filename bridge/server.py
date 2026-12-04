@@ -149,6 +149,9 @@ def create_app(
         app.state.base_config = config
         app.state.repository = repository or await _create_repository(config)
         app.state.config = await effective_config(config, app.state.repository)
+        # Which domain grants put users' new identities on (bridge.domains),
+        # before anything can create one.
+        await domains.refresh_grant_domains(app.state.repository)
         # Re-applied here (in case a stored bridge.command_prefix override
         # exists) -- create_app already called this once above with just
         # config.yaml's value, before a repository existed to check against.

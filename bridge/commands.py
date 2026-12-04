@@ -1457,7 +1457,7 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
             "Bridge-wide access control and maintenance, gated to a Matrix server admin.",
             [
                 (
-                    f"{_COMMAND_PREFIX}allow mxid|homeserver|room <value> [full|shadow]",
+                    f"{_COMMAND_PREFIX}allow mxid|homeserver|room <value> [full|shadow] [domain <domain>]",
                     "Let a third party use this bridge: an exact MXID or a whole homeserver's users, at "
                     '"full" access (self-service profile/DM/Chat) or "shadow" (auto-minted identity that '
                     "mirrors their Matrix profile, no self-service commands -- the default if you don't "
@@ -1465,6 +1465,8 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                     'already-bridged room, always "shadow", never covering commands even there -- takes a '
                     "room ID or #alias, or no room at all to default to wherever you run it (if that room "
                     "is already bridged as something). Whitelisting a homeserver asks for confirmation first. "
+                    '"domain <domain>" (mxid/homeserver only) puts their new identities on one of this '
+                    "bridge's domains instead of the primary one; omitted, a re-run keeps the stored one. "
                     f'"{_COMMAND_PREFIX}disallow mxid <value>" bans that one user outright (even on an '
                     f'otherwise-allowed homeserver or room); "{_COMMAND_PREFIX}disallow homeserver|room <value>" '
                     "removes that grant (room also defaults to the current room the same way).",
@@ -11103,8 +11105,10 @@ _ALLOW_RULE_TYPES = ("mxid", "homeserver", "room")
 _ALLOW_TIERS = ("full", "shadow")
 
 _ALLOW_USAGE = (
-    f"Usage: {_COMMAND_PREFIX}allow mxid @user:example.org [full|shadow] | "
-    f"{_COMMAND_PREFIX}allow homeserver example.org [full|shadow] (tier defaults to shadow if omitted) | "
+    f"Usage: {_COMMAND_PREFIX}allow mxid @user:example.org [full|shadow] [domain <domain>] | "
+    f"{_COMMAND_PREFIX}allow homeserver example.org [full|shadow] [domain <domain>] (tier defaults to "
+    "shadow if omitted; domain picks which of this bridge's domains their new identities go on, and "
+    "keeps the stored one if omitted) | "
     f"{_COMMAND_PREFIX}allow room [!roomid:example.org|#alias:example.org] (always shadow -- passive "
     "content only, doesn't cover commands; room is optional if the CURRENT room is already bridged "
     "as something)"
@@ -11145,8 +11149,27 @@ async def _resolve_room_id_or_alias(request: Request, value: str) -> tuple[str |
 # extra step.
 _ALLOW_HOMESERVER_WARNING_MARKER = "This will let EVERY user on"
 _ALLOW_HOMESERVER_DOMAIN_FROM_MARKER_RE = re.compile(
-    re.escape(_ALLOW_HOMESERVER_WARNING_MARKER) + r" (\S+) use this bridge at (full|shadow) tier"
+    re.escape(_ALLOW_HOMESERVER_WARNING_MARKER)
+    + r" (\S+) use this bridge at (full|shadow) tier(?:, with new identities on (\S+))?"
 )
+
+
+def _split_allow_domain(parts: list[str]) -> tuple[list[str], str | None, str | None]:
+    """Take a trailing ``domain <d>`` off ``;allow``'s arguments. Returns
+    ``(rest, domain, error)``: ``domain`` is None when not given, ``""``
+    for the primary domain, else one of ``bridge.additional_domains``."""
+    lowered = [part.lower() for part in parts]
+    if "domain" not in lowered[1:]:
+        return parts, None, None
+    index = lowered.index("domain", 1)
+    if index != len(parts) - 2:
+        return parts, None, _ALLOW_USAGE
+    domain = parts[-1].lower().rstrip(".")
+    if not domains.is_ours(domain):
+        return parts, None, (
+            f'"{parts[-1]}" isn\'t one of this bridge\'s domains ({", ".join(domains.all_domains())}).'
+        )
+    return parts[:index], ("" if domain == domains.primary() else domain), None
 
 
 async def _handle_allow(request: Request, *, sender: str, room_id: str, argument: str) -> None:
@@ -11170,8 +11193,19 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
         return
     rule_type = parts[0].lower()
     repository = request.app.state.repository
+    parts, domain, error = _split_allow_domain(parts)
+    if error is not None:
+        await _notice(request, room_id, error)
+        return
 
     if rule_type == "room":
+        if domain is not None:
+            await _notice(
+                request, room_id,
+                "A room grant only covers passive content, so it has no domain: give one with an mxid or "
+                "homeserver grant instead.",
+            )
+            return
         if len(parts) > 2:
             await _notice(request, room_id, _ALLOW_USAGE)
             return
@@ -11228,12 +11262,14 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
         if not _MXID_RE.match(value):
             await _notice(request, room_id, f"{value} doesn't look like a valid MXID (e.g. @user:example.org).")
             return
-        await repository.add_third_party_allow("mxid", value, tier, granted_by=sender)
+        await repository.add_third_party_allow("mxid", value, tier, granted_by=sender, domain=domain)
+        await domains.refresh_grant_domains(repository)
         from bridge.membership import accept_pending_knocks_for_allow_grant  # local: membership imports this module
 
         accepted = await accept_pending_knocks_for_allow_grant(request, mxid=value)
         note = f" Accepted {accepted} already-pending knock(s) of theirs on ghost profiles." if accepted else ""
-        await _notice(request, room_id, f"Allowed {value} to use this bridge at {tier} tier.{note}")
+        on = "" if domain is None else f" Their new identities go on {domain or domains.primary()}."
+        await _notice(request, room_id, f"Allowed {value} to use this bridge at {tier} tier.{on}{note}")
         return
 
     # homeserver -- confirmation-gated, see _ALLOW_HOMESERVER_WARNING_MARKER.
@@ -11246,8 +11282,11 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
             await _notice(request, "", "Allowing a whole homeserver has to be confirmed in a room, and you have no notifications room: use the command.")
             return
         await _notice(request, "", "Reply to the bot's message in your notifications room to confirm.")
+    # Named in the warning (even the primary one) so the confirmation
+    # below can recover it, same as the tier.
+    on = "" if domain is None else f", with new identities on {domain or domains.primary()}"
     warning = (
-        f"⚠️ {_ALLOW_HOMESERVER_WARNING_MARKER} {value} use this bridge at {tier} tier -- that's every "
+        f"⚠️ {_ALLOW_HOMESERVER_WARNING_MARKER} {value} use this bridge at {tier} tier{on} -- that's every "
         "account on a server you don't control, not just people you already trust. This can be "
         f'undone later with "{_COMMAND_PREFIX}disallow homeserver {value}" (though any identity '
         f'already provisioned under it stays around until deleted -- see "{_COMMAND_PREFIX}delete profile").\n\n'
@@ -11255,7 +11294,7 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
     )
     formatted_warning = (
         f"<p>⚠️ {html.escape(_ALLOW_HOMESERVER_WARNING_MARKER)} <strong>{html.escape(value)}</strong> "
-        f"use this bridge at {tier} tier -- that's every account on a server you don't control, "
+        f"use this bridge at {tier} tier{html.escape(on)} -- that's every account on a server you don't control, "
         "not just people you already trust. "
         f"This can be undone later with \"{_COMMAND_PREFIX}disallow homeserver {html.escape(value)}\" "
         "(though any identity already provisioned under it stays around until deleted).</p>"
@@ -11316,21 +11355,31 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
     domain_match = _ALLOW_HOMESERVER_DOMAIN_FROM_MARKER_RE.search(warning_body)
     if domain_match is None:
         return False
-    homeserver, tier = domain_match.group(1), domain_match.group(2)
+    homeserver, tier, domain = domain_match.group(1), domain_match.group(2), domain_match.group(3)
 
     token = _command_relates_to_var.set(_preserve_command_thread(content, event.get("event_id")))
     try:
         if not await _is_matrix_admin(request, sender):
             await _notice(request, room_id, "Only a Matrix server admin can confirm this.")
             return True
+        if domain is not None:
+            domain = domain.lower()
+            if not domains.is_ours(domain):
+                await _notice(request, room_id, f"{domain} is no longer one of this bridge's domains.")
+                return True
+            domain = "" if domain == domains.primary() else domain
         repository = request.app.state.repository
-        await repository.add_third_party_allow("homeserver", homeserver, tier, granted_by=sender)
+        await repository.add_third_party_allow(
+            "homeserver", homeserver, tier, granted_by=sender, domain=domain
+        )
+        await domains.refresh_grant_domains(repository)
         from bridge.membership import accept_pending_knocks_for_allow_grant  # local: membership imports this module
 
         accepted = await accept_pending_knocks_for_allow_grant(request, homeserver=homeserver)
         note = f" Accepted {accepted} already-pending knock(s) on ghost profiles from that homeserver." if accepted else ""
+        on = "" if domain is None else f" Their new identities go on {domain or domains.primary()}."
         await _notice(
-            request, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{note}"
+            request, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{on}{note}"
         )
     finally:
         _command_relates_to_var.reset(token)
@@ -11395,6 +11444,7 @@ async def _handle_disallow(request: Request, *, sender: str, room_id: str, argum
     value = parts[1].strip()
     if rule_type == "mxid":
         await repository.set_third_party_ban(value, granted_by=sender)
+        await domains.refresh_grant_domains(repository)
         await _notice(
             request, room_id,
             f"Banned {value} from this bridge. This overrides any homeserver- or room-level grant for "
@@ -11402,6 +11452,7 @@ async def _handle_disallow(request: Request, *, sender: str, room_id: str, argum
         )
         return
     await repository.remove_third_party_allow(rule_type, value)
+    await domains.refresh_grant_domains(repository)
     await _notice(
         request, room_id,
         f"Removed the {rule_type} grant for {value}. Any identity already provisioned under it stays "
@@ -11432,5 +11483,8 @@ async def _handle_allowed(request: Request, *, sender: str, room_id: str) -> Non
         if not matching:
             continue
         lines.append(f"{rule_type}:")
-        lines.extend(f"- {grant.value}: {grant.tier} (by {grant.granted_by})" for grant in matching)
+        lines.extend(
+            f"- {grant.value}: {grant.tier}{f', on {grant.domain}' if grant.domain else ''} (by {grant.granted_by})"
+            for grant in matching
+        )
     await _notice(request, room_id, "\n".join(lines))

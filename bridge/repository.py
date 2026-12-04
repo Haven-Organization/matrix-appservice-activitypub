@@ -207,6 +207,11 @@ class ThirdPartyAllowRecord:
     in. See ``ActorRepository.resolve_third_party_tier``. ``granted_by``/
     ``granted_at`` are audit-trail only, never read for any permission
     decision.
+
+    ``domain`` (``mxid``/``homeserver`` rows only) is the bridge domain
+    (``bridge.domain`` or one of ``bridge.additional_domains``) the granted
+    user's NEW identities are created on; ``None`` means the primary
+    domain. See ``bridge.domains.user_domain`` for the precedence.
     """
 
     rule_type: str
@@ -214,6 +219,7 @@ class ThirdPartyAllowRecord:
     tier: str
     granted_by: str
     granted_at: str
+    domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -853,7 +859,9 @@ class ActorRepository(Protocol):
         who to DM a summary to."""
         ...
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, domain: str | None = None
+    ) -> None:
         """Grant third-party access to ``value`` (an MXID, homeserver
         domain, or room ID depending on ``rule_type``) at ``tier``
         (``"full"`` or ``"shadow"`` for ``mxid``/``homeserver``; always
@@ -861,7 +869,11 @@ class ActorRepository(Protocol):
         mean). Idempotent -- granting the same ``(rule_type, value)`` again
         just overwrites ``tier`` and refreshes ``granted_by``/``granted_at``
         (this is also how an existing ``"banned"`` mxid row gets
-        un-banned -- allowing them again overwrites it)."""
+        un-banned -- allowing them again overwrites it).
+
+        ``domain``: ``None`` keeps the row's stored domain (none for a new
+        row), ``""`` clears it (the primary domain), anything else sets it.
+        Callers check it is one of the bridge's domains."""
         ...
 
     async def remove_third_party_allow(self, rule_type: str, value: str) -> None:
@@ -2007,13 +2019,19 @@ class InMemoryActorRepository:
     async def list_local_usernames(self) -> list[str]:
         return [username for username, state in self._actors.items() if state.record.room_id]
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, domain: str | None = None
+    ) -> None:
+        if domain is None:
+            existing = self._third_party_allows.get((rule_type, value))
+            domain = existing.domain if existing is not None else None
         self._third_party_allows[(rule_type, value)] = ThirdPartyAllowRecord(
             rule_type=rule_type,
             value=value,
             tier=tier,
             granted_by=granted_by,
             granted_at=datetime.now(timezone.utc).isoformat(),
+            domain=domain or None,
         )
 
     async def remove_third_party_allow(self, rule_type: str, value: str) -> None:

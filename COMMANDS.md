@@ -547,7 +547,7 @@ Bridge-wide access control and maintenance, gated to a Matrix server admin regar
 
 ### `;allow mxid|homeserver|room <value> [full|shadow]`
 
-**Syntax:** `;allow mxid @user:example.org [full|shadow]`, `;allow homeserver example.org [full|shadow]` (tier defaults to `shadow` if you don't say), or `;allow room [!roomid:example.org|#alias:example.org]` (no tier -- always `shadow`; room is optional).
+**Syntax:** `;allow mxid @user:example.org [full|shadow] [domain <domain>]`, `;allow homeserver example.org [full|shadow] [domain <domain>]` (tier defaults to `shadow` if you don't say), or `;allow room [!roomid:example.org|#alias:example.org]` (no tier -- always `shadow`; room is optional).
 
 **What it does:** Grants third-party access to whoever/wherever `<value>` names:
 
@@ -555,6 +555,8 @@ Bridge-wide access control and maintenance, gated to a Matrix server admin regar
 - `room` -- any third party at all, from any homeserver, gets a shadow identity just by posting/reacting/replying in this one already-bridged room, with no individual or homeserver vetting needed. Always `shadow`, and scoped ONLY to that room and ONLY to passive content -- it does **not** satisfy the command-dispatch gate, so even `;follow` still needs its own `mxid`/`homeserver` grant; following would hand out a real signed `Follow` under this bridge's reputation and continue into a brand new room this grant was never meant to cover. Getting in via one room's grant gives no standing in any other room. Processed immediately even if the bot isn't currently a member of that room (warns, but still applies once it is). Takes a room ID, a `#alias:example.org` (resolved via the homeserver's directory), or no room at all -- run bare (just `;allow room`) from inside the room you want to allow, as long as it's already bridged as something (a Profile Room, Channel, Community, Group, DM/Chat room, ...); run from an unrelated, un-bridged room, it tells you there's nothing to default to and asks you to name one.
 
 Precedence, most to least specific: an `mxid` grant (including a ban, see `;disallow` below) always wins outright; else a `homeserver` grant; else, only for the actions that consult it at all (not commands), a `room` grant for the room the action is actually happening in.
+
+`domain <domain>` (`mxid`/`homeserver` grants only; a `room` grant refuses it) picks which of the bridge's domains (`bridge.domain` or one of [`bridge.additional_domains`](CONFIG.md#bridge-additional_domains)) the granted user's NEW identities go on, e.g. `;allow homeserver example.net full domain example.com` gives every user of example.net identities like `@alice_example.net@example.com`. Anything else is refused. Running `;allow` again for the same user or homeserver without `domain` keeps the stored one; give the primary domain to go back to it. A user whose homeserver is an additional domain's own `matrix_server_name` always gets that domain; otherwise their `mxid` grant's domain wins over their `homeserver` grant's, and with neither it's the primary domain. Identities that already exist never move. A ban stores no domain.
 
 **Who can run it:** Matrix server admins only.
 
@@ -578,7 +580,7 @@ Either way, never tears down any identity already provisioned under the grant --
 
 **Syntax:** `;allowed`, no argument.
 
-**What it does:** Lists every current third-party access grant, grouped by kind, with each one's tier (including a banned mxid), plus whether `bridge.third_party_access` is currently on or off.
+**What it does:** Lists every current third-party access grant, grouped by kind, with each one's tier (including a banned mxid) and domain (when it has one), plus whether `bridge.third_party_access` is currently on or off.
 
 **Who can run it:** Matrix server admins only.
 

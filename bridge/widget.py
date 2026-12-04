@@ -822,10 +822,13 @@ async def widget_admin_grants(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "third_party_access": config.bridge.third_party_access,
+            # What a grant's "domain" may be, the primary one first.
+            "domains": domains.all_domains(),
             "grants": [
                 {
                     "rule_type": g.rule_type, "value": g.value, "tier": g.tier,
                     "granted_by": g.granted_by, "granted_at": g.granted_at,
+                    "domain": g.domain,
                 }
                 for g in grants
             ],
@@ -840,11 +843,16 @@ async def widget_admin_allow(request: Request) -> JSONResponse:
     rule_type = body.get("rule_type", "")
     value = body.get("value", "")
     tier = body.get("tier", "")
+    domain = body.get("domain", "")
     if rule_type not in _ALLOW_RULE_TYPES or not isinstance(value, str) or not value.strip():
         raise HTTPException(400, f"rule_type must be one of {_ALLOW_RULE_TYPES} and value is required")
     argument = f"{rule_type} {value.strip()}"
     if isinstance(tier, str) and tier.strip():
         argument += f" {tier.strip()}"
+    # Optional: which of the bridge's domains their new identities go on
+    # (checked by _handle_allow like the command's "domain <d>").
+    if isinstance(domain, str) and domain.strip():
+        argument += f" domain {domain.strip().split()[0]}"
     return await _dispatch(request, "", _handle_allow, argument=argument)
 
 
@@ -4699,6 +4707,10 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const RULE_TYPES = ["mxid", "homeserver", "room"];
     const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
     const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
+    // Which domain a grant puts new identities on: only shown when the
+    // bridge has more than one; "" keeps a grant's stored domain.
+    const domainSelect = dropdown([{ value: "", label: "Domain: keep" }], "", null, "Domain");
+    let hasDomains = false;
     const valueInput = el("input", {
       type: "text",
       placeholder: "@user:example.org, example.org, !room:example.org, or #alias:example.org",
@@ -4706,6 +4718,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
 
     function syncTierVisibility() {
       tierSelect.classList.toggle("hidden", typeSelect.value === "room");
+      domainSelect.classList.toggle("hidden", !hasDomains || typeSelect.value === "room");
     }
     syncTierVisibility();
 
@@ -4715,6 +4728,9 @@ _PAGE = Page(build_page(r"""<!doctype html>
     function loadGrants() {
       api("/widget/api/admin/grants").then((data) => {
         statusLine.textContent = "Third-party access is currently " + (data.third_party_access ? "ON" : "OFF") + ".";
+        hasDomains = (data.domains || []).length > 1;
+        if (hasDomains) domainSelect.setOptions([{ value: "", label: "Domain: keep" }].concat(data.domains.map((d) => ({ value: d, label: d }))));
+        syncTierVisibility();
         list.innerHTML = "";
         if (!data.grants.length) {
           list.appendChild(el("div", { class: "muted", text: "No grants yet." }));
@@ -4724,7 +4740,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
           list.appendChild(el("div", { class: "list-item" }, [
             el("div", { class: "meta" }, [
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
-              el("div", { class: "note", text: "tier: " + g.tier + " · granted by " + g.granted_by }),
+              el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · on " + g.domain : "") + " · granted by " + g.granted_by }),
             ]),
             small(dangerButton("Revoke", (e) =>
               doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
@@ -4737,13 +4753,14 @@ _PAGE = Page(build_page(r"""<!doctype html>
       el("h2", { text: "Third-party access" }),
       el("div", { class: "sub", text: "Let a user, homeserver, or a single already-bridged room's passive content use this bridge." }),
       statusLine,
-      el("div", { class: "row" }, [typeSelect, tierSelect]),
+      el("div", { class: "row" }, [typeSelect, tierSelect, domainSelect]),
       el("div", { class: "row" }, [
         valueInput,
         primaryButton("Grant", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };
           if (typeSelect.value !== "room") body.tier = tierSelect.value;
+          if (typeSelect.value !== "room" && domainSelect.value) body.domain = domainSelect.value;
           doAction("/widget/api/admin/allow", body, e.target)
             .then(() => { valueInput.value = ""; loadGrants(); });
         }),

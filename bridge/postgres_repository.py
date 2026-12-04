@@ -100,6 +100,7 @@ _SCHEMA_STATEMENTS = [
         tier TEXT NOT NULL DEFAULT 'shadow',
         granted_by TEXT NOT NULL,
         granted_at TIMESTAMPTZ NOT NULL,
+        domain TEXT,
         PRIMARY KEY (rule_type, value)
     )
     """,
@@ -503,6 +504,9 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE remote_actor_rooms ADD COLUMN IF NOT EXISTS banner_url TEXT",
     "ALTER TABLE remote_actor_rooms ADD COLUMN IF NOT EXISTS pending_backfill BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE federated_events ADD COLUMN IF NOT EXISTS thread_root_event_id TEXT",
+    # The domain a grant puts the user's new identities on (NULL: the
+    # primary domain), added for bridge.additional_domains.
+    "ALTER TABLE third_party_allowlist ADD COLUMN IF NOT EXISTS domain TEXT",
     # Renamed 2026-07-11 (boost -> repost terminology, project-wide) -- a
     # DO block (not a plain ADD COLUMN IF NOT EXISTS like the others here)
     # since this needs to actually preserve existing data via RENAME
@@ -1327,17 +1331,22 @@ class PostgresActorRepository:
 
     # -- third-party allowlist -----------------------------------------------
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str) -> None:
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, domain: str | None = None
+    ) -> None:
+        # domain None keeps the stored one, "" clears it (see the base
+        # class docstring).
         await self._pool.execute(
             """
-            INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at)
-            VALUES ($1, $2, $3, $4, now())
+            INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at, domain)
+            VALUES ($1, $2, $3, $4, now(), NULLIF($5::text, ''))
             ON CONFLICT (rule_type, value) DO UPDATE SET
                 tier = EXCLUDED.tier,
                 granted_by = EXCLUDED.granted_by,
-                granted_at = EXCLUDED.granted_at
+                granted_at = EXCLUDED.granted_at,
+                domain = CASE WHEN $5::text IS NULL THEN third_party_allowlist.domain ELSE EXCLUDED.domain END
             """,
-            rule_type, value, tier, granted_by,
+            rule_type, value, tier, granted_by, domain,
         )
 
     async def remove_third_party_allow(self, rule_type: str, value: str) -> None:
@@ -1353,7 +1362,8 @@ class PostgresActorRepository:
             ON CONFLICT (rule_type, value) DO UPDATE SET
                 tier = 'banned',
                 granted_by = EXCLUDED.granted_by,
-                granted_at = EXCLUDED.granted_at
+                granted_at = EXCLUDED.granted_at,
+                domain = NULL
             """,
             mxid, granted_by,
         )
@@ -1372,6 +1382,7 @@ class PostgresActorRepository:
                 tier=row["tier"],
                 granted_by=row["granted_by"],
                 granted_at=row["granted_at"].isoformat(),
+                domain=row["domain"] or None,
             )
             for row in rows
         ]

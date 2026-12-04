@@ -12,10 +12,14 @@ around as before. Anything that shows a handle goes through ``handle``.
 
 Whose actors are on which domain: a Matrix user's homeserver decides. Users
 of an additional domain's ``matrix_server_name`` get their identities
-there, everyone else on the primary domain. Who may have one at all is
-unchanged (grants for users of other homeservers).
+there. Anyone else gets the domain of their own mxid grant if it names
+one, else that of their homeserver grant, else the primary domain. Who may
+have one at all is unchanged (grants for users of other homeservers), and
+existing identities never move.
 
 ``configure`` is called once with the loaded config (``create_app``).
+Grant domains are kept in memory here: ``refresh_grant_domains`` loads
+them at startup and after every grant change.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from bridge.additional_domains import AdditionalDomain
 
 _primary = ""
 _entries: tuple[AdditionalDomain, ...] = ()
+# (rule_type, value) -> domain, for mxid/homeserver grants that name one.
+_grant_domains: dict[tuple[str, str], str] = {}
 
 
 def configure(config: Any) -> None:
@@ -55,11 +61,46 @@ def is_ours(domain: str) -> bool:
     return domain.lower().rstrip(".") in all_domains()
 
 
-def user_domain(mxid: str) -> str:
-    """The domain ``mxid``'s identities are on."""
+def set_grant_domains(grants: Any) -> None:
+    """Replace the in-memory grant domains with those of ``grants``
+    (``ThirdPartyAllowRecord``s)."""
+    global _grant_domains
+    _grant_domains = {
+        (g.rule_type, g.value): g.domain.lower()
+        for g in grants
+        if g.rule_type in ("mxid", "homeserver") and g.tier != "banned" and g.domain
+    }
+
+
+async def refresh_grant_domains(repository: Any) -> None:
+    """Reload the grant domains from ``repository``. Called at startup
+    and after every grant is added, changed or removed."""
+    set_grant_domains(await repository.list_third_party_allows())
+
+
+def server_domain(mxid: str) -> str | None:
+    """The additional domain whose ``matrix_server_name`` is ``mxid``'s
+    homeserver, or None."""
     server = mxid.partition(":")[2].lower()
     found = next((d for d in _entries if d.matrix_server_name == server), None)
-    return found.domain if found is not None else _primary
+    return found.domain if found is not None else None
+
+
+def grant_domain(mxid: str) -> str | None:
+    """The domain ``mxid``'s grants put their identities on (mxid grant
+    first, then homeserver grant), if any and still one of ours."""
+    server = mxid.partition(":")[2].lower()
+    for key in (("mxid", mxid), ("homeserver", server)):
+        domain = _grant_domains.get(key)
+        if domain and is_ours(domain):
+            return domain
+    return None
+
+
+def user_domain(mxid: str) -> str:
+    """The domain ``mxid``'s NEW identities go on: its homeserver's own
+    additional domain, else its grant's domain, else the primary."""
+    return server_domain(mxid) or grant_domain(mxid) or _primary
 
 
 def has_own_domain(mxid: str) -> bool:

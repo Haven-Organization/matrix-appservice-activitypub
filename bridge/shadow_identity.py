@@ -87,14 +87,14 @@ def default_actor_username(mxid: str, *, is_third_party: bool) -> str:
     bridge's one global username namespace.
 
     A homeserver with a domain of its own (``bridge.domains``): the
-    localpart, on that domain (stored as ``localpart@domain``)."""
-    if domains.has_own_domain(mxid):
-        localpart = mxid.lstrip("@").split(":", 1)[0]
-        return domains.stored(sanitize_localpart_component(localpart), domains.user_domain(mxid))
-    if is_third_party:
-        return third_party_username_from_mxid(mxid)
+    localpart, on that domain (stored as ``localpart@domain``). A user
+    whose grant names a domain: the same name as above, on that domain."""
     localpart = mxid.lstrip("@").split(":", 1)[0]
-    return sanitize_localpart_component(localpart)
+    if domains.server_domain(mxid) is None and is_third_party:
+        name = third_party_username_from_mxid(mxid)
+    else:
+        name = sanitize_localpart_component(localpart)
+    return domains.stored(name, domains.user_domain(mxid))
 
 
 async def resolve_third_party_tier(repository, *, mxid: str, homeserver: str, room_id: str = "") -> str | None:

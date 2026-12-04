@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS third_party_allowlist (
     tier TEXT NOT NULL DEFAULT 'shadow',
     granted_by TEXT NOT NULL,
     granted_at TEXT NOT NULL,
+    domain TEXT,
     PRIMARY KEY (rule_type, value)
 );
 
@@ -936,6 +937,11 @@ class SqliteActorRepository:
                 f"ALTER TABLE third_party_allowlist ADD COLUMN tier TEXT NOT NULL DEFAULT '{default_tier}'"
             )
             self._conn.commit()
+        # The domain a grant puts the user's new identities on (NULL: the
+        # primary domain), added for bridge.additional_domains.
+        if "domain" not in columns:
+            self._conn.execute("ALTER TABLE third_party_allowlist ADD COLUMN domain TEXT")
+            self._conn.commit()
         # A pre-upgrade database may have 'room' rows from before the first
         # redesign pass removed that rule_type -- room-scoped grants are
         # back (see ActorRecord.is_third_party's sibling docs and
@@ -1718,22 +1724,29 @@ class SqliteActorRepository:
 
     # -- third-party allowlist -----------------------------------------------
 
-    def _add_third_party_allow(self, rule_type: str, value: str, tier: str, granted_by: str) -> None:
+    def _add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, granted_by: str, domain: str | None
+    ) -> None:
+        # domain None keeps the stored one, "" clears it (see the base
+        # class docstring).
         self._conn.execute(
             """
-            INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO third_party_allowlist (rule_type, value, tier, granted_by, granted_at, domain)
+            VALUES (?, ?, ?, ?, ?, NULLIF(?, ''))
             ON CONFLICT(rule_type, value) DO UPDATE SET
                 tier=excluded.tier,
                 granted_by=excluded.granted_by,
-                granted_at=excluded.granted_at
+                granted_at=excluded.granted_at,
+                domain=CASE WHEN ? IS NULL THEN third_party_allowlist.domain ELSE excluded.domain END
             """,
-            (rule_type, value, tier, granted_by, datetime.now(timezone.utc).isoformat()),
+            (rule_type, value, tier, granted_by, datetime.now(timezone.utc).isoformat(), domain, domain),
         )
         self._conn.commit()
 
-    async def add_third_party_allow(self, rule_type: str, value: str, tier: str, *, granted_by: str) -> None:
-        await self._run(self._add_third_party_allow, rule_type, value, tier, granted_by)
+    async def add_third_party_allow(
+        self, rule_type: str, value: str, tier: str, *, granted_by: str, domain: str | None = None
+    ) -> None:
+        await self._run(self._add_third_party_allow, rule_type, value, tier, granted_by, domain)
 
     def _remove_third_party_allow(self, rule_type: str, value: str) -> None:
         self._conn.execute(
@@ -1752,7 +1765,8 @@ class SqliteActorRepository:
             ON CONFLICT(rule_type, value) DO UPDATE SET
                 tier='banned',
                 granted_by=excluded.granted_by,
-                granted_at=excluded.granted_at
+                granted_at=excluded.granted_at,
+                domain=NULL
             """,
             (mxid, granted_by, datetime.now(timezone.utc).isoformat()),
         )
@@ -1778,6 +1792,7 @@ class SqliteActorRepository:
                 tier=row["tier"],
                 granted_by=row["granted_by"],
                 granted_at=row["granted_at"],
+                domain=row["domain"] or None,
             )
             for row in rows
         ]
