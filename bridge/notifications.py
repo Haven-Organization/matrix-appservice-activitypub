@@ -132,7 +132,7 @@ async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | 
         return None
 
     await repository.register_bot_dm_room(matrix_user_id, room_id)
-    await add_bridge_widget(request, room_id=room_id)
+    await add_bridge_widget(request, room_id=room_id, owner=matrix_user_id)
     await add_room_to_space(
         request, matrix_user_id=matrix_user_id, child_room_id=room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER
     )

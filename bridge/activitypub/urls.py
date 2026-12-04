@@ -3,37 +3,57 @@
 Centralized so the Actor IRI scheme (``{base}/actor/{username}``, etc.) is
 defined exactly once and stays consistent across routes, webfinger
 documents, and outgoing signed requests.
+
+A local actor on an additional domain (``bridge.domains``: stored as
+``alice@example.com``) lives under that domain's own base URL instead of
+the ``base_url`` passed in, which is always the primary one.
 """
 
 from __future__ import annotations
 
+from bridge import domains
+
+
+def _place(base_url: str, username: str) -> tuple[str, str]:
+    """``(base URL, path name)`` of a local actor."""
+    if "@" not in username:
+        return base_url, username
+    return domains.base_of(username, base_url), domains.local_part(username)
+
 
 def actor_url(base_url: str, username: str) -> str:
-    return f"{base_url}/actor/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/actor/{name}"
 
 
 def inbox_url(base_url: str, username: str) -> str:
-    return f"{base_url}/inbox/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/inbox/{name}"
 
 
 def outbox_url(base_url: str, username: str) -> str:
-    return f"{base_url}/outbox/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/outbox/{name}"
 
 
 def followers_url(base_url: str, username: str) -> str:
-    return f"{base_url}/followers/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/followers/{name}"
 
 
 def following_url(base_url: str, username: str) -> str:
-    return f"{base_url}/following/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/following/{name}"
 
 
 def featured_url(base_url: str, username: str) -> str:
-    return f"{base_url}/featured/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/featured/{name}"
 
 
 def moderators_url(base_url: str, username: str) -> str:
-    return f"{base_url}/moderators/{username}"
+    base, name = _place(base_url, username)
+    return f"{base}/moderators/{name}"
 
 
 def main_key_id(base_url: str, username: str) -> str:
@@ -47,13 +67,17 @@ def shared_inbox_url(base_url: str) -> str:
 def username_from_actor_url(base_url: str, actor_id: str) -> str | None:
     """Reverse of ``actor_url`` -- the local username an actor IRI refers to,
     or None if it isn't one of ours (e.g. a remote actor's IRI)."""
-    prefix = f"{base_url}/actor/"
-    if not actor_id.startswith(prefix):
-        return None
-    rest = actor_id[len(prefix):]
-    if not rest or "/" in rest:
-        return None
-    return rest
+    for base, domain in ((base_url, ""), *((d.public_base_url, d.domain) for d in domains.entries())):
+        prefix = f"{base}/actor/"
+        if not actor_id.startswith(prefix):
+            continue
+        rest = actor_id[len(prefix):]
+        # A name with "@" is never a path name: alice@example.com lives
+        # under example.com's own base, not the primary's.
+        if not rest or "/" in rest or "@" in rest:
+            return None
+        return domains.stored(rest, domain)
+    return None
 
 
 def media_url(base_url: str, mxc_uri: str) -> str:
@@ -85,8 +109,9 @@ def resolve_own_media_proxy_mxc(base_url: str, url: str) -> str | None:
     2026-07-10: reposting the same local post from N different remote
     accounts produced N distinct mxc:// copies of the identical file).
     """
-    prefix = f"{base_url}/media/"
-    if not url.startswith(prefix):
+    prefix = next((f"{b}/media/" for b in (base_url, *(d.public_base_url for d in domains.entries()))
+                   if url.startswith(f"{b}/media/")), None)
+    if prefix is None:
         return None
     server_and_id = url.removeprefix(prefix)
     if server_and_id.count("/") != 1 or not all(server_and_id.split("/")):

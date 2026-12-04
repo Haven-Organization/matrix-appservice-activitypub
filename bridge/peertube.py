@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, PublicKey, Video, VideoIdentifier
 from bridge.activitypub.remote_actor import resolve_actor_inbox
@@ -542,7 +543,7 @@ async def push_channel_update(request: Any, channel: Any) -> None:
     actor = Actor(
         id=actor_url(base, channel.username),
         type="Group",
-        preferred_username=channel.username,
+        preferred_username=domains.local_part(channel.username),
         name=channel.display_name or channel.username,
         summary=plain_text_to_note_html(channel.summary) if channel.summary else channel.summary,
         url=actor_url(base, channel.username),

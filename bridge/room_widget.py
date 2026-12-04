@@ -17,6 +17,7 @@ import uuid
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def _bot_mxid(config) -> str:
     return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
 
-async def add_bridge_widget(request: Request, *, room_id: str) -> bool:
+async def add_bridge_widget(request: Request, *, room_id: str, owner: str = "") -> bool:
     """Add this bridge's room widget to ``room_id``, always as the bridge
     bot -- never a ghost, even for a room a ghost created (every Remote
     User Room, ghost DM room, ghost Chat room), so the widget consistently
@@ -58,8 +59,13 @@ async def add_bridge_widget(request: Request, *, room_id: str) -> bool:
 
     A fresh widget id is minted every call (rather than reusing a fixed
     one), so calling this again against a room that already has one adds a
-    second instance instead of silently no-op'ing against the existing one."""
+    second instance instead of silently no-op'ing against the existing one.
+
+    ``owner``: whose room it is. Its widget loads from the address of
+    their domain (``bridge.domains``), the primary one by default."""
     config = request.app.state.config
+    own_domain = domains.entry(domains.user_domain(owner)) if owner else None
+    base = own_domain.public_base_url if own_domain is not None else config.bridge.public_base_url
     as_user_id = _bot_mxid(config)
     synapse = request.app.state.synapse
     try:
@@ -68,7 +74,7 @@ async def add_bridge_widget(request: Request, *, room_id: str) -> bool:
         logger.info("Bot could not join %s before adding widget", room_id, exc_info=True)
     widget_id = f"fediverse-bridge-{uuid.uuid4().hex[:12]}"
     widget_url = (
-        f"{config.bridge.public_base_url}/widget"
+        f"{base}/widget"
         "?matrix_user_id=$matrix_user_id&theme=$theme"
         f"&widgetId={widget_id}"
     )

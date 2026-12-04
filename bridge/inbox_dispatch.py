@@ -63,6 +63,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import Activity, as2_list
 from bridge.activitypub.remote_actor import (
@@ -923,7 +924,7 @@ async def _notify_post_owner(
         reactor = await repository.get_local_actor(local_reactor_username)
         if reactor is None or not reactor.matrix_user_id:
             return
-        handle = f"@{local_reactor_username}@{config.bridge.domain}"
+        handle = domains.handle(local_reactor_username)
         mxid = reactor.matrix_user_id
         display_name = reactor.display_name or local_reactor_username
     else:

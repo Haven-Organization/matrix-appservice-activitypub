@@ -66,6 +66,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
 from bridge.activitypub.urls import actor_url
 from bridge.activitypub.webfinger import WebfingerError, WebfingerUnreachableError, resolve_remote_actor_id
@@ -284,7 +285,7 @@ async def resolve_pill_mentions(request: Request, body: str, content: dict) -> t
             if local_actor is None:
                 continue  # a real Matrix user with no fediverse profile on this bridge -- nothing to tag
             actor_id = actor_url(config.bridge.public_base_url, local_actor.username)
-            handle = f"@{local_actor.username}@{config.bridge.domain}"
+            handle = domains.handle(local_actor.username)
 
         if mxid in body:
             body = body.replace(mxid, handle)
@@ -463,7 +464,7 @@ async def resolve_plaintext_mxid_mentions(
             if local_actor is None:
                 continue  # not a Matrix ID this bridge knows at all, or a local user with no fediverse profile
             actor_id = actor_url(config.bridge.public_base_url, local_actor.username)
-            handle = f"@{local_actor.username}@{config.bridge.domain}"
+            handle = domains.handle(local_actor.username)
 
         if handle.lstrip("@").lower() in already_tagged:
             continue

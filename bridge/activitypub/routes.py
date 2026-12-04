@@ -39,6 +39,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from bridge import domains
 from bridge.activitypub.models import (
     ACTIVITY_JSON_CONTENT_TYPE,
     AS_PUBLIC,
@@ -251,7 +252,7 @@ async def _build_actor(request: Request, record) -> Actor:
     discoverable = await get_effective_setting(repository, record.username, "profile", "discoverable")
     return Actor(
         id=actor_url(base, record.username),
-        preferred_username=record.username,
+        preferred_username=domains.local_part(record.username),
         name=display_name,
         summary=summary,
         url=actor_url(base, record.username),
@@ -265,7 +266,7 @@ async def _build_actor(request: Request, record) -> Actor:
         icon_media_type=await resolve_media_type(request, icon_url),
         image_url=banner_url,
         image_media_type=await resolve_media_type(request, banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(record.username, base)),
         accepts_chat_messages=accepts_chat_messages,
         public_key=PublicKey(
             id=main_key_id(base, record.username),
@@ -287,7 +288,7 @@ async def _build_channel_actor(request: Request, channel: PeerTubeChannelRecord)
     return Actor(
         id=actor_url(base, channel.username),
         type="Group",
-        preferred_username=channel.username,
+        preferred_username=domains.local_part(channel.username),
         name=display_name,
         summary=summary,
         url=actor_url(base, channel.username),
@@ -326,7 +327,7 @@ async def _build_community_actor(request: Request, community: LemmyCommunityReco
     return Actor(
         id=actor_url(base, community.username),
         type="Group",
-        preferred_username=community.username,
+        preferred_username=domains.local_part(community.username),
         name=display_name,
         summary=summary,
         url=actor_url(base, community.username),
@@ -368,7 +369,7 @@ async def _build_group_actor(request: Request, group: GroupRecord) -> Actor:
     return Actor(
         id=actor_url(base, group.username),
         type="Group",
-        preferred_username=group.username,
+        preferred_username=domains.local_part(group.username),
         name=display_name,
         summary=summary,
         url=actor_url(base, group.username),
@@ -526,15 +527,18 @@ async def mastodon_instance_peers(request: Request) -> JSONResponse:
 @router.get("/.well-known/webfinger")
 async def webfinger(request: Request, resource: str = Query(...)) -> JSONResponse:
     config = request.app.state.config
+    # The domain this host answers for: an additional domain's own address
+    # answers for that domain only, any other host for the primary.
+    host_domain = domains.for_host(request.url.hostname or "") or config.bridge.domain
     try:
         parsed = parse_acct(resource)
     except Exception:
         parsed = None
 
     if parsed is not None:
-        if parsed.domain != config.bridge.domain:
+        if parsed.domain.lower() != host_domain or "@" in parsed.username:
             raise HTTPException(status_code=404, detail="Resource is not hosted on this domain")
-        username = parsed.username
+        username = domains.stored(parsed.username, host_domain)
     else:
         # `resource` isn't an acct: URI. WebFinger's own resource
         # parameter is any URI per RFC 7033, not just acct:, and some
@@ -548,6 +552,8 @@ async def webfinger(request: Request, resource: str = Query(...)) -> JSONRespons
             raise HTTPException(
                 status_code=400, detail=f"Not a well-formed acct: URI or a known actor URL: {resource!r}"
             )
+        if domains.domain_of(username) != host_domain:
+            raise HTTPException(status_code=404, detail="Resource is not hosted on this domain")
 
     repository: ActorRepository = request.app.state.repository
     record = await repository.get_local_actor(username)
@@ -565,8 +571,8 @@ async def webfinger(request: Request, resource: str = Query(...)) -> JSONRespons
         raise HTTPException(status_code=404, detail=f"No such actor: {username}")
 
     document = build_local_webfinger_document(
-        username=resolved_username,
-        bridge_domain=config.bridge.domain,
+        username=domains.local_part(resolved_username),
+        bridge_domain=domains.domain_of(resolved_username),
         actor_url=actor_url(config.bridge.public_base_url, resolved_username),
     )
     return JSONResponse(content=document, media_type="application/jrd+json")
@@ -601,7 +607,7 @@ async def get_actor_rss(request: Request, username: str) -> Response:
     posts, _next_token = await _build_profile_post_views(request, record)
     xml = render_profile_rss(
         display_name=record.display_name or record.username,
-        handle=f"@{record.username}@{config.bridge.domain}",
+        handle=domains.handle(record.username),
         profile_url=actor_url(config.bridge.public_base_url, record.username),
         avatar_url=record.icon_url,
         posts=posts,
@@ -640,7 +646,7 @@ async def get_actor(request: Request, username: str) -> Response:
             config = request.app.state.config
             owner = await repository.get_local_actor(channel.owner_username)
             owner_display_name = (owner.display_name or owner.username) if owner else channel.owner_username
-            owner_handle = f"@{channel.owner_username}@{config.bridge.domain}"
+            owner_handle = domains.handle(channel.owner_username)
             owner_url = actor_url(config.bridge.public_base_url, channel.owner_username)
 
             follower_ids = await repository.list_followers(username)
@@ -651,7 +657,7 @@ async def get_actor(request: Request, username: str) -> Response:
 
             html_doc = render_channel_page(
                 display_name=channel.display_name or channel.username,
-                handle=f"@{channel.username}@{config.bridge.domain}",
+                handle=domains.handle(channel.username),
                 summary_html=plain_text_to_note_html(channel.summary) if channel.summary else "",
                 avatar_url=channel.icon_url,
                 banner_url=channel.banner_url,
@@ -713,7 +719,7 @@ async def get_actor(request: Request, username: str) -> Response:
 
         html_doc = render_profile_page(
             display_name=record.display_name or record.username,
-            handle=f"@{record.username}@{config.bridge.domain}",
+            handle=domains.handle(record.username),
             summary_html=plain_text_to_note_html(record.summary) if record.summary else "",
             avatar_url=record.icon_url,
             banner_url=record.banner_url,
@@ -871,7 +877,7 @@ async def _guest_post_owner_mention(request: Request, federated) -> tuple[str, s
     owner_actor_id = actor_url(base, room_owner.username)
     if owner_actor_id == federated.author_actor_id:
         return None
-    return f"@{room_owner.username}@{config.bridge.domain}", owner_actor_id
+    return domains.handle(room_owner.username), owner_actor_id
 
 
 _HTML_MEDIA_TYPES = ("text/html", "application/xhtml+xml")
@@ -979,7 +985,7 @@ async def _resolve_post_author(request: Request, actor_id: str) -> tuple[str, st
             return (
                 display_name,
                 html.escape(display_name),
-                f"@{record.username}@{config.bridge.domain}",
+                domains.handle(record.username),
                 record.icon_url,
                 actor_url(base, record.username),
             )
@@ -2225,9 +2231,9 @@ async def _build_video_view(
     comments = await _build_video_comments(request, federated)
 
     owner_display_name = owner.display_name or owner.username
-    owner_handle = f"@{owner.username}@{config.bridge.domain}"
+    owner_handle = domains.handle(owner.username)
     channel_display_name = channel.display_name or channel.username
-    channel_handle = f"@{channel.username}@{config.bridge.domain}"
+    channel_handle = domains.handle(channel.username)
     published_at = metadata.get("published") or _matrix_ts_to_iso(video_event.get("origin_server_ts"))
 
     return VideoView(

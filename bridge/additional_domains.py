@@ -5,9 +5,10 @@ its own public address, for the users of one Matrix homeserver (often a
 second server name of the same homeserver). The bridge's own Matrix side
 (bot, ghosts, rooms) stays on the homeserver it is registered with.
 
-For now an additional domain's address serves only the widget: every other
-route answers 404 there, so nothing of the primary domain can be reached
-under a second name.
+An additional domain's address serves only the widget unless the bridge
+says otherwise (``app.state.additional_domain_paths``, a function of the
+path): every other route answers 404 there, so nothing of the primary
+domain can be reached under a second name by accident.
 """
 
 from __future__ import annotations
@@ -95,10 +96,12 @@ class AdditionalDomainHosts:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket") and not _widget_path(str(scope.get("path", ""))):
-            config = getattr(getattr(scope.get("app"), "state", None), "config", None)
+        if scope["type"] in ("http", "websocket"):
+            state = getattr(scope.get("app"), "state", None)
+            config = getattr(state, "config", None)
             domains = getattr(getattr(config, "bridge", None), "additional_domains", ()) or ()
-            if domains and _host(scope) in {d.host for d in domains}:
+            allowed = getattr(state, "additional_domain_paths", None) or _widget_path
+            if domains and not allowed(str(scope.get("path", ""))) and _host(scope) in {d.host for d in domains}:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return

@@ -218,7 +218,7 @@ Lets users of other homeservers sign in to the widget. Their homeserver is asked
 
 **Default:** none
 
-A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). The bridge's Matrix side stays as it is: the same bot, ghosts and rooms. For now an additional domain's address serves only the widget (`/widget` and `/widget/...`), and every other path there answers 404. Point that address at this bridge with its `Host` header kept. Set in config.yaml only.
+A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). Those users' identities are `@name@<that domain>`, at `<public_base_url>/actor/<name>`, and names are separate per domain: `@alice@example.org` and `@alice@example.com` are two identities. Who may have one is unchanged: users of another homeserver need a grant. That address answers webfinger, nodeinfo, the shared inbox, media and its own actors' URLs, plus the widget; anything else there answers 404, and no actor is ever reachable under another domain's address. Point those paths at this bridge with the `Host` header kept. The bridge's Matrix side (bot, ghosts, rooms) stays as it is. Set in config.yaml only.
 
 ```yaml
   additional_domains:

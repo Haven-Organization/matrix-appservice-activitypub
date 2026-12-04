@@ -214,6 +214,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, VIDEO_JSON_LD_CONTEXT, Activity, Note, Video, VideoIdentifier
 from bridge.activitypub.remote_actor import (
@@ -1698,7 +1699,7 @@ async def _resolve_mxid_handle(request: Request, handle: str) -> tuple[str, str,
     if local_record is not None:
         return (
             actor_url(base, local_record.username),
-            f"@{local_record.username}@{config.bridge.domain}",
+            domains.handle(local_record.username),
             local_record,
         )
 
@@ -1734,7 +1735,7 @@ async def _resolve_target_actor(
     tagged_ghost = await _resolve_tagged_ghost(request, content)
     tagged_local = None if tagged_ghost is not None else await _resolve_tagged_local_actor(request, content)
     if tagged_local is not None:
-        return actor_url(base, tagged_local.username), f"@{tagged_local.username}@{config.bridge.domain}", tagged_local
+        return actor_url(base, tagged_local.username), domains.handle(tagged_local.username), tagged_local
 
     if tagged_ghost is not None:
         return tagged_ghost.actor_id, tagged_ghost.handle or tagged_ghost.actor_id, None
@@ -1762,7 +1763,7 @@ async def _resolve_target_actor(
             if target is None:
                 await _notice(request, room_id, f"{handle} doesn't look like an active profile on this bridge.")
                 return None
-            return remote_actor_id, f"@{target.username}@{config.bridge.domain}", target
+            return remote_actor_id, domains.handle(target.username), target
         return remote_actor_id, handle, None
 
     remote_room_here = await repository.get_remote_actor_room_by_room_id(room_id)
@@ -1771,7 +1772,7 @@ async def _resolve_target_actor(
 
     local_here = await repository.get_local_actor_by_room_id(room_id)
     if local_here is not None:
-        return actor_url(base, local_here.username), f"@{local_here.username}@{config.bridge.domain}", local_here
+        return actor_url(base, local_here.username), domains.handle(local_here.username), local_here
 
     await _notice(
         request, room_id,
@@ -2197,7 +2198,7 @@ async def _follow_local_actor(
             )
         return "you have no linked profile"
 
-    handle = f"@{target.username}@{config.bridge.domain}"
+    handle = domains.handle(target.username)
     if actor_record.username == target.username:
         if not quiet:
             await _notice(request, room_id, "You can't follow yourself.")
@@ -2239,7 +2240,7 @@ async def _follow_local_actor(
     await repository.add_following(actor_record.username, target_actor_id)
     await repository.add_follower(target.username, actor_url(base, actor_record.username))
 
-    follower_handle = f"@{actor_record.username}@{config.bridge.domain}"
+    follower_handle = domains.handle(actor_record.username)
     actor_html = await notification_actor_html(request, mxid=sender, handle=follower_handle)
     await notify_user(
         request,
@@ -2813,7 +2814,7 @@ async def _unfollow_local_actor(request: Request, *, sender: str, room_id: str, 
     base = config.bridge.public_base_url
 
     actor_record = await resolve_acting_identity(request, sender=sender, room_id=room_id)
-    handle = f"@{target.username}@{config.bridge.domain}"
+    handle = domains.handle(target.username)
     if actor_record is None:
         await _notice(request, room_id, f"You're not following {handle}.")
         return
@@ -2909,7 +2910,7 @@ def _format_identity_lines(
     lines = []
     for index, identity in enumerate(identities, start=1):
         marker = " (active)" if identity.username == active_username else ""
-        lines.append(f"{index}. {identity.username}@{domain}{marker}")
+        lines.append(f"{index}. {domains.handle(identity.username, at=False)}{marker}")
     return lines
 
 
@@ -2974,7 +2975,7 @@ async def _handle_id(request: Request, *, sender: str, room_id: str, argument: s
         return
 
     await repository.set_active_identity(sender, target.username)
-    await _notice(request, room_id, f"Active identity is now {target.username}@{config.bridge.domain}.")
+    await _notice(request, room_id, f"Active identity is now {domains.handle(target.username, at=False)}.")
 
 
 async def _resolve_owned_identity(
@@ -6111,12 +6112,12 @@ async def _reinvite_to_profile_and_space(
 
     await _notice(
         request, room_id,
-        f"{sender} is already linked as {actor_record.username}@{config.bridge.domain} -- sent a fresh "
+        f"{sender} is already linked as {domains.handle(actor_record.username, at=False)} -- sent a fresh "
         f"invite to your profile room ({actor_record.room_id}) and your Fediverse space"
         + (f" ({space_room_id})." if space_room_id else " (couldn't reach it, sorry).")
         + " Already a member of either? That invite is just a harmless no-op.",
         html_message=(
-            f"{html.escape(sender)} is already linked as {actor_record.username}@{config.bridge.domain} -- "
+            f"{html.escape(sender)} is already linked as {domains.handle(actor_record.username, at=False)} -- "
             f"sent a fresh invite to your profile room ({room_pill_html(actor_record.room_id)}) and your "
             "Fediverse space"
             + (f" ({room_pill_html(space_room_id)})." if space_room_id else " (couldn't reach it, sorry).")
@@ -6157,6 +6158,11 @@ async def _check_reserved_or_colliding_username(
        all -- this exemption only matters for the custom-id form, where
        picking your own localpart on purpose is still valid)."""
     config = request.app.state.config
+    # A stored name on an additional domain (bridge.domains): its local part
+    # is what's checked, against users of that domain's own homeserver.
+    domain_entry = domains.entry(domains.domain_of(username))
+    server_name = domain_entry.matrix_server_name if domain_entry is not None else config.synapse.server_name
+    username = domains.local_part(username)
     lowered = username.lower()
     if lowered in config.bridge.reserved_usernames:
         return f'"{username}" is reserved and can\'t be used.'
@@ -6165,7 +6171,7 @@ async def _check_reserved_or_colliding_username(
         if lowered == own_localpart.lower():
             return None
     synapse = request.app.state.synapse
-    candidate_mxid = f"@{username}:{config.synapse.server_name}"
+    candidate_mxid = f"@{username}:{server_name}"
     try:
         await synapse.get_profile(candidate_mxid)
     except SynapseError as exc:
@@ -6233,11 +6239,21 @@ async def _handle_create_profile(
     is_first_identity_ever = not existing_identities
 
     if custom_id:
-        username = sanitize_localpart_component(custom_id)
+        # Always on the sender's own domain (bridge.domains): "<id>" or
+        # "<id>@<that domain>", stored with the domain when it isn't the
+        # primary one.
+        own_domain = domains.user_domain(sender)
+        local, at, typed_domain = custom_id.lstrip("@").partition("@")
+        if at and typed_domain.lower().rstrip(".") != own_domain:
+            message = f"Your fediverse identities are always @{own_domain}."
+            await _notice(request, room_id, message)
+            return False, message
+        username = sanitize_localpart_component(local)
         if not username:
             message = f'Usage: "{_COMMAND_PREFIX}create profile <id>".'
             await _notice(request, room_id, message)
             return False, message
+        username = domains.stored(username, own_domain)
     else:
         # Bare form -- always the sender's default id, unaffected by
         # custom_identities_enabled either way (see this function's own
@@ -6291,7 +6307,7 @@ async def _handle_create_profile(
             or await repository.get_lemmy_community(username) is not None
             or await repository.get_group(username) is not None
         ):
-            message = f"{username}@{config.bridge.domain} is already taken."
+            message = f"{domains.handle(username, at=False)} is already taken."
             await _notice(request, room_id, message)
             return False, message
         if not is_first_identity_ever and not await _is_matrix_admin(request, sender):
@@ -6310,7 +6326,7 @@ async def _handle_create_profile(
         profile = {}
     matrix_display_name = profile.get("displayname")
     matrix_avatar_mxc = profile.get("avatar_url")
-    display_name = matrix_display_name or username
+    display_name = matrix_display_name or domains.local_part(username)
     icon_url = None
     if matrix_avatar_mxc:
         try:
@@ -6390,16 +6406,16 @@ async def _handle_create_profile(
         request, room_id=new_room_id, actor_id=actor_url(base, username),
         as_user_id=bot_mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
+    await add_bridge_widget(request, room_id=new_room_id, owner=sender)
     await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=sender, as_user_id=bot_mxid)
     await add_room_to_space(
         request, matrix_user_id=sender, child_room_id=new_room_id, order=PROFILE_ROOM_SPACE_ORDER
     )
 
     verb = "Re-created" if existing is not None else "Created"
-    message = f"{verb} {new_room_id} and linked it as {username}@{config.bridge.domain} -- you've been invited and made admin there."
+    message = f"{verb} {new_room_id} and linked it as {domains.handle(username, at=False)} -- you've been invited and made admin there."
     html_message = (
-        f"{verb} {room_pill_html(new_room_id)} and linked it as {username}@{config.bridge.domain} "
+        f"{verb} {room_pill_html(new_room_id)} and linked it as {domains.handle(username, at=False)} "
         "-- you've been invited and made admin there."
     )
     if existing is not None:
@@ -6538,7 +6554,7 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
         or await repository.get_lemmy_community(channel_id) is not None
         or await repository.get_group(channel_id) is not None
     ):
-        await _notice(request, room_id, f"{channel_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(channel_id, at=False)} is already taken.")
         return
 
     bot_mxid = _bot_mxid(config)
@@ -6579,13 +6595,13 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
-        f"Created {new_room_id} as the channel {channel_id}@{config.bridge.domain}, owned by "
-        f"{owner.username}@{config.bridge.domain} -- you've been invited and made admin there. "
+        f"Created {new_room_id} as the channel {domains.handle(channel_id, at=False)}, owned by "
+        f"{domains.handle(owner.username, at=False)} -- you've been invited and made admin there. "
         f'Send a video into the room, then reply to it with "{_COMMAND_PREFIX}publish" to publish it.'
     )
     html_message = (
-        f"Created {room_pill_html(new_room_id)} as the channel {channel_id}@{config.bridge.domain}, owned by "
-        f"{owner.username}@{config.bridge.domain} -- you've been invited and made admin there. "
+        f"Created {room_pill_html(new_room_id)} as the channel {domains.handle(channel_id, at=False)}, owned by "
+        f"{domains.handle(owner.username, at=False)} -- you've been invited and made admin there. "
         f'Send a video into the room, then reply to it with "{_COMMAND_PREFIX}publish" to publish it.'
     )
     await _notice(request, room_id, message, html_message=html_message)
@@ -6651,7 +6667,7 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         or await repository.get_lemmy_community(community_id) is not None
         or await repository.get_group(community_id) is not None
     ):
-        await _notice(request, room_id, f"{community_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(community_id, at=False)} is already taken.")
         return
 
     bot_mxid = _bot_mxid(config)
@@ -6680,14 +6696,14 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
-        f"Created {new_room_id} as the community {community_id}@{config.bridge.domain}, moderated as "
-        f"{owner.username}@{config.bridge.domain} -- you've been invited and made its first moderator "
+        f"Created {new_room_id} as the community {domains.handle(community_id, at=False)}, moderated as "
+        f"{domains.handle(owner.username, at=False)} -- you've been invited and made its first moderator "
         "there. Just post a message to publish it: the first line becomes the title, a blank line, "
         "then the body. Reply to an existing post/comment to add a comment instead."
     )
     html_message = (
-        f"Created {room_pill_html(new_room_id)} as the community {community_id}@{config.bridge.domain}, "
-        f"moderated as {owner.username}@{config.bridge.domain} -- you've been invited and made its first "
+        f"Created {room_pill_html(new_room_id)} as the community {domains.handle(community_id, at=False)}, "
+        f"moderated as {domains.handle(owner.username, at=False)} -- you've been invited and made its first "
         "moderator there. Just post a message to publish it: the first line becomes the title, a blank "
         "line, then the body. Reply to an existing post/comment to add a comment instead."
     )
@@ -6736,7 +6752,7 @@ async def _handle_link_community(request: Request, *, sender: str, room_id: str,
         or await repository.get_lemmy_community(community_id) is not None
         or await repository.get_group(community_id) is not None
     ):
-        await _notice(request, room_id, f"{community_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(community_id, at=False)} is already taken.")
         return
 
     already_used_as = await _room_already_bridged_as(request, room_id)
@@ -6759,7 +6775,7 @@ async def _handle_link_community(request: Request, *, sender: str, room_id: str,
         return
 
     warning = (
-        f"⚠️ {_LINK_COMMUNITY_WARNING_MARKER} ({community_id}@{config.bridge.domain}). From now on, "
+        f"⚠️ {_LINK_COMMUNITY_WARNING_MARKER} ({domains.handle(community_id, at=False)}). From now on, "
         "everything posted here publishes to the fediverse as a real community post or comment, and "
         "anyone who can already set this room's name/avatar becomes a real moderator -- this isn't a "
         "one-off action, it's a lasting change to what this room IS. This room's own current name/avatar/"
@@ -6767,7 +6783,7 @@ async def _handle_link_community(request: Request, *, sender: str, room_id: str,
         '"confirm" to go ahead.'
     )
     formatted_warning = (
-        f"<p>⚠️ {_LINK_COMMUNITY_WARNING_MARKER} ({community_id}@{config.bridge.domain}). From now "
+        f"<p>⚠️ {_LINK_COMMUNITY_WARNING_MARKER} ({domains.handle(community_id, at=False)}). From now "
         "on, everything posted here publishes to the fediverse as a real community post or comment, and "
         "anyone who can already set this room's name/avatar becomes a real moderator -- this isn't a "
         "one-off action, it's a lasting change to what this room IS. This room's own current name/avatar/"
@@ -6811,7 +6827,7 @@ async def _execute_link_community(request: Request, *, sender: str, room_id: str
         or await repository.get_lemmy_community(community_id) is not None
         or await repository.get_group(community_id) is not None
     ):
-        await _notice(request, room_id, f"{community_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(community_id, at=False)} is already taken.")
         return
     if not await _sender_controls_room(request, room_id=room_id, sender=sender):
         await _notice(request, room_id, "You no longer control this room -- link community cancelled.")
@@ -6853,7 +6869,7 @@ async def _execute_link_community(request: Request, *, sender: str, room_id: str
 
     await _notice(
         request, room_id,
-        f"Linked! This room now publishes as the community {community_id}@{config.bridge.domain}.",
+        f"Linked! This room now publishes as the community {domains.handle(community_id, at=False)}.",
     )
 
 
@@ -6970,7 +6986,7 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         or await repository.get_lemmy_community(group_id) is not None
         or await repository.get_group(group_id) is not None
     ):
-        await _notice(request, room_id, f"{group_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(group_id, at=False)} is already taken.")
         return
 
     bot_mxid = _bot_mxid(config)
@@ -7001,13 +7017,13 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
-        f"Created {new_room_id} as the group {group_id}@{config.bridge.domain}, moderated as "
-        f"{owner.username}@{config.bridge.domain} -- you've been invited and made its first moderator "
+        f"Created {new_room_id} as the group {domains.handle(group_id, at=False)}, moderated as "
+        f"{domains.handle(owner.username, at=False)} -- you've been invited and made its first moderator "
         "there. Just post a message to send it -- no title, no special formatting."
     )
     html_message = (
-        f"Created {room_pill_html(new_room_id)} as the group {group_id}@{config.bridge.domain}, "
-        f"moderated as {owner.username}@{config.bridge.domain} -- you've been invited and made its first "
+        f"Created {room_pill_html(new_room_id)} as the group {domains.handle(group_id, at=False)}, "
+        f"moderated as {domains.handle(owner.username, at=False)} -- you've been invited and made its first "
         "moderator there. Just post a message to send it -- no title, no special formatting."
     )
     await _notice(request, room_id, message, html_message=html_message)
@@ -7049,7 +7065,7 @@ async def _handle_link_group(request: Request, *, sender: str, room_id: str, arg
         or await repository.get_lemmy_community(group_id) is not None
         or await repository.get_group(group_id) is not None
     ):
-        await _notice(request, room_id, f"{group_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(group_id, at=False)} is already taken.")
         return
 
     already_used_as = await _room_already_bridged_as(request, room_id)
@@ -7072,14 +7088,14 @@ async def _handle_link_group(request: Request, *, sender: str, room_id: str, arg
         return
 
     warning = (
-        f"⚠️ {_LINK_GROUP_WARNING_MARKER} ({group_id}@{config.bridge.domain}). From now on, everything "
+        f"⚠️ {_LINK_GROUP_WARNING_MARKER} ({domains.handle(group_id, at=False)}). From now on, everything "
         "posted here publishes to the fediverse as a real Group message, and anyone who can already set "
         "this room's name/avatar becomes a real moderator -- this isn't a one-off action, it's a lasting "
         "change to what this room IS. This room's own current name/avatar/topic/banner will be adopted as "
         'the group\'s (best-effort). Reply to THIS message with "confirm" to go ahead.'
     )
     formatted_warning = (
-        f"<p>⚠️ {_LINK_GROUP_WARNING_MARKER} ({group_id}@{config.bridge.domain}). From now on, "
+        f"<p>⚠️ {_LINK_GROUP_WARNING_MARKER} ({domains.handle(group_id, at=False)}). From now on, "
         "everything posted here publishes to the fediverse as a real Group message, and anyone who can "
         "already set this room's name/avatar becomes a real moderator -- this isn't a one-off action, "
         "it's a lasting change to what this room IS. This room's own current name/avatar/topic/banner "
@@ -7121,7 +7137,7 @@ async def _execute_link_group(request: Request, *, sender: str, room_id: str, gr
         or await repository.get_lemmy_community(group_id) is not None
         or await repository.get_group(group_id) is not None
     ):
-        await _notice(request, room_id, f"{group_id}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(group_id, at=False)} is already taken.")
         return
     if not await _sender_controls_room(request, room_id=room_id, sender=sender):
         await _notice(request, room_id, "You no longer control this room -- link group cancelled.")
@@ -7162,7 +7178,7 @@ async def _execute_link_group(request: Request, *, sender: str, room_id: str, gr
     await maybe_upgrade_join_rule(synapse, repository, config, room_id)
 
     await _notice(
-        request, room_id, f"Linked! This room now publishes as the group {group_id}@{config.bridge.domain}.",
+        request, room_id, f"Linked! This room now publishes as the group {domains.handle(group_id, at=False)}.",
     )
 
 
@@ -7712,7 +7728,7 @@ async def _handle_publish(
         ),
     ))
 
-    message = f'Published "{name}" to {channel.username}@{config.bridge.domain}.'
+    message = f'Published "{name}" to {domains.handle(channel.username, at=False)}.'
     if not icon_url:
         message += (
             f' No thumbnail was found on that video message. You can set one later with '
@@ -8382,7 +8398,7 @@ async def _handle_link_profile(request: Request, *, sender: str, room_id: str) -
     username = default_actor_username(sender, is_third_party=is_third_party_sender)
     existing = await repository.get_local_actor(username)
     if existing is not None and existing.matrix_user_id != sender:
-        await _notice(request, room_id, f"{username}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
         return
     # Same global username namespace as _handle_create_profile's identical
     # check -- unlike that one, this never had a custom_id to validate (the
@@ -8393,15 +8409,15 @@ async def _handle_link_profile(request: Request, *, sender: str, room_id: str) -
         or await repository.get_lemmy_community(username) is not None
         or await repository.get_group(username) is not None
     ):
-        await _notice(request, room_id, f"{username}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
         return
     if existing is not None and existing.room_id:
         await _notice(
             request, room_id,
-            f"{sender} is already linked as {existing.username}@{config.bridge.domain} "
+            f"{sender} is already linked as {domains.handle(existing.username, at=False)} "
             f"(room {existing.room_id}).",
             html_message=(
-                f"{html.escape(sender)} is already linked as {existing.username}@{config.bridge.domain} "
+                f"{html.escape(sender)} is already linked as {domains.handle(existing.username, at=False)} "
                 f"(room {room_pill_html(existing.room_id)})."
             ),
         )
@@ -8494,22 +8510,22 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
     username = default_actor_username(sender, is_third_party=is_third_party_sender)
     existing = await repository.get_local_actor(username)
     if existing is not None and existing.matrix_user_id != sender:
-        await _notice(request, room_id, f"{username}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
         return
     if existing is None and (
         await repository.get_peertube_channel(username) is not None
         or await repository.get_lemmy_community(username) is not None
         or await repository.get_group(username) is not None
     ):
-        await _notice(request, room_id, f"{username}@{config.bridge.domain} is already taken.")
+        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
         return
     if existing is not None and existing.room_id:
         await _notice(
             request, room_id,
-            f"{sender} is already linked as {existing.username}@{config.bridge.domain} "
+            f"{sender} is already linked as {domains.handle(existing.username, at=False)} "
             f"(room {existing.room_id}).",
             html_message=(
-                f"{html.escape(sender)} is already linked as {existing.username}@{config.bridge.domain} "
+                f"{html.escape(sender)} is already linked as {domains.handle(existing.username, at=False)} "
                 f"(room {room_pill_html(existing.room_id)})."
             ),
         )
@@ -8560,7 +8576,7 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
         profile = {}
     matrix_display_name = profile.get("displayname")
     matrix_avatar_mxc = profile.get("avatar_url")
-    display_name = matrix_display_name or username
+    display_name = matrix_display_name or domains.local_part(username)
     icon_url = None
     if matrix_avatar_mxc:
         try:
@@ -8663,7 +8679,7 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
     await _protect_profile_user_id_power_level(request, room_id=room_id)
 
     verb = "Relinked" if existing is not None else "Linked"
-    message = f"{verb}! This room now publishes as {username}@{config.bridge.domain}."
+    message = f"{verb}! This room now publishes as {domains.handle(username, at=False)}."
     if existing is not None:
         message += " Your followers/following from before are preserved."
     if room_styling_failed:
@@ -8802,7 +8818,7 @@ async def _handle_unlink_profile(request: Request, *, sender: str, room_id: str,
         return
 
     warning = (
-        f"⚠️ {_UNLINK_PROFILE_WARNING_MARKER} ({record.username}@{request.app.state.config.bridge.domain}). "
+        f"⚠️ {_UNLINK_PROFILE_WARNING_MARKER} ({domains.handle(record.username, at=False)}). "
         "The identity itself survives (followers, following, and keys are all preserved, nobody on the "
         "fediverse is told anything), but this room stops publishing for it immediately, and becomes "
         "linkable as a DIFFERENT identity by anyone with enough power here. "
@@ -8810,7 +8826,7 @@ async def _handle_unlink_profile(request: Request, *, sender: str, room_id: str,
     )
     formatted_warning = (
         f"<p>⚠️ {_UNLINK_PROFILE_WARNING_MARKER} "
-        f"(<strong>{html.escape(record.username)}@{html.escape(request.app.state.config.bridge.domain)}</strong>). "
+        f"(<strong>{html.escape(domains.handle(record.username, at=False))}</strong>). "
         "The identity itself survives (followers, following, and keys are all preserved, nobody on the "
         "fediverse is told anything), but this room stops publishing for it immediately, and becomes "
         "linkable as a DIFFERENT identity by anyone with enough power here.</p>"
@@ -8845,7 +8861,6 @@ async def _execute_unlink_profile(request: Request, *, sender: str, room_id: str
     For a permanent, fediverse-visible removal instead, use `delete profile`.
     """
     repository = request.app.state.repository
-    config = request.app.state.config
 
     record = await repository.get_local_actor(username)
     if record is None or record.matrix_user_id != sender:
@@ -8856,7 +8871,7 @@ async def _execute_unlink_profile(request: Request, *, sender: str, room_id: str
 
     await _notice(
         request, room_id,
-        f"Unlinked -- {record.username}@{config.bridge.domain} still exists on the fediverse exactly as "
+        f"Unlinked -- {domains.handle(record.username, at=False)} still exists on the fediverse exactly as "
         "it was (followers, following, and keys are all preserved); nobody there was told anything "
         f'changed. Run "{_COMMAND_PREFIX}link profile" or "{_COMMAND_PREFIX}create profile" in a room to '
         f'reattach it, or "{_COMMAND_PREFIX}delete profile" instead if you actually want to permanently '
@@ -8951,14 +8966,14 @@ async def _handle_delete_profile(request: Request, *, sender: str, room_id: str,
         "it whenever you like, then or now.",
     ]
     warning = (
-        f"⚠️ {_DELETE_PROFILE_WARNING_MARKER} ({record.username}@{config.bridge.domain}). "
+        f"⚠️ {_DELETE_PROFILE_WARNING_MARKER} ({domains.handle(record.username, at=False)}). "
         "This cannot be undone. Specifically, I will:\n"
         + "\n".join(f"- {step}" for step in steps)
         + '\n\nReply to THIS message with "confirm" to go ahead.'
     )
     formatted_warning = (
         f"<p>⚠️ {_DELETE_PROFILE_WARNING_MARKER} "
-        f"(<strong>{html.escape(record.username)}@{html.escape(config.bridge.domain)}</strong>). "
+        f"(<strong>{html.escape(domains.handle(record.username, at=False))}</strong>). "
         "This cannot be undone. Specifically, I will:</p><ul>"
         + "".join(f"<li>{html.escape(step)}</li>" for step in steps)
         + '</ul><p>Reply to THIS message with "confirm" to go ahead.</p>'
@@ -9303,7 +9318,7 @@ async def _execute_delete_profile(request: Request, *, sender: str, room_id: str
     if profile_room_id:
         deletion_notice_content: dict = {
             "msgtype": "m.text",
-            "body": f"Your fediverse identity ({record.username}@{config.bridge.domain}) has been "
+            "body": f"Your fediverse identity ({domains.handle(record.username, at=False)}) has been "
             "deleted, and this room is no longer associated with ActivityPub. You can safely leave "
             f"it whenever you like.{sweep_caveat}",
         }
@@ -9311,7 +9326,7 @@ async def _execute_delete_profile(request: Request, *, sender: str, room_id: str
     else:
         deletion_notice_content = {
             "msgtype": "m.text",
-            "body": f"Your fediverse identity ({record.username}@{config.bridge.domain}) has been "
+            "body": f"Your fediverse identity ({domains.handle(record.username, at=False)}) has been "
             f"deleted.{sweep_caveat}",
         }
         notice_room_id = room_id
@@ -9452,12 +9467,12 @@ async def _handle_delete_hosted_entity(request: Request, *, sender: str, room_id
         "as an ordinary Matrix room, or its members can leave whenever they like.",
     ]
     warning = (
-        f"⚠️ {marker} ({entity.username}@{config.bridge.domain}). This cannot be undone. Specifically, "
+        f"⚠️ {marker} ({domains.handle(entity.username, at=False)}). This cannot be undone. Specifically, "
         "I will:\n" + "\n".join(f"- {step}" for step in steps)
         + '\n\nReply to THIS message with "confirm" to go ahead.'
     )
     formatted_warning = (
-        f"<p>⚠️ {marker} (<strong>{html.escape(entity.username)}@{html.escape(config.bridge.domain)}</strong>). "
+        f"<p>⚠️ {marker} (<strong>{html.escape(domains.handle(entity.username, at=False))}</strong>). "
         "This cannot be undone. Specifically, I will:</p><ul>"
         + "".join(f"<li>{html.escape(step)}</li>" for step in steps)
         + '</ul><p>Reply to THIS message with "confirm" to go ahead.</p>'
@@ -9556,7 +9571,7 @@ async def _execute_delete_hosted_entity(request: Request, *, sender: str, room_i
     # _execute_delete_profile's own final notice.
     notice_content: dict = {
         "msgtype": "m.text",
-        "body": f"The {kind} {entity.username}@{config.bridge.domain} has been deleted. This room is no "
+        "body": f"The {kind} {domains.handle(entity.username, at=False)} has been deleted. This room is no "
         "longer associated with ActivityPub -- it can keep being used as an ordinary Matrix room, or be "
         "left whenever you like.",
     }
@@ -10347,12 +10362,12 @@ async def _replace_profile_room(
         request, room_id=new_room_id, actor_id=actor_url(base, actor_record.username),
         as_user_id=bot_mxid,
     )
-    await add_bridge_widget(request, room_id=new_room_id)
+    await add_bridge_widget(request, room_id=new_room_id, owner=actor_record.matrix_user_id)
     await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=owner, as_user_id=bot_mxid)
     await add_room_to_space(request, matrix_user_id=owner, child_room_id=new_room_id, order=PROFILE_ROOM_SPACE_ORDER)
 
     tombstone_body = (
-        f"This room has been replaced -- {actor_record.username}@{config.bridge.domain} now "
+        f"This room has been replaced -- {domains.handle(actor_record.username, at=False)} now "
         f"publishes from {new_room_id} instead."
     )
     await _send_tombstone(
@@ -10362,10 +10377,10 @@ async def _replace_profile_room(
 
     await _notice(
         request, old_room_id,
-        f"Replaced. {actor_record.username}@{config.bridge.domain} now publishes from {new_room_id} "
+        f"Replaced. {domains.handle(actor_record.username, at=False)} now publishes from {new_room_id} "
         "instead -- you've been invited there. This room is no longer linked.",
         html_message=(
-            f"Replaced. {actor_record.username}@{config.bridge.domain} now publishes from "
+            f"Replaced. {domains.handle(actor_record.username, at=False)} now publishes from "
             f"{room_pill_html(new_room_id)} instead -- you've been invited there. This room is no longer linked."
         ),
     )
@@ -10757,7 +10772,7 @@ async def _replace_notification_room(request: Request, *, old_room_id: str, matr
         return
 
     await repository.register_bot_dm_room(matrix_user_id, new_room_id)
-    await add_bridge_widget(request, room_id=new_room_id)
+    await add_bridge_widget(request, room_id=new_room_id, owner=matrix_user_id)
     await add_room_to_space(
         request, matrix_user_id=matrix_user_id, child_room_id=new_room_id, order=NOTIFICATIONS_ROOM_SPACE_ORDER
     )

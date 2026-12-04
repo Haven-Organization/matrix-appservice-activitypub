@@ -44,6 +44,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
+from bridge import domains
 from bridge.activitypub.urls import media_url
 from bridge.crypto import generate_keypair
 from bridge.ghosts import sanitize_localpart_component, third_party_username_from_mxid
@@ -83,7 +84,13 @@ def default_actor_username(mxid: str, *, is_third_party: bool) -> str:
     localpart and origin homeserver domain
     (``third_party_username_from_mxid``), since the same localpart can
     exist on many different homeservers and all of them share this
-    bridge's one global username namespace."""
+    bridge's one global username namespace.
+
+    A homeserver with a domain of its own (``bridge.domains``): the
+    localpart, on that domain (stored as ``localpart@domain``)."""
+    if domains.has_own_domain(mxid):
+        localpart = mxid.lstrip("@").split(":", 1)[0]
+        return domains.stored(sanitize_localpart_component(localpart), domains.user_domain(mxid))
     if is_third_party:
         return third_party_username_from_mxid(mxid)
     localpart = mxid.lstrip("@").split(":", 1)[0]
@@ -312,7 +319,7 @@ async def shadow_created_notice(request: "Request", record: ActorRecord) -> str:
     config = request.app.state.config
     prefix = config.bridge.command_prefix
     intro = (
-        f"I've created a shadow fediverse identity for you: @{record.username}@{config.bridge.domain}. "
+        f"I've created a shadow fediverse identity for you: {domains.handle(record.username)}. "
         "It mirrors your Matrix display name/avatar automatically, and has no profile of its own yet. "
     )
     if record.is_third_party:

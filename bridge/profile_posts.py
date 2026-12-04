@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 import httpx
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.sanitize import matrix_body_to_note_html
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url
@@ -684,7 +685,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         # same rule as reply participant carryover), so the fediverse side
         # reads it as directed at the profile's owner and notifies them.
         owner_actor_id = actor_url(base, room_owner.username)
-        owner_handle = f"@{room_owner.username}@{config.bridge.domain}"
+        owner_handle = domains.handle(room_owner.username)
         already_mentioned = owner_actor_id in {tag.get("href") for tag in mention_tags} or owner_handle in body
         if not already_mentioned:
             body = f"{owner_handle} {body}".strip()

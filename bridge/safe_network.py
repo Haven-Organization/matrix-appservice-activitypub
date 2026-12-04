@@ -149,9 +149,11 @@ def _close_unused(task: asyncio.Task[httpcore.AsyncNetworkStream]) -> None:
 def own_hosts(config: Any) -> set[tuple[str, int]]:
     """The addresses this bridge is itself reached at."""
     hosts = {(config.bridge.domain.lower(), 443)}
-    parts = urlsplit(config.bridge.public_base_url)
-    if parts.hostname:
-        hosts.add((parts.hostname.lower(), parts.port or (80 if parts.scheme == "http" else 443)))
+    for base in (config.bridge.public_base_url, *(d.public_base_url for d in config.bridge.additional_domains)):
+        parts = urlsplit(base)
+        if parts.hostname:
+            hosts.add((parts.hostname.lower(), parts.port or (80 if parts.scheme == "http" else 443)))
+    hosts.update((d.domain, 443) for d in config.bridge.additional_domains)
     return hosts
 
 

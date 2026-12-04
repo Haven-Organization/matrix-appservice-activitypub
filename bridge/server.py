@@ -37,6 +37,8 @@ from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.third_party_sync import third_party_profile_sync_loop
 from bridge.widget import router as widget_router
 from bridge.widget_browse import router as widget_browse_router
+from bridge import domains
+from bridge.actor_hosts import ActorHosts, additional_domain_paths
 from bridge.additional_domains import AdditionalDomainHosts
 from bridge.widget_ui import WidgetCors
 
@@ -125,6 +127,8 @@ def create_app(
     ``InMemoryActorRepository``) for tests, bypassing this selection
     entirely.
     """
+    # Which domain each local actor's URLs and handle are on (config-only).
+    domains.configure(config)
     # Applies bridge.command_prefix for real -- bridge.commands' own
     # module-level ";" is just the pre-config default (see
     # configure_command_prefix's own docstring). Done here rather than
@@ -227,7 +231,10 @@ def create_app(
     app.include_router(activitypub_router)
     app.include_router(appservice_router)
     app.add_middleware(WidgetCors)
+    app.add_middleware(ActorHosts)
     app.add_middleware(AdditionalDomainHosts)
+    # An additional domain's address serves its own actors (ActorHosts).
+    app.state.additional_domain_paths = additional_domain_paths
     app.include_router(widget_router)
     app.include_router(widget_browse_router)
     return app

@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_reply_fallback, strip_reply_fallback_html
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id
@@ -145,7 +146,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     # rule as the serving routes' _guest_post_owner_mention.
     room_owner = await repository.get_local_actor_by_room_id(federated.room_id)
     if room_owner is not None and actor_url(base, room_owner.username) != own_actor_id:
-        owner_handle = f"@{room_owner.username}@{config.bridge.domain}"
+        owner_handle = domains.handle(room_owner.username)
         owner_actor_id = actor_url(base, room_owner.username)
         if owner_actor_id not in {tag.get("href") for tag in mention_tags} and owner_handle not in body:
             body = f"{owner_handle} {body}".strip()

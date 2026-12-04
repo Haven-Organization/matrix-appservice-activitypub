@@ -804,7 +804,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         raise ConfigError("encrypted_media.wait_seconds must be between 0 and 60")
     encrypted_media_section = EncryptedMediaSection(bridges=tuple(shared_bridges), wait_seconds=wait_seconds)
 
-    return BridgeConfig(
+    loaded = BridgeConfig(
         bridge=bridge_section,
         synapse=synapse_section,
         appservice=appservice_section,
@@ -813,3 +813,9 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         logging=logging_section,
         encrypted_media=encrypted_media_section,
     )
+    # Anything that loads the config (the bridge, a one-off script) gets
+    # local actors' URLs and handles on their own domains (bridge.domains).
+    from bridge import domains as actor_domains
+
+    actor_domains.configure(loaded)
+    return loaded

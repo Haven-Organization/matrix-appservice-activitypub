@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
+from bridge import domains
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, PublicKey, as2_list
 from bridge.activitypub.remote_actor import (
@@ -989,7 +990,7 @@ async def resolve_actor_matrix_identity(request: Request, actor_id: str) -> tupl
         local_actor = await repository.get_local_actor(username)
         if local_actor is None:
             return actor_id, actor_id, None
-        handle = f"@{username}@{config.bridge.domain}"
+        handle = domains.handle(username)
         display_name = local_actor.display_name or username
         mxid = local_actor.matrix_user_id
     else:
@@ -1541,7 +1542,7 @@ async def push_profile_update(request: Request, actor_record: ActorRecord) -> No
 
     actor = Actor(
         id=actor_url(base, actor_record.username),
-        preferred_username=actor_record.username,
+        preferred_username=domains.local_part(actor_record.username),
         name=actor_record.display_name or actor_record.username,
         # Same reasoning as bridge.activitypub.routes._build_actor's
         # identical conversion -- plain actor_record.summary has no <a
@@ -1558,7 +1559,7 @@ async def push_profile_update(request: Request, actor_record: ActorRecord) -> No
         icon_media_type=await resolve_media_type(request, actor_record.icon_url),
         image_url=actor_record.banner_url,
         image_media_type=await resolve_media_type(request, actor_record.banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(actor_record.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, actor_record.username),
             owner=actor_url(base, actor_record.username),

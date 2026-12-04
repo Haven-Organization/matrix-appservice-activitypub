@@ -16,8 +16,8 @@ bridge:
   public_base_url: https://bridge.example.org
 
   # More domains this bridge serves, each at its own address and for the
-  # users of one homeserver (matrix_server_name, default: the domain). For
-  # now an additional domain's address serves only the widget.
+  # users of one homeserver (matrix_server_name, default: the domain), whose
+  # fediverse identities are @name@<that domain>.
   # additional_domains:
   #   - domain: example.com
   #     public_base_url: https://example.com

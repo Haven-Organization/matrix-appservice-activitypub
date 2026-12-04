@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from bridge import domains
 from bridge.activitypub.sanitize import plain_text_to_note_html
 from bridge.activitypub.urls import actor_url, media_url
 from bridge.backstage_space import ensure_backstage_space
@@ -294,7 +295,7 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     # Someone who can't have one here would have one on their own server.
     handle = (
         f"@{localpart}@{server}" if access == "none"
-        else f"@{default_actor_username(user, is_third_party=third_party)}@{config.bridge.domain}"
+        else domains.handle(default_actor_username(user, is_third_party=third_party))
     )
     name = None
     if access != "none":  # no asking other homeservers for those who only browse
@@ -316,7 +317,6 @@ async def widget_context(request: Request) -> JSONResponse:
     matrix_user_id = _session_user(request)
     config = request.app.state.config
     repository = request.app.state.repository
-    domain = config.bridge.domain
 
     own_actor = await repository.get_local_actor_by_matrix_id(matrix_user_id)
     is_admin = _bearer(request) not in _outsiders and await _is_matrix_admin(request, matrix_user_id)
@@ -324,7 +324,7 @@ async def widget_context(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "matrix_user_id": matrix_user_id,
-            "domain": domain,
+            "domain": domains.user_domain(matrix_user_id),
             "is_admin": is_admin,
             "has_profile": own_actor is not None,
             "can_import": await may_import(request, matrix_user_id),
@@ -414,12 +414,11 @@ async def widget_rooms(request: Request) -> JSONResponse:
     Whether they are in it is checked once it is chosen."""
     matrix_user_id = _session_user(request)
     repository = request.app.state.repository
-    domain = request.app.state.config.bridge.domain
     rooms: list[dict[str, str]] = []
     followed: dict[str, None] = {}
     for actor in await repository.list_local_actors_by_matrix_id(matrix_user_id):
         if actor.room_id:
-            rooms.append({"room_id": actor.room_id, "name": f"@{actor.username}@{domain}", "kind": "Your profile"})
+            rooms.append({"room_id": actor.room_id, "name": domains.handle(actor.username), "kind": "Your profile"})
         followed.update(dict.fromkeys(await repository.list_following(actor.username)))
     notifications = await repository.get_bot_dm_room(matrix_user_id)
     if notifications:
@@ -507,7 +506,6 @@ async def widget_identities(request: Request) -> JSONResponse:
     ``custom_identities_enabled`` at all."""
     matrix_user_id = _session_user(request)
     repository = request.app.state.repository
-    config = request.app.state.config
     identities = await repository.list_local_actors_by_matrix_id(matrix_user_id)
     active = await repository.get_active_local_actor(matrix_user_id)
     active_username = active.username if active is not None else None
@@ -515,7 +513,7 @@ async def widget_identities(request: Request) -> JSONResponse:
         {
             "username": a.username,
             "display_name": a.display_name,
-            "handle": f"@{a.username}@{config.bridge.domain}",
+            "handle": domains.handle(a.username),
             "is_active": a.username == active_username,
         }
         for a in identities
@@ -562,7 +560,7 @@ async def widget_identity_settings(request: Request, username: str) -> JSONRespo
             # Reuse that exact conversion here so the widget's bio
             # rendering matches what a remote viewer actually sees.
             "summary": plain_text_to_note_html(actor.summary) if actor.summary else actor.summary,
-            "handle": f"@{actor.username}@{config.bridge.domain}",
+            "handle": domains.handle(actor.username),
             "actor_id": actor_url(config.bridge.public_base_url, actor.username),
             "icon_url": actor.icon_url,
             "banner_url": actor.banner_url,
@@ -677,7 +675,7 @@ async def widget_recovery_rooms(request: Request) -> JSONResponse:
     out = {kind: await status_for(kind) for kind in _RECOVERY_ROOM_KINDS}
     active = await request.app.state.repository.get_active_local_actor(matrix_user_id)
     if active is not None:
-        out["profile"]["identity"] = f"@{active.username}@{request.app.state.config.bridge.domain}"
+        out["profile"]["identity"] = domains.handle(active.username)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
@@ -872,8 +870,6 @@ async def widget_admin_identities(request: Request) -> JSONResponse:
     if not await _is_matrix_admin(request, matrix_user_id):
         raise HTTPException(403, "Only a Matrix server admin can view bridge identities.")
     repository = request.app.state.repository
-    config = request.app.state.config
-    domain = config.bridge.domain
 
     actors = await repository.list_all_local_actors()
     channels = await repository.list_all_peertube_channels()
@@ -890,7 +886,7 @@ async def widget_admin_identities(request: Request) -> JSONResponse:
             "username": a.username,
             "kind": "profile",
             "display_name": a.display_name,
-            "handle": f"{a.username}@{domain}",
+            "handle": domains.handle(a.username, at=False),
             "owner_matrix_id": a.matrix_user_id,
             "room_id": a.room_id,
             "tier": await effective_identity_tier(request, a),
@@ -902,7 +898,7 @@ async def widget_admin_identities(request: Request) -> JSONResponse:
                 "username": r.username,
                 "kind": kind,
                 "display_name": r.display_name,
-                "handle": f"{r.username}@{domain}",
+                "handle": domains.handle(r.username, at=False),
                 "owner_matrix_id": owner_matrix_id_by_username.get(r.owner_username) or f"(owner: {r.owner_username})",
                 "room_id": r.room_id,
                 "tier": None,
@@ -925,8 +921,6 @@ async def widget_admin_rooms(request: Request) -> JSONResponse:
     if not await _is_matrix_admin(request, matrix_user_id):
         raise HTTPException(403, "Only a Matrix server admin can view bridge-mapped rooms.")
     repository = request.app.state.repository
-    config = request.app.state.config
-    domain = config.bridge.domain
 
     actors = await repository.list_all_local_actors()
     channels = await repository.list_all_peertube_channels()
@@ -941,7 +935,7 @@ async def widget_admin_rooms(request: Request) -> JSONResponse:
             continue
         rooms.append({
             "room_id": a.room_id, "kind": "Profile",
-            "maps_to": f"{a.username}@{domain}", "owner_matrix_id": a.matrix_user_id,
+            "maps_to": domains.handle(a.username, at=False), "owner_matrix_id": a.matrix_user_id,
         })
     for kind_label, records in (
         ("Channel (PeerTube)", channels), ("Community (hosted)", communities), ("Group (hosted)", groups),
@@ -950,7 +944,7 @@ async def widget_admin_rooms(request: Request) -> JSONResponse:
             if not r.room_id:
                 continue
             rooms.append({
-                "room_id": r.room_id, "kind": kind_label, "maps_to": f"{r.username}@{domain}",
+                "room_id": r.room_id, "kind": kind_label, "maps_to": domains.handle(r.username, at=False),
                 "owner_matrix_id": owner_matrix_id_by_username.get(r.owner_username) or f"(owner: {r.owner_username})",
             })
     for m in mapped:
@@ -1378,7 +1372,7 @@ async def widget_channels(request: Request) -> JSONResponse:
             "room_id": channel.room_id,
             "icon_url": channel.icon_url,
             "banner_url": channel.banner_url,
-            "handle": f"{channel.username}@{config.bridge.domain}",
+            "handle": domains.handle(channel.username, at=False),
         }
         for identity in identities
         for channel in await repository.list_peertube_channels_by_owner(identity.username)
@@ -1417,7 +1411,7 @@ async def widget_channel_detail(request: Request, username: str) -> JSONResponse
         {
             "username": channel.username,
             "display_name": channel.display_name,
-            "handle": f"{channel.username}@{config.bridge.domain}",
+            "handle": domains.handle(channel.username, at=False),
             "summary": channel.summary,
             "icon_url": channel.icon_url,
             "banner_url": channel.banner_url,
@@ -1622,7 +1616,7 @@ async def widget_communities(request: Request) -> JSONResponse:
             "room_id": community.room_id,
             "icon_url": community.icon_url,
             "banner_url": community.banner_url,
-            "handle": f"{community.username}@{config.bridge.domain}",
+            "handle": domains.handle(community.username, at=False),
         }
         for identity in identities
         for community in await repository.list_lemmy_communities_by_owner(identity.username)
@@ -1656,7 +1650,7 @@ async def widget_community_detail(request: Request, username: str) -> JSONRespon
         {
             "username": community.username,
             "display_name": community.display_name,
-            "handle": f"{community.username}@{config.bridge.domain}",
+            "handle": domains.handle(community.username, at=False),
             "summary": community.summary,
             "icon_url": community.icon_url,
             "banner_url": community.banner_url,
@@ -1690,7 +1684,7 @@ async def widget_groups(request: Request) -> JSONResponse:
             {
                 "username": group.username, "display_name": group.display_name,
                 "owner_username": group.owner_username, "room_id": group.room_id,
-                "icon_url": group.icon_url, "banner_url": group.banner_url, "handle": f"{group.username}@{config.bridge.domain}",
+                "icon_url": group.icon_url, "banner_url": group.banner_url, "handle": domains.handle(group.username, at=False),
                 "kind": "hosted",
             }
             for identity in identities
@@ -1752,7 +1746,7 @@ async def widget_group_detail(request: Request, username: str) -> JSONResponse:
         {
             "username": group.username,
             "display_name": group.display_name,
-            "handle": f"{group.username}@{config.bridge.domain}",
+            "handle": domains.handle(group.username, at=False),
             "summary": group.summary,
             "icon_url": group.icon_url,
             "banner_url": group.banner_url,
