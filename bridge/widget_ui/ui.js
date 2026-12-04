@@ -827,7 +827,7 @@
 
   // What the user's profile would look like. p: {network, place, name, handle,
   // avatar (a promise of a URL or ""), access, problem, custom, domain,
-  // server, repository, onDefault(click event), onCustom, extra: [nodes]}.
+  // server, pitch (a sentence on what the bridge is for), repository, onDefault(click event), onCustom, extra: [nodes]}.
   function profileAd(p) {
     const own = p.access === "eligible" && !p.problem;
     const avatar = el("div", { class: "profile-avatar-wrap" }, [avatarEl("", p.name, "profile-avatar")]);
@@ -852,7 +852,7 @@
     } else {
       what = [
         el("h2", { text: "Have a " + p.network + " profile on " + p.server }),
-        el("div", { class: "sub", text: (p.domain ? "Profiles here are for users of " + p.domain + ". " : "") + "Ask the admin of your homeserver, " + p.server + ", to set up this bridge, and you could have one like this." }),
+        el("div", { class: "sub", text: p.pitch + " Ask the admin of your homeserver, " + p.server + ", to set one up, and you could have a profile like this." }),
         el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
       ];
     }
@@ -864,7 +864,7 @@
           el("div", { class: "profile-top" }, [badge(own ? "Preview" : "Example")]),
           el("div", { class: "profile-name", text: p.name }),
           el("div", { class: "profile-handle" }, [el("span", { text: p.handle })]),
-          el("div", { class: "profile-extra" }, [el("div", { class: "sub", text: "0 followers · 0 following · 0 posts" })]),
+          own ? el("div", { class: "profile-extra" }, [el("div", { class: "sub", text: "0 followers · 0 following · 0 posts" })]) : null,
         ]),
       ]),
       el("div", { class: "profile-ad-text" + (own ? " big" : "") }, what.filter(Boolean)),

@@ -2187,7 +2187,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   // Someone of another homeserver without a grant here: the bridge loads
   // nothing for them, so only these are asked of it.
   let outsider = false;
-  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|direct_login\/)/;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
 
   // Establishes (or re-establishes) this widget's own session with the
   // bridge backend -- the same OpenID handshake start() runs at launch,
@@ -2231,7 +2231,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
     if (bridge.absent) throw new Error(NO_BRIDGE);
-    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
+    if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("That needs a profile.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
@@ -2704,7 +2704,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
       if (!domains.length) return;
       await signedIn();
       if (outsider) {
-        if (!own.length) throw new Error("This server doesn't load posts for users of other homeservers. Allow loading from instances in Settings.");
+        if (!own.length) throw new Error("Posts load straight from the instances you allow. Allow some in Settings to see them.");
         out.timed_out_domains.push(...domains.filter((d) => own.includes(d)));
         return;
       }
@@ -3273,7 +3273,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = outsider ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = bridge.absent ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -3282,7 +3282,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
     const p = ctx.profile;
     app.appendChild(profileAd(Object.assign({
       network: "fediverse", place: "the fediverse", name: p.display_name, handle: p.handle, avatar: loadMyAvatar(), access: p.access, problem: p.problem, custom: p.custom,
-      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), repository: REPOSITORY,
+      domain: ctx.domain, server: (ctx.matrix_user_id || ctx.user || "").replace(/^[^:]*:/, ""), pitch: "With an ActivityPub bridge, you can post to Matrix and the fediverse all with one account.", repository: REPOSITORY,
     }, options)));
   }
   function renderSectionAd(app, p) {
