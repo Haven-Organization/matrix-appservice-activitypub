@@ -115,7 +115,7 @@ from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in, rooms_of
 from bridge.widget_limits import limit
-from bridge.widget_ui import Page, build_page, font_response
+from bridge.widget_ui import API_MIN, API_VERSION, Page, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +273,10 @@ async def widget_session(request: Request) -> JSONResponse:
         raise HTTPException(403, "This widget only works for accounts on this homeserver.")
 
     session_id = _new_session(matrix_user_id, outsider=outsider)
-    return JSONResponse({"session_id": session_id, "matrix_user_id": matrix_user_id, "outsider": outsider})
+    return JSONResponse({
+        "session_id": session_id, "matrix_user_id": matrix_user_id, "outsider": outsider,
+        "api": API_VERSION, "api_min": API_MIN,
+    })
 
 
 async def _default_profile(request: Request, user: str) -> dict[str, Any]:
@@ -2196,7 +2199,17 @@ _PAGE = Page(build_page(r"""<!doctype html>
       method: "POST",
       body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
     });
+    if (tooOld(session)) throw new Error(NO_BRIDGE);
     sessionId = session.session_id; outsider = !!session.outsider;
+  }
+
+  // A bundled copy older than its bridge has to do without it.
+  function tooOld(session) {
+    if (!(session.api_min > WIDGET_API)) return false;
+    bridge.absent = true;
+    bridge.why = "old";
+    sessionId = null;
+    return true;
   }
 
   // Shared across every concurrent 401 so a burst of calls failing at
@@ -2217,11 +2230,12 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function api(path, opts, _isRetry) {
     opts = opts || {};
     if (!sessionId && signIn && path !== "/widget/api/session") await signIn.done;
+    if (bridge.absent) throw new Error(NO_BRIDGE);
     if (outsider && !FOR_OUTSIDERS.test(path)) throw new Error("This server doesn't load that for users of other homeservers.");
     const headers = Object.assign(opts.raw ? {} : { "Content-Type": "application/json" }, opts.headers || {});
     if (sessionId) headers["Authorization"] = "Bearer " + sessionId;
     const body = opts.raw ? opts.raw : (opts.body ? JSON.stringify(opts.body) : undefined);
-    const res = await fetch(path, { method: opts.method || "GET", headers, body });
+    const res = await fetch(bridge.url(path), { method: opts.method || "GET", headers, body });
     // A stale widget session (the 1h TTL on OUR OWN session, not the
     // fediverse instance being browsed) previously surfaced as a dead-end
     // "Session expired or unknown" error on whatever action happened to
@@ -2298,6 +2312,21 @@ _PAGE = Page(build_page(r"""<!doctype html>
   const HINTS_STORAGE_KEY = "fediverse-bridge-hints";
   const hints = recall(HINTS_STORAGE_KEY);
   function known() { return ctx || hints; }
+
+  const NO_BRIDGE = "That needs a Fediverse bridge, and there's none for your homeserver here.";
+  // What the bridge would say of someone it doesn't serve, said by the page
+  // itself where there is no bridge.
+  function localContext() {
+    const user = userFromAddress(params);
+    const localpart = user.slice(1, user.indexOf(":")), server = user.slice(user.indexOf(":") + 1);
+    return {
+      matrix_user_id: user, domain: "", is_admin: false, has_profile: false, can_import: false,
+      profile: { access: "none", handle: user ? "@" + localpart + "@" + server : "", display_name: localpart, custom: false },
+      own_username: null, backfill_default_count: 0, command_prefix: ";", custom_identities_enabled: false,
+      peertube_channels_enabled: false, lemmy_community_hosting_enabled: false, groups_enabled: false,
+      default_timeline_domains: bundleList("instances"), no_bridge: bridge.why || "none",
+    };
+  }
   function rememberHints() {
     remember(HINTS_STORAGE_KEY, { is_admin: ctx.is_admin, can_import: ctx.can_import, domain: ctx.domain, default_timeline_domains: ctx.default_timeline_domains, peertube_channels_enabled: ctx.peertube_channels_enabled, lemmy_community_hosting_enabled: ctx.lemmy_community_hosting_enabled, groups_enabled: ctx.groups_enabled });
   }
@@ -3039,7 +3068,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());
+      if (state.loading && !sessionId && !bridge.absent && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -3244,7 +3273,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   let myAvatar = null;
   function loadMyAvatar() {
     if (!myAvatar) {
-      myAvatar = outsider ? Promise.resolve("") : fetch("/widget/api/my_avatar", { headers: { Authorization: "Bearer " + sessionId } })
+      myAvatar = outsider ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_avatar"), { headers: { Authorization: "Bearer " + sessionId } })
         .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
     }
     return myAvatar;
@@ -5074,7 +5103,7 @@ _PAGE = Page(build_page(r"""<!doctype html>
   async function loadContext() {
     const first = !ctx;
     const atHome = () => currentTab === "home" && !(profileView || threadView || createIdentityView || channelView || communityView || groupView);
-    ctx = await api("/widget/api/context");
+    ctx = bridge.absent ? localContext() : await api("/widget/api/context");
     contextKnown();
     contextLoaded();
     rememberHints();
@@ -5133,14 +5162,19 @@ _PAGE = Page(build_page(r"""<!doctype html>
     signIn.done.catch(() => {});
     render();
     try {
-      const creds = await getOpenIdToken();
-      if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
-      const session = await api("/widget/api/session", {
-        method: "POST",
-        body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
-      });
+      await findBridge(params);
       if (myGeneration !== startGeneration) return;
-      sessionId = session.session_id; outsider = !!session.outsider;
+      if (!bridge.absent) {
+        const creds = await getOpenIdToken();
+        if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
+        const session = await api("/widget/api/session", {
+          method: "POST",
+          body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+        });
+        if (myGeneration !== startGeneration) return;
+        if (!tooOld(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
+      }
+      if (bridge.absent) outsider = true;
       signIn.ok();
       if (refreshHome) refreshHome();
       await loadContext();

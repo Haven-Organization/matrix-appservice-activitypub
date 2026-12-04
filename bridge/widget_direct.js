@@ -266,7 +266,12 @@
   // -- signing in from the page: the token never leaves this browser ------------------
 
   const TOKENS_KEY = "fediverse-bridge-sign-ins", APPS_KEY = "fediverse-bridge-apps";
-  const CALLBACK = location.origin + "/widget/api/direct_login/callback";
+  // Where an instance sends the user back to: the bridge, which hands the
+  // code to the page. Without one, the instance shows the code to copy here.
+  const NO_CALLBACK = "urn:ietf:wg:oauth:2.0:oob";
+  function callbackUrl() {
+    return bridge.absent ? NO_CALLBACK : new URL(bridge.url("/widget/api/direct_login/callback"), location.href).href;
+  }
   const heldTokens = {}; // when the browser keeps nothing
   const browserLogins = {
     all() { return Object.assign({}, recall(TOKENS_KEY), heldTokens); },
@@ -285,19 +290,20 @@
     },
     async app(domain) {
       const kept = recall(APPS_KEY);
-      if (kept[domain] && kept[domain].callback === CALLBACK) return kept[domain];
-      const made = await askInstance(domain, "/api/v1/apps", {
-        form: { client_name: "Fediverse Bridge Widget", redirect_uris: CALLBACK, scopes: "read", website: location.origin },
-      });
+      const callback = callbackUrl();
+      if (kept[domain] && kept[domain].callback === callback) return kept[domain];
+      const form = { client_name: "Fediverse Bridge Widget", redirect_uris: callback, scopes: "read" };
+      if (/^https?:$/.test(location.protocol)) form.website = location.origin;
+      const made = await askInstance(domain, "/api/v1/apps", { form: form });
       if (typeof made.client_id !== "string" || typeof made.client_secret !== "string") throw new DirectFailure("Sign-in isn't available there.");
-      kept[domain] = { id: made.client_id, secret: made.client_secret, callback: CALLBACK };
+      kept[domain] = { id: made.client_id, secret: made.client_secret, callback: callback };
       remember(APPS_KEY, kept);
       return kept[domain];
     },
     async finish(domain, form) {
       const app = await this.app(domain);
       const answer = await askInstance(domain, "/oauth/token", {
-        form: Object.assign({ client_id: app.id, client_secret: app.secret, redirect_uri: CALLBACK, scope: "read" }, form),
+        form: Object.assign({ client_id: app.id, client_secret: app.secret, redirect_uri: app.callback, scope: "read" }, form),
       });
       if (typeof answer.access_token !== "string") throw new DirectFailure(domain + " didn't sign you in.");
       let handle = "";
@@ -311,7 +317,9 @@
     async withOAuth(domain, family, newState, codeFor, open) {
       if (family === "misskey") {
         const session = crypto.randomUUID();
-        open("https://" + domain + "/miauth/" + session + "?" + new URLSearchParams({ name: "Fediverse Bridge Widget", permission: "read:account", callback: CALLBACK }));
+        const ask = { name: "Fediverse Bridge Widget", permission: "read:account" };
+        if (!bridge.absent) ask.callback = callbackUrl();
+        open("https://" + domain + "/miauth/" + session + "?" + new URLSearchParams(ask));
         for (let i = 0; i < 90; i++) {
           await new Promise((r) => setTimeout(r, 2000));
           let answer = {};
@@ -323,8 +331,15 @@
         }
         throw new Error("Sign-in wasn't finished.");
       }
+      if (bridge.absent) {
+        const app = await this.app(domain);
+        open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: "read" }));
+        const code = await askText("Sign in to " + domain, "Code", "Allow access on " + domain + ", then paste the code it shows here.");
+        if (!code) throw new Error("Sign-in wasn't finished.");
+        return this.finish(domain, { grant_type: "authorization_code", code: code.trim() });
+      }
       const [app, state] = await Promise.all([this.app(domain), newState()]);
-      open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: CALLBACK, response_type: "code", scope: "read", state: state }));
+      open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: "read", state: state }));
       for (let i = 0; i < 90; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const answer = await codeFor(state);

@@ -2,6 +2,60 @@
   // Shared by the three bridges' widgets: see widget_ui/__init__.py. Runs
   // inside each page's own script, before its screens.
 
+  // -- where the bridge is -------------------------------------------------
+
+  // The page is served by the bridge, or is a copy an app bundles
+  // (widget_ui.export_bundle), loaded from the app's own files.
+  const BUNDLED = false; // set by export_bundle
+  // What the page and the bridge speak: a bridge answers what a page asks
+  // with a version from its API_MIN up (widget_ui.API_VERSION, API_MIN).
+  const WIDGET_API = 1;
+  const bridge = {
+    base: "",      // the bridge's address; "" is the page's own server
+    absent: false, // no bridge for this user: the page loads everything itself
+    why: "",       // why there's none, said where it matters
+    url(path) { return this.base + path; },
+  };
+  // A bundled copy's config.json, which ships with the app: which bridge to
+  // use, and for whom, and what the page would otherwise ask the bridge for
+  // (its "instances", "relays"...). The bridge never comes from the page's
+  // address, which a room's widget could point anywhere.
+  let bundle = {};
+  // A bundled copy uses a bridge only for users of the homeservers config.json
+  // names for it.
+  async function findBridge(params) {
+    if (!BUNDLED) return;
+    Object.assign(bridge, { base: "", absent: false, why: "" });
+    bundle = {};
+    try {
+      const res = await fetch("config.json", { cache: "no-store" });
+      const found = res.ok ? await res.json() : null;
+      if (found && typeof found === "object" && !Array.isArray(found)) bundle = found;
+    } catch (e) {}
+    const user = params.get("user") || "";
+    const server = user.slice(user.indexOf(":") + 1).toLowerCase();
+    const named = bundle.bridge && typeof bundle.bridge === "object" ? bundle.bridge : {};
+    let url = null;
+    try { url = new URL(named.url); } catch (e) {}
+    const servers = Array.isArray(named.servers) ? named.servers.map((s) => String(s).toLowerCase()) : [];
+    if (url && url.protocol === "https:" && user.startsWith("@") && server && servers.includes(server)) {
+      bridge.base = url.origin + url.pathname.replace(/\/+$/, "");
+      return;
+    }
+    bridge.absent = true;
+    bridge.why = "none";
+  }
+  // A list of strings from config.json.
+  function bundleList(key) {
+    return Array.isArray(bundle[key]) ? bundle[key].filter((v) => typeof v === "string" && v) : [];
+  }
+  // The user's Matrix ID, as the app says it: a bundled copy without a
+  // bridge has no one to ask. Only ever shown, never trusted.
+  function userFromAddress(params) {
+    const user = params.get("user") || "";
+    return /^@[^:\s]+:[^\s]+$/.test(user) ? user : "";
+  }
+
   // -- elements ------------------------------------------------------------
 
   // Whether a link may be followed: never a javascript: one, wherever it
@@ -798,7 +852,7 @@
     } else {
       what = [
         el("h2", { text: "Have a " + p.network + " profile on " + p.server }),
-        el("div", { class: "sub", text: "Profiles here are for users of " + p.domain + ". Ask the admin of your homeserver, " + p.server + ", to set up this bridge, and you could have one like this." }),
+        el("div", { class: "sub", text: (p.domain ? "Profiles here are for users of " + p.domain + ". " : "") + "Ask the admin of your homeserver, " + p.server + ", to set up this bridge, and you could have one like this." }),
         el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
       ];
     }
