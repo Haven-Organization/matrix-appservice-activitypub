@@ -15,6 +15,14 @@ bridge:
   # doing TLS termination, in which case this differs from listen_host/listen_port).
   public_base_url: https://bridge.example.org
 
+  # More domains this bridge serves, each at its own address and for the
+  # users of one homeserver (matrix_server_name, default: the domain). For
+  # now an additional domain's address serves only the widget.
+  # additional_domains:
+  #   - domain: example.com
+  #     public_base_url: https://example.com
+  #     matrix_server_name: example.com
+
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1
   listen_port: 8090

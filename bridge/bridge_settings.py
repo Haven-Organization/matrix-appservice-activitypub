@@ -33,6 +33,7 @@ from typing import Any, Callable
 
 import httpx
 
+from bridge.additional_domains import AdditionalDomain
 from bridge.config import BridgeConfig
 from bridge.repository import ActorRepository
 
@@ -240,6 +241,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.backstage_space_enabled", "bridge", "backstage_space_enabled", "Backstage space enabled", "Whether ghosts join a shared backstage space so they can self-join Remote User/Profile/Group/Lemmy community rooms instead of needing an invite every time. Never affects DM/Chat/Notification rooms."),
         _int_field("bridge.widget_requests_per_minute", "bridge", "widget_requests_per_minute", "Widget requests per minute", "How many feed pages, searches and threads one user's widget may ask for each minute. 0: no limit.", minimum=0),
         _bool_field("bridge.widget_other_homeservers", "bridge", "widget_other_homeservers", "Widget for other homeservers", "Let users of other homeservers sign in to the widget. Without a grant they can only browse, loading everything from its source rather than through this server."),
+        _list_str_field("bridge.additional_domains", "bridge", "additional_domains", "Additional domains", "More domains this bridge serves at their own addresses, each for one homeserver's users. For now their addresses serve only the widget.", editable=False, container=tuple),
         _int_field("bridge.max_instance_logins", "bridge", "max_instance_logins", "Max instance sign-ins", "How many instances one user may stay signed in to in the widget.", minimum=0),
         _enum_field("bridge.reply_cross_post_mode", "bridge", "reply_cross_post_mode", "Reply cross-posting", "Whether a reply into an already-tracked conversation also gets an annotated echo posted into the replier's own room: \"off\", \"followed\" (only if already known), or \"always\".", ("off", "followed", "always")),
         _str_field("bridge.instance_admin_username", "bridge", "instance_admin_username", "Instance admin username", "Local username advertised as this instance's admin contact in the Mastodon-compatible instance document. Must already be a registered local actor.", nullable=True),
@@ -299,7 +301,10 @@ def value_of(config: BridgeConfig, definition: BridgeSettingDefinition) -> Any:
     """``definition``'s current value in ``config``. Never call this for a
     ``sensitive`` definition when building a response that leaves this
     process -- callers are responsible for that check, not this function."""
-    return _get_value(config, definition)
+    value = _get_value(config, definition)
+    if isinstance(value, tuple) and value and isinstance(value[0], AdditionalDomain):
+        return [str(entry) for entry in value]  # shown as text, never edited
+    return value
 
 
 def build_effective_config(base_config: BridgeConfig, overrides: dict[str, str]) -> BridgeConfig:

@@ -29,6 +29,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Backstage space enabled (`bridge.backstage_space_enabled`)](#bridge-backstage_space_enabled)
     - [Widget requests per minute (`bridge.widget_requests_per_minute`)](#bridge-widget_requests_per_minute)
     - [Widget for other homeservers (`bridge.widget_other_homeservers`)](#bridge-widget_other_homeservers)
+    - [Additional domains (`bridge.additional_domains`)](#bridge-additional_domains)
     - [Max instance sign-ins (`bridge.max_instance_logins`)](#bridge-max_instance_logins)
   - [Replies](#replies)
     - [Reply cross-posting (`bridge.reply_cross_post_mode`)](#bridge-reply_cross_post_mode)
@@ -208,6 +209,22 @@ Every feed page, search, thread and profile shown in the widget is fetched by th
 **Default:** `false`
 
 Lets users of other homeservers sign in to the widget. Their homeserver is asked who they are (found by `.well-known`, an explicit port or port 8448; SRV records are not looked up). One [granted access](COMMANDS.md) uses it as that grant allows. Anyone else can only browse, and everything they see is loaded by their own browser from its source, not through this server.
+
+---
+
+<a id="bridge-additional_domains"></a>
+
+#### Additional domains (`bridge.additional_domains`)
+
+**Default:** none
+
+A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). The bridge's Matrix side stays as it is: the same bot, ghosts and rooms. For now an additional domain's address serves only the widget (`/widget` and `/widget/...`), and every other path there answers 404. Point that address at this bridge with its `Host` header kept. Set in config.yaml only.
+
+```yaml
+  additional_domains:
+    - domain: example.com
+      public_base_url: https://example.com
+```
 
 ---
 

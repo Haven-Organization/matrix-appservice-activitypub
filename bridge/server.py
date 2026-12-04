@@ -37,6 +37,7 @@ from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.third_party_sync import third_party_profile_sync_loop
 from bridge.widget import router as widget_router
 from bridge.widget_browse import router as widget_browse_router
+from bridge.additional_domains import AdditionalDomainHosts
 from bridge.widget_ui import WidgetCors
 
 logger = logging.getLogger(__name__)
@@ -226,6 +227,7 @@ def create_app(
     app.include_router(activitypub_router)
     app.include_router(appservice_router)
     app.add_middleware(WidgetCors)
+    app.add_middleware(AdditionalDomainHosts)
     app.include_router(widget_router)
     app.include_router(widget_browse_router)
     return app

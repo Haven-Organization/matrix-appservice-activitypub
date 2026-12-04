@@ -15,6 +15,9 @@ from urllib.parse import quote
 
 import yaml
 
+from bridge import additional_domains
+from bridge.additional_domains import AdditionalDomain
+
 DEFAULT_CONFIG_PATH = "config.yaml"
 CONFIG_PATH_ENV_VAR = "BRIDGE_CONFIG"
 
@@ -358,6 +361,9 @@ class BridgeSection:
     # Let users of other homeservers sign in to the widget. Without a grant
     # they can only browse, loading everything from its source.
     widget_other_homeservers: bool = False
+    # More domains this bridge serves, each for one homeserver's users
+    # (bridge.additional_domains, see bridge.additional_domains).
+    additional_domains: tuple[AdditionalDomain, ...] = ()
     # How many instances one user may stay signed in to in the widget.
     max_instance_logins: int = 10
     # Whether a remote actor's reply into a conversation that's ALREADY
@@ -591,6 +597,15 @@ def _require(section: dict[str, Any], key: str, section_name: str) -> Any:
     return section[key]
 
 
+def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary_base_url: str) -> tuple[AdditionalDomain, ...]:
+    try:
+        return additional_domains.parse(
+            bridge_raw.get("additional_domains"), primary_domain=str(primary_domain), primary_base_url=str(primary_base_url),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -705,6 +720,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         backstage_space_enabled=bool(bridge_raw.get("backstage_space_enabled", False)),
         widget_requests_per_minute=int(bridge_raw.get("widget_requests_per_minute", 120)),
         widget_other_homeservers=bool(bridge_raw.get("widget_other_homeservers", False)),
+        additional_domains=_additional_domains(bridge_raw, bridge_raw.get("domain") or "", _require(bridge_raw, "public_base_url", "bridge")),
         max_instance_logins=int(bridge_raw.get("max_instance_logins", 10)),
         custom_identities_enabled=bool(bridge_raw.get("custom_identities_enabled", False)),
         max_identities_per_user=int(bridge_raw.get("max_identities_per_user", 5)),
