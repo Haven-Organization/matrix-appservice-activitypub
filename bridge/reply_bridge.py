@@ -406,6 +406,12 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
         # (never just a plain Create) this generic reply path has no way
         # to know about.
         return False
+    if await repository.get_channel_room_by_room_id(room_id) is not None:
+        # A Shoot guild Channel room: a reply there belongs in the channel,
+        # so bridge.channel_bridge.maybe_distribute_channel_message sends
+        # it. Sent from here it went to the parent's author alone, and
+        # Shoot opened a new DM with them for it.
+        return False
 
     target_event_id = _extract_reply_target_event_id(content)
     if not target_event_id:

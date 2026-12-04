@@ -46,6 +46,7 @@ manual escape hatch for that case.
 
 from __future__ import annotations
 
+import html
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -57,7 +58,12 @@ from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import Activity, Note
 from bridge.activitypub.nodeinfo import remote_software_name
 from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
-from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_to_matrix_message
+from bridge.activitypub.sanitize import (
+    matrix_body_to_note_html,
+    strip_reply_fallback,
+    strip_reply_fallback_html,
+    strip_to_matrix_message,
+)
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id
 from bridge.note_mirroring import resolve_and_invite_ghost, resolve_event_ts, resolve_mention_pills
 from bridge.repository import ChannelRoom, FederatedEvent
@@ -374,6 +380,39 @@ async def maybe_handle_channel_message(request: Request, activity: Activity) -> 
     return True
 
 
+_QUOTE_LIMIT = 300
+
+
+def _quote_markdown(text: str) -> str:
+    """``text`` as the "> " lines Shoot's own users quote with."""
+    return "\n".join("> " + line if line else ">" for line in text.splitlines())
+
+
+async def _reply_parent(request: Request, room_id: str, content: dict) -> tuple[str, str | None] | None:
+    """For a reply: the text it answers (shortened, for quoting) and that
+    message's ActivityPub id if it has one. None when it isn't a reply."""
+    from bridge.reply_bridge import _extract_reply_target_event_id  # imports this module's importers
+
+    target = _extract_reply_target_event_id(content)
+    if not target:
+        return None
+    repository = request.app.state.repository
+    federated = await repository.get_federated_event_by_matrix_event(target)
+    config = request.app.state.config
+    bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    try:
+        parent = await request.app.state.synapse.get_event(room_id, target, as_user_id=bot_mxid)
+    except SynapseError:
+        logger.warning("Could not fetch %s to quote it in a channel reply", target, exc_info=True)
+        parent = {}
+    body = strip_reply_fallback(str((parent.get("content") or {}).get("body") or ""))
+    # Its own quotes aren't quoted again.
+    text = " ".join(" ".join(line for line in body.splitlines() if not line.lstrip().startswith(">")).split())
+    if len(text) > _QUOTE_LIMIT:
+        text = text[: _QUOTE_LIMIT - 1].rstrip() + "…"
+    return text, federated.ap_object_id if federated is not None else None
+
+
 async def maybe_distribute_channel_message(request: Request, event: dict) -> bool:
     """Returns True if ``event`` belonged to a Channel room (handled,
     successfully distributed or not) -- callers shouldn't process it
@@ -453,7 +492,7 @@ async def maybe_distribute_channel_message(request: Request, event: dict) -> boo
     if await repository.get_federated_event_by_matrix_event(matrix_event_id) is not None:
         return True  # already distributed (e.g. a redelivered transaction)
 
-    body = (content.get("body") or "").strip()
+    body = strip_reply_fallback(content.get("body") or "")
     if not body:
         # No media/attachment support for Channel messages yet -- a
         # caption-less image, for instance, has nothing left to send once
@@ -479,7 +518,23 @@ async def maybe_distribute_channel_message(request: Request, event: dict) -> boo
     # changes.
     channel_domain = urlsplit(channel_room.channel_actor_id).hostname or ""
     software = await remote_software_name(request, channel_domain) if channel_domain else None
-    content_html = body if software == "shoot" else matrix_body_to_note_html(body, content.get("formatted_body"))
+    formatted_body = strip_reply_fallback_html(content["formatted_body"]) if content.get("formatted_body") else None
+    content_html = body if software == "shoot" else matrix_body_to_note_html(body, formatted_body)
+
+    # Shoot has no replies in federation (a message carries no inReplyTo,
+    # and one sent is ignored): its own users reply by quoting, a "> "
+    # line above their text. A reply from Matrix does the same, so it
+    # reads as one there; inReplyTo is still set for anything that uses it.
+    parent = await _reply_parent(request, room_id, content)
+    if parent is not None:
+        quoted, parent_object_id = parent
+        if quoted:
+            content_html = (
+                # The blank line ends the quote: Markdown carries it on into
+                # a line straight under it.
+                _quote_markdown(quoted) + "\n\n" + content_html if software == "shoot"
+                else f"<blockquote>{html.escape(quoted)}</blockquote>" + content_html
+            )
 
     note = Note(
         id=note_id,
@@ -489,6 +544,7 @@ async def maybe_distribute_channel_message(request: Request, event: dict) -> boo
         to=[channel_room.channel_actor_id, followers_url(base, actor_record.username)],
         cc=[],
         context=channel_room.channel_actor_id,
+        in_reply_to=parent[1] if parent is not None else None,
     )
     create_activity = Activity(
         id=f"{note_id}/activity", type="Create", actor=own_actor_id, object=note,
