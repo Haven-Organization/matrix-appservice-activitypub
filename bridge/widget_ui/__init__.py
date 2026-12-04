@@ -4,6 +4,11 @@
 matrix-appservice-activitypub, -atproto and -nostr; change them in all
 three. Each bridge's own page supplies its accent colors, its screens and
 any styles only it needs, and is put together with these by ``build_page``.
+
+This package imports only the standard library, so that a bundled copy can
+be made (``export_bundle``) without the bridge's dependencies. What serves
+the widget over HTTP is in ``bridge.widget_ui.web``, and is importable from
+here too.
 """
 
 from __future__ import annotations
@@ -17,12 +22,12 @@ import re
 import shutil
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from starlette.middleware.cors import CORSMiddleware
-from starlette.types import ASGIApp, Receive, Scope, Send
+if TYPE_CHECKING:
+    from fastapi import Request
+    from fastapi.responses import HTMLResponse, Response
 
 _DIR = Path(__file__).parent
 _FONTS = {path.name: path for path in (_DIR / "fonts").glob("*.woff2")}
@@ -124,15 +129,15 @@ class Page:
         )
 
     def response(self) -> HTMLResponse:
-        return HTMLResponse(self.html, headers={
-            "Cache-Control": "no-store, must-revalidate",
-            "Content-Security-Policy": _POLICY,
-            "X-Content-Type-Options": "nosniff",
-        })
+        from .web import page_response
+
+        return page_response(self.html, _POLICY)
 
     def file_response(self, request: Request, name: str) -> Response:
         """One of the page's files. A page from before an update gets the
         file as it is now, which isn't kept under the old name."""
+        from .web import _file_response
+
         kept = "public, max-age=31536000, immutable"
         if name not in self._files:
             kept = "no-store"
@@ -163,74 +168,17 @@ def _add(files: dict[str, tuple[str, bytes, bytes]], kind: str, media_type: str,
     return name
 
 
-def _file_response(request: Request, files: dict[str, tuple[str, bytes, bytes]], name: str, kept: str) -> Response:
-    if name not in files:
-        raise HTTPException(404, "Unknown file")
-    media_type, content, zipped = files[name]
-    headers = {"Cache-Control": kept, "Vary": "Accept-Encoding", "X-Content-Type-Options": "nosniff"}
-    if "gzip" in request.headers.get("accept-encoding", ""):
-        content = zipped
-        headers["Content-Encoding"] = "gzip"
-    return Response(content, media_type=media_type, headers=headers)
+# What serves the widget over HTTP (``bridge.widget_ui.web``), which needs
+# the web framework: imported only when one of these is first asked for.
+_WEB_NAMES = frozenset({"WidgetCors", "add_bundle_routes", "font_response"})
 
 
-def add_bundle_routes(router: APIRouter, page: Page) -> None:
-    """Adds to ``router`` the routes a bundled copy's loader
-    (``export_bundle``) gets the bridge's current page from, for its users
-    of the homeservers its config.json "live" names:
-    ``/widget/bundle/manifest.json``, never kept, names the script and
-    styles, which are kept for good under their names. Each bridge adds
-    these to the router of its other /widget routes."""
+def __getattr__(name: str):
+    if name in _WEB_NAMES:
+        from . import web
 
-    @router.get("/widget/bundle/manifest.json")
-    async def widget_bundle_manifest() -> JSONResponse:
-        js, css, _ = page.bundled
-        return JSONResponse(
-            {"loader_min": LOADER_MIN, "api": API_VERSION, "api_min": API_MIN,
-             "js": f"/widget/bundle/{js}", "css": f"/widget/bundle/{css}"},
-            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
-        )
-
-    @router.get("/widget/bundle/{name}")
-    async def widget_bundle_file(request: Request, name: str) -> Response:
-        return _file_response(request, page.bundled[2], name, "public, max-age=31536000, immutable")
-
-
-def font_response(name: str) -> FileResponse:
-    """One of the bundled Inter font files (SIL Open Font License)."""
-    path = _FONTS.get(name)
-    if path is None:
-        raise HTTPException(404, "Unknown font")
-    return FileResponse(path, media_type="font/woff2", headers={
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Access-Control-Allow-Origin": "*",
-    })
-
-
-class WidgetCors:
-    """Lets a copy of the widget an app bundles, loaded from the app's own
-    files, call ``/widget/api/*`` and fetch the bridge's current page and
-    its fonts (``/widget/bundle/*``, ``/widget/font/*``). Sessions are a
-    bearer token the page gets with the user's OpenID token, never a
-    cookie, so allowing every origin gives nothing away. Nothing else is
-    touched."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self._app = app
-        self._cors = CORSMiddleware(
-            app, allow_origins=["*"], allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Authorization", "Content-Type"], max_age=86400,
-        )
-        self._files_cors = CORSMiddleware(app, allow_origins=["*"], allow_methods=["GET"], max_age=86400)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = str(scope.get("path", "")) if scope["type"] == "http" else ""
-        if path.startswith("/widget/api/"):
-            await self._cors(scope, receive, send)
-        elif path.startswith(("/widget/bundle/", "/widget/font/")):
-            await self._files_cors(scope, receive, send)
-        else:
-            await self._app(scope, receive, send)
+        return getattr(web, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _BUNDLED_MARK = "const BUNDLED = false; // set by export_bundle"

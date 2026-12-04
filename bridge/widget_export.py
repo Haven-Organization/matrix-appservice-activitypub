@@ -14,7 +14,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from bridge.widget import _PAGE
+from bridge.widget_page import PAGE
 from bridge.widget_ui import export_bundle
 
 
@@ -31,7 +31,7 @@ def main(argv: list[str]) -> int:
         return int(exc.code or 0)
     try:
         written = export_bundle(
-            _PAGE, Path(args.folder), name="Fediverse", config={"instances": ["fosstodon.org", "mas.to"]},
+            PAGE, Path(args.folder), name="Fediverse", config={"instances": ["fosstodon.org", "mas.to"]},
             config_notes='"instances" are the ones Home lists to start with, as the bridge\'s\n'
                          "bridge.default_timeline_domains does for its own users.",
             live=args.live,
