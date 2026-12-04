@@ -670,6 +670,16 @@ PAGE = Page(build_page(r"""<!doctype html>
     return able.filter((d) => permission.choice([d]) === true);
   }
   async function signedIn() { if (!sessionId && signIn) await signIn.done.catch(() => {}); }
+  // An outsider (no bridge, or no profile on it) has nothing to fall back
+  // on: say why the instance's posts didn't come, not that a bridge is missing.
+  async function onlyDirect(domain, failure) {
+    await signedIn();
+    if (!outsider) return;
+    if (failure) throw failure;
+    throw new Error(domain && permission.choice([domain]) === false
+      ? "Posts load straight from the instances you allow, and " + domain + " isn't one. Allow it in Settings to see them."
+      : "Posts load straight from the instances you allow. Allow some in Settings to see them.");
+  }
   const bridgeSoftware = (domain) => api("/widget/api/browse/software?domain=" + encodeURIComponent(domain));
 
   // {supported, needs_login, posts, next_max_id}; throws DirectFailure.
@@ -688,9 +698,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
   async function loadTimeline(domain, scope, cursor) {
+    let failure = null;
     if ((await directDomains([domain])).length) {
-      try { return await directTimeline(domain, scope, cursor); } catch (e) { /* the bridge may do better */ }
+      try { return await directTimeline(domain, scope, cursor); } catch (e) { failure = e; /* the bridge may do better */ }
     }
+    await onlyDirect(domain, failure);
     return api("/widget/api/browse/timeline?domain=" + encodeURIComponent(domain) + "&scope=" + scope + (cursor ? "&max_id=" + encodeURIComponent(cursor) : ""));
   }
 
@@ -753,10 +765,10 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   async function loadThread(view, query) {
-    const viaBridge = () => api("/widget/api/browse/thread?" + query);
+    const viaBridge = (failure) => onlyDirect(view.localDomain, failure).then(() => api("/widget/api/browse/thread?" + query));
     if (!view.localId || !view.localDomain || !(await directDomains([view.localDomain])).length) return viaBridge();
     let thread;
-    try { thread = await direct.thread(view.localDomain, view.localId, browserLogins.token(view.localDomain)); } catch (e) { return viaBridge(); }
+    try { thread = await direct.thread(view.localDomain, view.localId, browserLogins.token(view.localDomain)); } catch (e) { return viaBridge(e); }
     // The bridge also asks the post's own instance.
     if (thread.missing) { try { return await viaBridge(); } catch (e) {} }
     lookUpInMatrix(thread.ancestors.concat([thread.post], thread.replies, thread.replies.map((r) => r.op_reply)).filter(Boolean));
@@ -765,23 +777,27 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // local: {id, domain} of an account of the instance's own.
   async function loadProfile(actorId, local) {
+    let failure = null;
     if (local && (await directDomains([local.domain])).length) {
       try {
         const profile = await direct.profile(local.domain, local.id, browserLogins.token(local.domain));
         return Object.assign(profile, await api("/widget/api/known/account?actor_id=" + encodeURIComponent(profile.actor_id)).catch((e) => { if (!outsider) throw e; return {}; }));
-      } catch (e) { /* the bridge may do better */ }
+      } catch (e) { failure = e; /* the bridge may do better */ }
     }
     if (!actorId) throw new Error("Couldn't load that profile.");
+    await onlyDirect(local && local.domain, failure);
     return api("/widget/api/browse/profile?actor_id=" + encodeURIComponent(actorId));
   }
 
   async function loadSearch(q, domain) {
+    let failure = null;
     if ((outsider || !q.replace(/^@/, "").includes("@")) && (await directDomains([domain])).length) {
       try {
         const family = await familyOf(domain, bridgeSoftware);
         return { accounts: family ? await direct.search(domain, family, q, browserLogins.token(domain)) : [] };
-      } catch (e) { /* the bridge may do better */ }
+      } catch (e) { failure = e; /* the bridge may do better */ }
     }
+    await onlyDirect(domain, failure);
     return api("/widget/api/browse/search?q=" + encodeURIComponent(q) + "&domain=" + encodeURIComponent(domain));
   }
 
@@ -1178,12 +1194,14 @@ PAGE = Page(build_page(r"""<!doctype html>
       if (loading || done || (failure && !retry)) return;
       loading = true;
       if (failure) { failure.remove(); failure = null; }
-      const viaBridge = () => api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      const viaBridge = (failure) => onlyDirect(local && local.domain, failure)
+        .then(() => api("/widget/api/browse/profile/timeline?actor_id=" + encodeURIComponent(actorId) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")));
       // The two page differently: once one has begun, it goes on.
       loadPage(() => !local ? viaBridge() : direct.profilePosts(local.domain, local.id, cursor, browserLogins.token(local.domain)).catch((e) => {
         if (cursor) throw e;
+        const failed = viaBridge(e);
         local = null;
-        return viaBridge();
+        return failed;
       }))
         .then((data) => {
           if (local) lookUpInMatrix(data.posts);
