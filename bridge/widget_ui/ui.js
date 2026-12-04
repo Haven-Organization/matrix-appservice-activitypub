@@ -13,7 +13,10 @@
   const bridge = {
     base: "",      // the bridge's address; "" is the page's own server
     absent: false, // no bridge for this user: the page loads everything itself
-    why: "",       // why there's none, said where it matters
+    why: "",       // why there's none, said where it matters ("none", "old", "no_access")
+    offer: "",     // a bridge the user may sign in to (config.json "sign_in": "ask")
+    asked: false,  // signed in to that offered bridge: a session without access is refused
+    restart: null, // the page's start(), to sign in again
     url(path) { return this.base + path; },
   };
   // A bundled copy's config.json, which ships with the app: which bridge to
@@ -22,10 +25,13 @@
   // address, which a room's widget could point anywhere.
   let bundle = {};
   // A bundled copy uses a bridge only for users of the homeservers config.json
-  // names for it.
+  // names for it: "bridges", a list of {url, servers, sign_in}, the first
+  // whose servers name the user's ("*": anyone) is theirs. "sign_in": "ask"
+  // starts without it and offers to sign in, remembered once done; anything
+  // else signs in straight away. A single "bridge" is read the same way.
   async function findBridge(params) {
     if (!BUNDLED) return;
-    Object.assign(bridge, { base: "", absent: false, why: "" });
+    Object.assign(bridge, { base: "", absent: false, why: "", offer: "", asked: false });
     bundle = {};
     try {
       const res = await fetch("config.json", { cache: "no-store" });
@@ -34,16 +40,41 @@
     } catch (e) {}
     const user = params.get("user") || "";
     const server = user.slice(user.indexOf(":") + 1).toLowerCase();
-    const named = bundle.bridge && typeof bundle.bridge === "object" ? bundle.bridge : {};
+    const entries = Array.isArray(bundle.bridges) ? bundle.bridges : bundle.bridge ? [bundle.bridge] : [];
+    const entry = user.startsWith("@") && server ? entries.find((e) => {
+      const servers = e && Array.isArray(e.servers) ? e.servers.map((s) => String(s).toLowerCase()) : [];
+      return servers.includes(server) || servers.includes("*");
+    }) : null;
     let url = null;
-    try { url = new URL(named.url); } catch (e) {}
-    const servers = Array.isArray(named.servers) ? named.servers.map((s) => String(s).toLowerCase()) : [];
-    if (url && url.protocol === "https:" && user.startsWith("@") && server && servers.includes(server)) {
-      bridge.base = url.origin + url.pathname.replace(/\/+$/, "");
-      return;
-    }
+    try { url = new URL(entry.url); } catch (e) {}
     bridge.absent = true;
     bridge.why = "none";
+    if (!url || url.protocol !== "https:") return;
+    const base = url.origin + url.pathname.replace(/\/+$/, "");
+    if (entry.sign_in === "ask" && !signedInBefore(base, user)) {
+      bridge.offer = base;
+      return;
+    }
+    Object.assign(bridge, { base, absent: false, why: "", asked: entry.sign_in === "ask" });
+  }
+  function signInKey(base, user) { return "bridge-sign-in:" + base + " " + user; }
+  function signedInBefore(base, user) {
+    try { return localStorage.getItem(signInKey(base, user)) === "1"; } catch (e) { return false; }
+  }
+  // The Sign In button: remembered, then the page starts again with it.
+  function signInToBridge() {
+    const user = new URLSearchParams(location.search).get("user") || "";
+    try { localStorage.setItem(signInKey(bridge.offer, user), "1"); } catch (e) {}
+    if (bridge.restart) bridge.restart();
+  }
+  // A session from a bridge the user signed in to on purpose, which gives
+  // them nothing (no access there): back to doing without, said so, and
+  // not tried again by itself. False: don't use the session.
+  function acceptSession(session) {
+    if (!bridge.asked || !session.outsider) return true;
+    try { localStorage.removeItem(signInKey(bridge.base, new URLSearchParams(location.search).get("user") || "")); } catch (e) {}
+    Object.assign(bridge, { offer: bridge.base, base: "", absent: true, why: "no_access", asked: false });
+    return false;
   }
   // A list of strings from config.json.
   function bundleList(key) {
@@ -855,6 +886,15 @@
         el("div", { class: "sub", text: p.pitch + " Ask the admin of your homeserver, " + p.server + ", to set one up, and you could have a profile like this." }),
         el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
       ];
+      if (bridge.offer) {
+        // A bundled copy that knows a bridge this user may have access to.
+        let host = bridge.offer;
+        try { host = new URL(bridge.offer).host; } catch (e) {}
+        what.push(bridge.why === "no_access"
+          ? el("div", { class: "sub", text: "You signed in to the bridge at " + host + ", but it hasn't given your account access. Its admin can." })
+          : el("div", { class: "sub", text: "Given access to the bridge at " + host + "? Sign in to use it." }));
+        what.push(el("div", { class: "row" }, [primaryButton(bridge.why === "no_access" ? "Try again" : "Sign In", signInToBridge)]));
+      }
     }
     return el("div", { class: "profile-ad" }, [
       el("div", { class: "profile-sample" }, [

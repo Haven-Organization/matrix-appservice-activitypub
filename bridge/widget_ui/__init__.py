@@ -176,7 +176,11 @@ class WidgetCors:
 _BUNDLED_MARK = "const BUNDLED = false; // set by export_bundle"
 
 _CONFIG_EXAMPLE = {
-    "bridge": {"url": "https://bridge.example.org", "servers": ["example.org"]},
+    "bridges": [
+        {"url": "https://bridge.example.org", "servers": ["example.org"]},
+        {"url": "https://bridge.example.com", "servers": ["example.com"]},
+        {"url": "https://bridge.example.com", "servers": ["*"], "sign_in": "ask"},
+    ],
 }
 
 _BUNDLE_README = """This is a copy of the {name} bridge's widget for an app to ship with its own
@@ -188,10 +192,15 @@ own: widgets are given allow-same-origin, so on the app's own origin it could
 read the app's storage.
 
 It is set up by a config.json beside index.html (see config.example.json).
-Without a "bridge" there, it never contacts a bridge: it loads everything
-straight from the sources, as for anyone without a profile. With one, "url" is
-where the bridge serves /widget and "servers" the homeservers whose users use
-it; everyone else still goes without.{extra}
+Without "bridges" there, it never contacts a bridge: it loads everything
+straight from the sources, as for anyone without a profile. "bridges" is a
+list of {{"url", "servers", "sign_in"}}: "url" is where a bridge serves /widget,
+"servers" the homeservers whose users use it ("*" for anyone), and the first
+entry naming the user's homeserver is theirs. It signs in straight away
+unless "sign_in" is "ask": then it starts without the bridge and offers a
+Sign In button, remembered once signed in, and forgotten again if the bridge
+gives that user no access. Everyone else goes without. (A single "bridge"
+entry is read the same way.){extra}
 """
 
 
