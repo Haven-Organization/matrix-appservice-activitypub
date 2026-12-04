@@ -1177,11 +1177,20 @@
     }
     return card;
   }
-  function postAction(iconName, label, title, handler) {
-    return el("button", { class: "post-action push", type: "button", title: title, "aria-label": title, onclick: (e) => { e.stopPropagation(); handler(e); } }, [icon(iconName), el("span", { text: label })]);
+  // An icon-only button, sitting with the counts at the start of the row.
+  function postAction(iconName, title, handler) {
+    return el("button", { class: "post-action", type: "button", title: title, "aria-label": title, onclick: (e) => { e.stopPropagation(); handler(e); } }, [icon(iconName)]);
   }
   function postActionLink(label, href) {
     return el("a", { class: "post-action on push", text: label, href: href, target: "_blank", rel: "noopener" });
+  }
+  // Open an imported post in Matrix: an icon-only link, with a green check
+  // beside it when it was imported just now. A real link, since the
+  // matrix.to click listener (MSC2931 navigate) only handles those.
+  function postOpenInMatrix(href, justImported) {
+    const open = el("a", { class: "post-action", title: "Open in Matrix", "aria-label": "Open in Matrix", href: href, target: "_blank", rel: "noopener" }, [icon("room")]);
+    if (!justImported) return open;
+    return el("span", { class: "post-action-group" }, [open, el("span", { class: "post-done", title: "Imported", role: "img", "aria-label": "Imported" }, [icon("check-circle-solid")])]);
   }
 
   // A thread, laid out as Haven's: ancestors joined by a line, the focused

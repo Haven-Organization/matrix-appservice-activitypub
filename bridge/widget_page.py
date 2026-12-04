@@ -539,6 +539,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       .then((data) => {
         toast("Imported.", true);
         post.already_imported = true;
+        post.just_imported = true;
         // Without these the "View on Matrix" link that replaces the Import
         // button would point at matrix.to/#/null until the next full
         // reload re-fetches this post with its real ids (see
@@ -616,9 +617,9 @@ PAGE = Page(build_page(r"""<!doctype html>
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
       actions: [post.already_imported
-        ? postActionLink("View on Matrix", matrixToUrl(post.matrix_room_id, post.matrix_event_id))
+        ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
-          ? postAction("download", "Import", "Import", (e) => importPost(post, e.currentTarget, onChange))
+          ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))
           : postActionLink("Open on " + (post.instance || "their instance"), post.url)],
     });
   }

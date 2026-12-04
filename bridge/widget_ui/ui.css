@@ -21,7 +21,7 @@
     --bg: #ffffff; --system: #e1e6ec; --system-2: #d3d9e0; --line: #e1e6ec; --line-strong: #bdc4cc; --control: #818a95;
     --text: #1b1d22; --text-2: #656d77; --text-3: #818a95; --meta: #818a95;
     --link: #064ab1; --focus: #0467dd; --on-accent: #ffffff; --knob: #ffffff;
-    --danger: #d51928; --danger-hover: #bc0f1f; --danger-subtle: #fff7f6; --danger-line: #ffc5bc;
+    --danger: #d51928; --danger-hover: #bc0f1f; --danger-subtle: #fff7f6; --danger-line: #ffc5bc; --ok: #007a61;
     --solid: #1b1d22; --on-solid: #ffffff; --highlight: #e1e6ec;
     --backdrop: rgba(3, 12, 27, .3); --glass: hsla(213, 90%, 20%, .12); --thumb: rgba(0, 0, 0, .2);
     --name-1: #005f00; --name-2: #00548c; --name-3: #822198; --name-4: #5d26cd; --name-5: #9f0850; --name-6: #9b2200;
@@ -33,7 +33,7 @@
     --bg: #101317; --system: #1d1f24; --system-2: #26282d; --line: #26282d; --line-strong: #3c3f44; --control: #656c76;
     --text: #ebeef2; --text-2: #808994; --text-3: #656c76; --meta: #808994;
     --link: #7aacf4; --focus: #4187eb; --on-accent: #ffffff; --knob: #101317;
-    --danger: #fd3e3c; --danger-hover: #ff5d57; --danger-subtle: #3e0000; --danger-line: #710000;
+    --danger: #fd3e3c; --danger-hover: #ff5d57; --danger-subtle: #3e0000; --danger-line: #710000; --ok: #129a78;
     --solid: #ebeef2; --on-solid: #101317; --highlight: #343a46;
     --backdrop: rgba(0, 0, 0, .5); --glass: hsla(270, 37%, 93%, .1); --thumb: rgba(255, 255, 255, .2);
     --name-1: #56c02c; --name-2: #21bacd; --name-3: #d991de; --name-4: #ad9cfe; --name-5: #fe84a2; --name-6: #f6913d;
@@ -44,7 +44,7 @@
     --bg: #101317; --system: #1d1f24; --system-2: #26282d; --line: #26282d; --line-strong: #3c3f44; --control: #656c76;
     --text: #ebeef2; --text-2: #808994; --text-3: #656c76; --meta: #808994;
     --link: #7aacf4; --focus: #4187eb; --on-accent: #ffffff; --knob: #101317;
-    --danger: #fd3e3c; --danger-hover: #ff5d57; --danger-subtle: #3e0000; --danger-line: #710000;
+    --danger: #fd3e3c; --danger-hover: #ff5d57; --danger-subtle: #3e0000; --danger-line: #710000; --ok: #129a78;
     --solid: #ebeef2; --on-solid: #101317; --highlight: #343a46;
     --backdrop: rgba(0, 0, 0, .5); --glass: hsla(270, 37%, 93%, .1); --thumb: rgba(255, 255, 255, .2);
     --name-1: #56c02c; --name-2: #21bacd; --name-3: #d991de; --name-4: #ad9cfe; --name-5: #fe84a2; --name-6: #f6913d;
@@ -408,6 +408,8 @@
   button.post-action:hover, a.post-action:hover { background: var(--system); color: var(--text); }
   .post-action:disabled { opacity: .5; }
   .post-action.on { color: var(--accent); }
+  .post-action-group { display: flex; align-items: center; gap: 2px; }
+  .post-done { display: inline-flex; color: var(--ok); }
   .skel { background: var(--system); border-radius: 4px; height: 12px; }
   .skel-card { display: flex; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
   .skel-card .avatar.skel { width: 40px; height: 40px; border-radius: 50%; }
