@@ -2,6 +2,10 @@
   // Shared by the three bridges' widgets: see widget_ui/__init__.py. Runs
   // inside each page's own script, before its screens.
 
+  // Started: a bundled copy's loader (widget_ui.export_bundle) falls back
+  // to the copy's own page if the bridge's never gets this far.
+  window.__widgetBooted = true;
+
   // -- where the bridge is -------------------------------------------------
 
   // The page is served by the bridge, or is a copy an app bundles

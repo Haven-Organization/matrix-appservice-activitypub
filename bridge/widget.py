@@ -117,7 +117,7 @@ from bridge.synapse_client import SynapseError
 from bridge import widget_outsiders
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in, rooms_of
 from bridge.widget_limits import limit
-from bridge.widget_ui import API_MIN, API_VERSION, Page, build_page, font_response
+from bridge.widget_ui import API_MIN, API_VERSION, Page, add_bundle_routes, build_page, font_response
 
 logger = logging.getLogger(__name__)
 
@@ -5217,3 +5217,6 @@ _PAGE = Page(build_page(r"""<!doctype html>
 </html>
 """).replace("/*DIRECT_JS*/", (Path(__file__).parent / "widget_direct.js").read_text(encoding="utf-8")),
              nav=[("public", "Home"), ("user-profile-solid", "Profile"), ("settings", "Settings")])
+
+# What a bundled copy's loader gets the current page from (config.json "live").
+add_bundle_routes(router, _PAGE)
