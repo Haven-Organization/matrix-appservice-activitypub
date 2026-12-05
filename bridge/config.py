@@ -77,6 +77,10 @@ class BridgeSection:
     # server's rooms is this server's call -- a federated user can still be
     # invited manually by someone already inside either way.
     accept_federated_knocks: bool = False
+    # Whether each user's Fediverse Notifications room is created as a
+    # direct message with the bot (true) or as an ordinary private room.
+    # Only affects rooms created after the change.
+    notifications_room_as_dm: bool = True
     # Default number of posts ``;backfill`` pulls from a remote actor's own
     # outbox (or, run inside a Matrix thread mirroring an AP conversation,
     # from that post's own replies) when no explicit count is given -- see
@@ -712,6 +716,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
             re.compile(pattern)
         except re.error as exc:
             raise ConfigError(f"bridge.other_bridge_users entry {pattern!r} isn't a valid regex: {exc}") from exc
+    notifications_room_as_dm = bridge_raw.get("notifications_room_as_dm", True)
+    if not isinstance(notifications_room_as_dm, bool):
+        raise ConfigError(
+            f"bridge.notifications_room_as_dm must be true or false, got {notifications_room_as_dm!r}"
+        )
     bridge_section = BridgeSection(
         domain=_require(bridge_raw, "domain", "bridge"),
         public_base_url=_require(bridge_raw, "public_base_url", "bridge").rstrip("/"),
@@ -719,6 +728,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         listen_port=int(bridge_raw.get("listen_port", 8090)),
         internal_base_url=internal_base_url.rstrip("/") if internal_base_url else None,
         accept_federated_knocks=bool(bridge_raw.get("accept_federated_knocks", False)),
+        notifications_room_as_dm=notifications_room_as_dm,
         backfill_default_count=int(bridge_raw.get("backfill_default_count", 15)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
         msc4503_external_handle=msc4503_external_handle,

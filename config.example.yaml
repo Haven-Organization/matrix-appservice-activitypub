@@ -39,6 +39,17 @@ bridge:
   # or quote record an MSC4501 client sends with it, so it goes out once.
   # repost_reaction_grace_seconds: 3
 
+  # Create each user's Fediverse Notifications room as a direct message with
+  # the bot (true) or as an ordinary room (false). Applies to new rooms only.
+  # notifications_room_as_dm: true
+
+  # The bot's end-to-end encryption: it reads and answers commands in
+  # encrypted rooms. Needs Postgres storage and homeserver setup (INSTALL.md).
+  # encryption:
+  #   enabled: false
+  #   # Required when enabled. Encrypts the bot's keys; never change it once set.
+  #   pickle_key: "replace_me"
+
 synapse:
   # Synapse Client-Server / Admin API base URL, as reachable from the bridge process.
   base_url: http://localhost:8008

@@ -86,20 +86,78 @@ async def notification_actor_html(
     )
     return f'<a href="{pill_href}" title="{pill_title}">{pill_text}</a>'
 
-_WELCOME_BODY = (
-    "Fediverse Notifications\n"
-    "I'll DM you here whenever something happens on the fediverse that involves you -- new "
+_WELCOME_EXPLANATION = (
+    "I'll message you here whenever something happens on the fediverse that involves you: new "
     "followers, mentions, likes, and reposts. Stay in this room to keep receiving them."
 )
+_WELCOME_BODY = f"Fediverse Notifications\n{_WELCOME_EXPLANATION}"
 _WELCOME_FORMATTED_BODY = (
-    "<p><strong>Fediverse Notifications</strong></p>"
-    "<p>I'll DM you here whenever something happens on the fediverse that involves you -- new "
-    "followers, mentions, likes, and reposts. Stay in this room to keep receiving them.</p>"
+    f"<p><strong>Fediverse Notifications</strong></p><p>{html.escape(_WELCOME_EXPLANATION)}</p>"
 )
 
 
 def _bot_mxid(config) -> str:
     return f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+
+
+def can_encrypt(config) -> bool:
+    """Whether the bridge can read and send end-to-end encrypted messages
+    (``bridge.encryption``, see ``bridge.e2ee``)."""
+    return False
+
+
+
+async def _discard_room(request: Request, room_id: str, *, matrix_user_id: str, bot_mxid: str) -> None:
+    """Withdraw ``matrix_user_id``'s invite to a room the bot just made,
+    then leave and forget it. Best-effort: each step is tried on its own."""
+    synapse = request.app.state.synapse
+    try:
+        await synapse.kick_user(room_id, matrix_user_id, as_user_id=bot_mxid)
+    except SynapseError:
+        logger.debug("Could not withdraw the invite to %s", room_id, exc_info=True)
+    try:
+        await synapse.leave_room(room_id, as_user_id=bot_mxid)
+        await synapse.forget_room(room_id, as_user_id=bot_mxid)
+    except SynapseError:
+        logger.info("Could not leave and forget %s", room_id, exc_info=True)
+
+
+async def create_notifications_room(
+    request: Request, *, matrix_user_id: str, bot_mxid: str, predecessor: dict[str, str] | None = None
+) -> str:
+    """Create ``matrix_user_id``'s Notifications room as ``bot_mxid``,
+    inviting them. With ``bridge.notifications_room_as_dm`` it is a direct
+    message (a DM invite, trusted_private_chat); otherwise an ordinary
+    private room. A homeserver can force encryption on new DMs: if this DM
+    came out encrypted and the bridge can't encrypt, it is discarded and an
+    ordinary room made instead. Shared by ``ensure_bot_dm_room`` and
+    ``;replace``. Raises ``SynapseError`` if no room could be made."""
+    from bridge.note_mirroring import room_is_encrypted
+
+    config = request.app.state.config
+    synapse = request.app.state.synapse
+
+    async def _create(as_dm: bool) -> str:
+        return await synapse.create_room(
+            as_user_id=bot_mxid,
+            name=NOTIFICATIONS_ROOM_NAME,
+            invite=[matrix_user_id],
+            is_direct=as_dm,
+            preset="trusted_private_chat" if as_dm else "private_chat",
+            avatar_mxc=config.appservice.bot_avatar_mxc,
+            predecessor=predecessor,
+        )
+
+    as_dm = config.bridge.notifications_room_as_dm
+    room_id = await _create(as_dm)
+    if as_dm and not can_encrypt(config) and await room_is_encrypted(request, room_id, bot_mxid):
+        logger.info(
+            "Notifications DM %s for %s came out encrypted; making an unencrypted room instead",
+            room_id, matrix_user_id,
+        )
+        await _discard_room(request, room_id, matrix_user_id=matrix_user_id, bot_mxid=bot_mxid)
+        room_id = await _create(False)
+    return room_id
 
 
 async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | None:
@@ -121,14 +179,7 @@ async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | 
     # Users of an additional domain with its own bot get theirs from that bot.
     bot_mxid = domain_bot_for_user(config, matrix_user_id) or _bot_mxid(config)
     try:
-        room_id = await request.app.state.synapse.create_room(
-            as_user_id=bot_mxid,
-            name=NOTIFICATIONS_ROOM_NAME,
-            invite=[matrix_user_id],
-            is_direct=True,
-            preset="trusted_private_chat",
-            avatar_mxc=config.appservice.bot_avatar_mxc,
-        )
+        room_id = await create_notifications_room(request, matrix_user_id=matrix_user_id, bot_mxid=bot_mxid)
     except SynapseError:
         logger.warning("Could not create DM room with %s", matrix_user_id, exc_info=True)
         return None

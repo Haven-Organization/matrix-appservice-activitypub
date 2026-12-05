@@ -2185,6 +2185,19 @@ def encrypted_room_notice(bot_mxid: str) -> str:
     )
 
 
+async def room_is_encrypted(request: Request, room_id: str, bot_mxid: str) -> bool:
+    """Whether ``room_id`` has an ``m.room.encryption`` state event, checked
+    as ``bot_mxid``. A failed check counts as unencrypted. Unlike
+    ``warn_if_encrypted`` this sends nothing into the room."""
+    try:
+        await request.app.state.synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot_mxid)
+    except SynapseError as exc:
+        if exc.errcode != "M_NOT_FOUND":
+            logger.debug("Could not check encryption state for %s: %s", room_id, exc)
+        return False  # no m.room.encryption state event -> room is unencrypted
+    return True
+
+
 async def warn_if_encrypted(request: Request, room_id: str, bot_mxid: str) -> bool:
     """Returns whether ``room_id`` turned out to be encrypted (and, if so,
     warns into it) -- so a caller can skip ALSO sending something else that
@@ -2198,12 +2211,8 @@ async def warn_if_encrypted(request: Request, room_id: str, bot_mxid: str) -> bo
     per-request; confirmed 2026-09-13 against Synapse's own source, see
     issue #7)."""
     synapse = request.app.state.synapse
-    try:
-        await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot_mxid)
-    except SynapseError as exc:
-        if exc.errcode != "M_NOT_FOUND":
-            logger.debug("Could not check encryption state for %s: %s", room_id, exc)
-        return False  # no m.room.encryption state event -> room is unencrypted
+    if not await room_is_encrypted(request, room_id, bot_mxid):
+        return False
 
     # The state event exists, so the room is encrypted. Room *state* (unlike
     # message content) is never encrypted, so we could see this even though

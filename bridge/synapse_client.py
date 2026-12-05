@@ -564,6 +564,16 @@ class SynapseClient:
             as_user_id=as_user_id,
         )
 
+    async def forget_room(self, room_id: str, *, as_user_id: str | None = None) -> None:
+        """Forget ``room_id`` after leaving it, so it drops out of the user's room list."""
+        await self._request(
+            "POST",
+            f"/_matrix/client/v3/rooms/{room_id}/forget",
+            token=self._as_token,
+            json_body={},
+            as_user_id=as_user_id,
+        )
+
     async def kick_user(
         self, room_id: str, user_id: str, *, as_user_id: str | None = None, reason: str | None = None
     ) -> None:

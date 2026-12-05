@@ -324,7 +324,7 @@ from bridge.peertube import (
 )
 from bridge import profile_sync
 from bridge.mentions import resolve_pill_mentions, resolve_plaintext_mentions, resolve_plaintext_mxid_mentions
-from bridge.notifications import NOTIFICATIONS_ROOM_NAME as _NOTIFICATIONS_ROOM_NAME
+from bridge.notifications import create_notifications_room
 from bridge.notifications import ensure_bot_dm_invite, notification_actor_html, notify_user, welcome_new_user
 from bridge.note_mirroring import KNOCK_JOIN_RULE as _KNOCK_JOIN_RULE
 from bridge.note_mirroring import PROFILE_BANNER_STATE_TYPE
@@ -10967,14 +10967,8 @@ async def _replace_notification_room(request: Request, *, old_room_id: str, matr
     # A user of an additional domain with its own bot gets it from that bot.
     room_bot = bot_for_user(config, matrix_user_id)
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=room_bot,
-            name=_NOTIFICATIONS_ROOM_NAME,
-            invite=[matrix_user_id],
-            is_direct=True,
-            preset="trusted_private_chat",
-            avatar_mxc=config.appservice.bot_avatar_mxc,
-            predecessor=predecessor,
+        new_room_id = await create_notifications_room(
+            request, matrix_user_id=matrix_user_id, bot_mxid=room_bot, predecessor=predecessor
         )
     except SynapseError as exc:
         logger.warning("Could not create replacement notifications room for %s: %s", matrix_user_id, exc)

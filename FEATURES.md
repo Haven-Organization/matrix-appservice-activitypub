@@ -32,6 +32,11 @@
 - **Chats** (`;chat`): Pleroma/Akkoma's separate `ChatMessage` concept, in its own dedicated room type, flat with no threading. Also started by simply inviting a ghost into a fresh Matrix DM directly.
 - Both directions mirror faithfully. An inbound private `Note`/`ChatMessage` lands in the matching room type, and a Matrix message sent there federates back out the same way.
 
+## Encrypted rooms (bot only)
+
+- With `bridge.encryption` on (off by default, needs homeserver setup, see [INSTALL.md](INSTALL.md#bot-encryption)), the bot has its own cross-signed device: it reads commands and "confirm" replies sent to it in encrypted rooms and DMs, answers them encrypted, and encrypts what it posts into an encrypted room it serves, such as a Notifications room on a homeserver that forces encryption.
+- Ghosts get no devices and nothing is bridged out of an encrypted room: posts, replies and reactions there still don't federate, and a ghost DM or chat room that comes out encrypted is still unusable.
+
 ## Mentions
 
 - A Matrix client's structured mention (`m.mentions`) of a ghost or fellow local user is rewritten to `@user@domain` text and added as a real AS2 `Mention` tag on the way out. A hand-typed `@user@instance.org` is resolved the same way via WebFinger, and a ghost's or local user's full Matrix ID (`@localpart:server_name`) typed out by hand instead resolves the same way a real pill does (an exact repository lookup, not WebFinger).
@@ -54,6 +59,7 @@
 ## Per-identity settings
 
 - **`;set`**: one mechanism for every per-ActivityPub-identity preference (`hide_followers`, `hide_following`, `discoverable`, `notification_mentions`, and a `notify_*` toggle per kind of notification, also in the widget's Settings > Notifications tab, and `auto_decrypt_media`, which sends forwarded encrypted files without asking, in its General tab), replacing the old one-command-per-setting pattern. Run bare or as `;set list` to see them all. Scoped to whichever identity owns the current room, since a profile and any PeerTube channels it owns are each a separate identity with their own settings, and sparse: only an actual override from the code default is ever stored. For your main identity, it also works from inside your Fediverse Notifications room, a private place only you can see, so you don't have to manage your settings somewhere a Matrix-side follower in your Profile Room could see the traffic.
+- **Fediverse Notifications room**: the bot tells each user about new followers, mentions, likes and reposts in a private room of their own, kept apart from their Profile Room so nobody else in it can see who is interacting with them. It is a direct message with the bot by default; `bridge.notifications_room_as_dm: false` makes new ones ordinary rooms. If the homeserver forces encryption on new DMs, the bridge makes an unencrypted room instead, since it can't send encrypted messages unless [`bridge.encryption`](CONFIG.md#bridge-encryption) is on.
 
 ## Profile and identity
 

@@ -25,6 +25,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Profile Room join rule (`bridge.local_profile_room_join_rule`)](#bridge-local_profile_room_join_rule)
     - [World-readable remote rooms (`bridge.world_readable_remote_rooms`)](#bridge-world_readable_remote_rooms)
     - [Accept federated knocks (`bridge.accept_federated_knocks`)](#bridge-accept_federated_knocks)
+    - [Notifications room as DM (`bridge.notifications_room_as_dm`)](#bridge-notifications_room_as_dm)
     - [Default backfill count (`bridge.backfill_default_count`)](#bridge-backfill_default_count)
     - [Backstage space enabled (`bridge.backstage_space_enabled`)](#bridge-backstage_space_enabled)
     - [Widget requests per minute (`bridge.widget_requests_per_minute`)](#bridge-widget_requests_per_minute)
@@ -173,6 +174,18 @@ Whether a Remote User Room (including a followed PeerTube channel's) gets `histo
 **Default:** `false`
 
 Whether a knock from a user on a DIFFERENT homeserver is auto-accepted the same as a local user's. Off by default: mirrored posts are public fediverse content, but who gets auto-admitted into this server's rooms is this server's call. A federated user can always be invited manually either way.
+
+---
+
+<a id="bridge-notifications_room_as_dm"></a>
+
+#### Notifications room as DM (`bridge.notifications_room_as_dm`)
+
+**Default:** `true`
+
+Whether each user's Fediverse Notifications room is created as a direct message with the bot (a DM invite, so clients file it under people) or as an ordinary private room. Only rooms created after a change are affected; existing ones stay as they are, and `;replace` in one makes a new room the current way.
+
+If the homeserver forces encryption on new DMs, a Notifications DM that comes out encrypted is left at once and an ordinary unencrypted room is made instead, since the bridge can't send encrypted messages unless [`bridge.encryption`](#bridge-encryption) is on.
 
 ---
 
@@ -609,6 +622,32 @@ Either way, a matching message is never federated out by this bridge as an ordin
 Regex patterns matching OTHER bridges' own ghost/bot mxid namespaces sharing a room with this one -- e.g. `@bsky_.*:yourdomain` for a Bluesky bridge's ghosts, `@nostr:yourdomain` for its bot. Each pattern is matched against the WHOLE mxid (a full match, not a search), so write a pattern that describes the entire string, not just part of it.
 
 This is a different problem from [`bridge.other_bot_prefixes`](#bridge-other_bot_prefixes) above: that one recognizes another bridge's *commands* so they aren't federated as posts; this one recognizes another bridge's *ghosts* (puppet accounts for remote users, not real humans) so a message/reaction/vote/membership-event from one of them is never mistaken for "a genuine local Matrix user who just hasn't linked a profile yet." Without this, every post, reaction, or vote a sibling bridge mirrors into a shared room would make this bridge try to resolve a linked profile for that ghost, fail, and send a "link a profile first" notice into the room -- which that ghost obviously can never act on, repeated on every single message. Leave empty if this room isn't shared with anything else. Matches the same convention already used for this by the sibling Bluesky/Nostr bridges sharing the same homeserver, for exactly the same reason.
+
+---
+
+### Bot encryption
+
+<a id="bridge-encryption"></a>
+
+#### Bot encryption (`bridge.encryption`)
+
+**Default:** off
+
+Lets the bridge bot read commands sent to it in encrypted rooms and DMs and answer them encrypted, and post into encrypted rooms it serves, such as a Notifications room on a homeserver that forces encryption. Only the bot gets a device: ghosts don't, and nothing is ever bridged out of an encrypted room (a decrypted message only counts as a command or a "confirm" reply).
+
+```yaml
+bridge:
+  encryption:
+    enabled: true
+    pickle_key: "<a long random string>"
+    device_display_name: "Fediverse bridge"
+```
+
+- `enabled`: turns it on. Needs the Postgres storage backend (with SQLite the bridge refuses to start) and the homeserver setup in [INSTALL.md](INSTALL.md#bot-encryption).
+- `pickle_key`: required when enabled. Encrypts the bot's keys in the database and derives its cross-signing keys, so never change it once set. `config.yaml` only, never shown.
+- `device_display_name`: the name of the bot's device as other users see it. Default: the bot's display name.
+
+The bot's keys live in the bridge's own database, in tables named `crypto_*` and `mx_*`. Additional domain bots don't get a device, so they still can't use encrypted rooms. If encryption can't start (for example the homeserver lacks the setup), the bridge logs an error and runs without it.
 
 ---
 
