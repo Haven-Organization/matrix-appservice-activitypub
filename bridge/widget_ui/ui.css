@@ -161,6 +161,8 @@
     animation: spin 1s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  /* While a list's first posts load. */
+  .feed > .spinner { padding: 32px 0; }
 
   /* -- buttons ------------------------------------------------------------------ */
   .btn {

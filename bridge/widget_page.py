@@ -1197,10 +1197,10 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // local: set when the profile was loaded from its instance, as its posts are then.
   function renderProfilePostFeed(page, actorId, author, local) {
-    const feed = el("div", { class: "feed" });
+    const feed = el("div", { class: "feed" }, [el("div", { class: "spinner", role: "status", "aria-label": "Loading posts" })]);
     const sentinel = el("div");
     page.appendChild(el("div", { class: "profile-body" }, [feed, sentinel]));
-    let cursor = "", loading = false, done = false, failure = null;
+    let cursor = "", loading = false, done = false, failure = null, first = true;
     function loadMorePosts(retry) {
       if (loading || done || (failure && !retry)) return;
       loading = true;
@@ -1215,12 +1215,15 @@ PAGE = Page(build_page(r"""<!doctype html>
         return failed;
       }))
         .then((data) => {
+          if (first) { feed.innerHTML = ""; first = false; }
+          if (!data.posts.length && !feed.children.length) feed.appendChild(el("div", { class: "muted", text: "No posts yet." }));
           if (local) lookUpInMatrix(data.posts);
           data.posts.forEach((post) => { if (!local) post.author = author; feed.appendChild(renderLiveCard(post)); });
           cursor = data.next_cursor || "";
           done = !cursor;
         })
         .catch((e) => {
+          if (first) { feed.innerHTML = ""; first = false; }
           failure = loadFailed(e, () => loadMorePosts(true));
           feed.appendChild(failure);
         })
