@@ -1,0 +1,2 @@
+# Optional: the bridge bot's end-to-end encryption (bridge.encryption, see INSTALL.md).
+mautrix[encryption]==0.21.2

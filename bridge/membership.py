@@ -223,7 +223,10 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         return True
 
     if invited_user == bot_mxid:
-        is_encrypted = await warn_if_encrypted(request, room_id, bot_mxid)
+        # With bot encryption on (bridge.e2ee), an encrypted room works fine for the bot.
+        is_encrypted = getattr(request.app.state, "e2ee", None) is None and await warn_if_encrypted(
+            request, room_id, bot_mxid
+        )
         inviter = event.get("sender", "")
         if not is_encrypted and _is_fresh_dm_invite(config, content, invited_user=bot_mxid, inviter=inviter):
             await _welcome_dm_invite(request, room_id=room_id, inviter=inviter)

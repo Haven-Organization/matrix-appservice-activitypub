@@ -554,6 +554,53 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
         await _dispatch_outbound_send(request, event)
 
 
+async def _dispatch_decrypted_event(request: Request, event: dict) -> None:
+    """A message the bot decrypted (``bridge.e2ee``, when
+    ``bridge.encryption`` is on). Only what's addressed to the bot runs:
+    "confirm" replies to its own warnings, then commands. Nothing from an
+    encrypted room is ever federated, so the outbound chain, reactions,
+    votes, redactions and encrypted-attachment confirmations are skipped."""
+    for handler in (
+        maybe_handle_delete_confirmation,
+        maybe_handle_delete_channel_confirmation,
+        maybe_handle_delete_community_confirmation,
+        maybe_handle_delete_group_confirmation,
+        maybe_handle_link_profile_confirmation,
+        maybe_handle_link_community_confirmation,
+        maybe_handle_link_group_confirmation,
+        maybe_handle_unlink_profile_confirmation,
+        maybe_handle_replace_room_confirmation,
+        maybe_handle_replace_ghost_room_confirmation,
+        maybe_handle_leave_unfollowed_confirmation,
+        maybe_handle_allow_homeserver_confirmation,
+        maybe_handle_command,
+    ):
+        if await handler(request, event):
+            return
+
+
+async def dispatch_late_decrypted(app: Any, event: dict) -> None:
+    """``bridge.e2ee``'s ``on_late_decrypt``: an encrypted event whose room
+    key only arrived in a later transaction. Already marked processed (as
+    the encrypted event it arrived as), so it runs once, here."""
+    from starlette.requests import Request as StarletteRequest
+
+    request = StarletteRequest({"type": "http", "app": app, "method": "PUT", "path": "/", "headers": []})
+    try:
+        await _dispatch_decrypted_event(request, event)
+    except Exception:
+        logger.exception("Error handling late-decrypted event %s in %s", event.get("event_id"), event.get("room_id"))
+
+
+async def _maybe_decrypt(request: Request, event: dict) -> dict | None:
+    """``event`` decrypted when the bot's encryption is on and it's an
+    encrypted message from someone else in a room the bot is in."""
+    e2ee = getattr(request.app.state, "e2ee", None)
+    if e2ee is None or event.get("type") != "m.room.encrypted" or event.get("sender") == e2ee.bot_mxid:
+        return None
+    return await e2ee.decrypt(event)
+
+
 async def _handle_transaction(
     request: Request, txn_id: str, authorization: str | None, access_token: str | None
 ) -> Response:
@@ -565,6 +612,12 @@ async def _handle_transaction(
         body: dict[str, Any] = await request.json()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Malformed transaction body: {exc}") from exc
+
+    e2ee = getattr(request.app.state, "e2ee", None)
+    if e2ee is not None:
+        # Room keys and device updates first, so this transaction's own
+        # encrypted events can already be decrypted below.
+        await e2ee.handle_transaction(body)
 
     for event in body.get("events", []):
         # Per-event idempotency, not the transaction-level check this used
@@ -593,7 +646,11 @@ async def _handle_transaction(
                 await repository.mark_matrix_event_processed(event_id)
             continue
         try:
-            await _dispatch_single_event(request, event)
+            decrypted = await _maybe_decrypt(request, event) if e2ee is not None else None
+            if decrypted is not None:
+                await _dispatch_decrypted_event(request, decrypted)
+            else:
+                await _dispatch_single_event(request, event)
         except Exception:
             logger.exception(
                 "Error handling event %s (%s) in %s",

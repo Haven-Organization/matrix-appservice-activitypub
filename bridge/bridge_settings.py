@@ -267,6 +267,9 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _str_field("bridge.command_prefix", "bridge", "command_prefix", "Command prefix", "The character(s) that start a bot command in chat (e.g. \";\"). Applied once at startup.", allow_empty=False),
         _list_str_field("bridge.other_bot_prefixes", "bridge", "other_bot_prefixes", "Other bot prefixes", "Other bots'/bridges' own command prefixes sharing a room with this one, so this bridge never federates their commands as ordinary posts."),
         _list_str_field("bridge.other_bridge_users", "bridge", "other_bridge_users", "Other bridge users", "Regex patterns matching other bridges' own ghost/bot mxid namespaces sharing a room with this one, so this bridge recognizes them as puppets, never as unlinked humans."),
+        _bool_field("bridge.encryption.enabled", "bridge", "encryption.enabled", "Bot encryption", "Whether the bot can read and answer commands in encrypted rooms and post into encrypted rooms it serves. Needs homeserver setup, see INSTALL.md.", editable=False),
+        _str_field("bridge.encryption.pickle_key", "bridge", "encryption.pickle_key", "Encryption pickle key", "Encrypts the bot's keys in the database. Never change it once set.", editable=False, sensitive=True, nullable=True),
+        _str_field("bridge.encryption.device_display_name", "bridge", "encryption.device_display_name", "Bot device name", "Name of the bot's encryption device, as other users see it.", editable=False, nullable=True),
         # -- synapse: config.yaml-only --
         _str_field("synapse.base_url", "synapse", "base_url", "Synapse base URL", "The homeserver's own base URL. Set once at deployment.", editable=False),
         _str_field("synapse.server_name", "synapse", "server_name", "Synapse server name", "The homeserver's server_name. Set once at deployment.", editable=False),

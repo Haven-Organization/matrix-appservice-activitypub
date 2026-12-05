@@ -103,8 +103,7 @@ def _bot_mxid(config) -> str:
 def can_encrypt(config) -> bool:
     """Whether the bridge can read and send end-to-end encrypted messages
     (``bridge.encryption``, see ``bridge.e2ee``)."""
-    return False
-
+    return bool(getattr(getattr(config.bridge, "encryption", None), "enabled", False))
 
 
 async def _discard_room(request: Request, room_id: str, *, matrix_user_id: str, bot_mxid: str) -> None:

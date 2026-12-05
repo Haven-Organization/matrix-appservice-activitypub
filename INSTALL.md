@@ -9,6 +9,7 @@ Setting the bridge up, natively or in Docker. For what the bridge does, see [REA
 - [2. Reverse proxy](#2-reverse-proxy)
 - [3. Register the AppService with your homeserver](#3-register-the-appservice-with-your-homeserver)
   - [Additional domain bots](#additional-domain-bots)
+  - [Bot encryption](#bot-encryption)
 - [4. Run the bridge](#4-run-the-bridge)
 - [5. Verify](#5-verify)
 
@@ -89,6 +90,42 @@ synaxis_server_name: example.com
 ```
 
 With one of these in place, the main registration's user regexes must be pinned to the primary server name (for example `'@ap_.*:example\.org'` and `'@bridgebot:example\.org'` for a primary server name of example.org), so the two registrations never claim the same users. Add the file to the homeserver's registration list next to the main one and restart it.
+
+<a id="bot-encryption"></a>
+
+### Bot encryption
+
+Optional, off by default. With it on, the bot reads and answers commands in encrypted rooms and DMs, and posts encrypted into encrypted rooms it serves (see [CONFIG.md](CONFIG.md#bridge-encryption)). It needs:
+
+1. The Postgres storage backend (`storage.backend: postgresql`).
+2. The encryption libraries, in the bridge's virtualenv: `.venv/bin/pip install -r requirements-e2ee.txt` (mautrix with python-olm). The Docker image doesn't include them.
+3. Homeserver support for to-device events and device lists in appservice transactions (MSC2409, MSC3202) and for appservice-created devices (MSC4190). On Synapse, in `homeserver.yaml`:
+
+   ```yaml
+   experimental_features:
+     msc3202_transaction_extensions: true
+     msc2409_to_device_messages_enabled: true
+   ```
+
+4. The bridge's settings in `config.yaml`:
+
+   ```yaml
+   bridge:
+     encryption:
+       enabled: true
+       pickle_key: "<a long random string, never changed afterwards>"
+   ```
+
+5. These keys in the registration file. Regenerating it as above adds them once encryption is enabled, or add them by hand:
+
+   ```yaml
+   receive_ephemeral: true
+   de.sorunome.msc2409.push_ephemeral: true
+   org.matrix.msc3202: true
+   io.element.msc4190: true
+   ```
+
+Restart the homeserver, then the bridge. On its first start the bridge creates the bot's device, uploads its keys and cross-signs it; the device is reused on every later start.
 
 ## 4. Run the bridge
 

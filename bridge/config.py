@@ -58,6 +58,20 @@ def _other_bot_users(appservice_raw: dict) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class EncryptionSection:
+    """The bot's end-to-end encryption (``bridge.e2ee``): lets it read and
+    answer commands in encrypted rooms. Off by default; needs the Postgres
+    backend and the homeserver setup described in INSTALL.md."""
+
+    enabled: bool = False
+    # Encrypts the bot's keys in the database and derives its cross-signing
+    # keys. Never change it once set. Never shown anywhere.
+    pickle_key: str | None = field(default=None, repr=False)
+    # Name of the bot's device, as other users see it.
+    device_display_name: str | None = None
+
+
+@dataclass(frozen=True)
 class BridgeSection:
     domain: str
     public_base_url: str
@@ -493,6 +507,8 @@ class BridgeSection:
     # this same homeserver, for exactly the same reason. Empty (the
     # default) if this room isn't shared with anything else.
     other_bridge_users: list[str] = field(default_factory=list)
+    # The bot's end-to-end encryption, see EncryptionSection.
+    encryption: EncryptionSection = field(default_factory=EncryptionSection)
 
     def resolved_internal_base_url(self) -> str:
         return self.internal_base_url or f"http://{self.listen_host}:{self.listen_port}"
@@ -642,6 +658,23 @@ def _additional_domains(bridge_raw: dict[str, Any], primary_domain: str, primary
         raise ConfigError(str(exc)) from exc
 
 
+def _encryption_section(bridge_raw: dict[str, Any]) -> EncryptionSection:
+    raw = bridge_raw.get("encryption") or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("bridge.encryption must be a mapping (enabled, pickle_key, device_display_name).")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"bridge.encryption.enabled must be true or false, got {enabled!r}")
+    pickle_key = raw.get("pickle_key") or None
+    if enabled and not pickle_key:
+        raise ConfigError("bridge.encryption.pickle_key is required when bridge.encryption.enabled is true.")
+    return EncryptionSection(
+        enabled=enabled,
+        pickle_key=str(pickle_key) if pickle_key else None,
+        device_display_name=raw.get("device_display_name") or None,
+    )
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -778,6 +811,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         command_prefix=command_prefix,
         other_bot_prefixes=other_bot_prefixes,
         other_bridge_users=other_bridge_users,
+        encryption=_encryption_section(bridge_raw),
     )
 
     synapse_section = SynapseSection(
@@ -824,6 +858,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         data_dir=storage_raw.get("data_dir", "./data"),
         postgres=postgres_section,
     )
+    if bridge_section.encryption.enabled and backend != "postgresql":
+        raise ConfigError(
+            "bridge.encryption needs the Postgres storage backend (storage.backend: postgresql); "
+            "turn encryption off or switch backends."
+        )
 
     federation_raw = raw.get("federation", {}) or {}
     federation_section = FederationSection(

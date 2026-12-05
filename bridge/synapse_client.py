@@ -14,6 +14,7 @@ bridge handlers that call these methods.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class SynapseError(Exception):
@@ -99,6 +102,10 @@ class SynapseClient:
         self._primary_bot: str | None = None
         self._bot_tokens: dict[str, str] = {}
         self._bot_rooms: dict[str, str] = {}
+        # Bot encryption (bridge.e2ee), when bridge.encryption is on: the
+        # primary bot's sends are encrypted in encrypted rooms, and get_event
+        # decrypts when asked to (decrypt=True).
+        self.e2ee: Any = None
 
     def configure_bots(self, primary_bot: str, bot_tokens: dict[str, str]) -> None:
         """``primary_bot`` is the primary registration's sender;
@@ -134,6 +141,13 @@ class SynapseClient:
         if acting in self._bot_tokens:
             return self._bot_tokens[acting], acting
         return token, as_user_id
+
+    def _bot_encrypts(self, room_id: str, as_user_id: str | None) -> bool:
+        """Whether a request as ``as_user_id`` in ``room_id`` is the primary
+        bot's own, made with its encryption device. A domain bot has none."""
+        if self.e2ee is None or as_user_id not in (None, self._primary_bot, getattr(self.e2ee, "bot_mxid", None)):
+            return False
+        return room_id not in self._bot_rooms
 
     def set_timeout(self, timeout: float) -> None:
         """Change the request timeout of the live client (a
@@ -675,6 +689,8 @@ class SynapseClient:
                 new_content.setdefault("m.mentions", content["m.mentions"])
         txn_id = txn_id or uuid.uuid4().hex
         params: dict[str, Any] | None = {"ts": ts} if ts is not None else None
+        if self._bot_encrypts(room_id, as_user_id):
+            event_type, content = await self._encrypt_for_bot(room_id, event_type, content)
         result = await self._request(
             "PUT",
             f"/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
@@ -685,19 +701,45 @@ class SynapseClient:
         )
         return result["event_id"]
 
-    async def get_event(self, room_id: str, event_id: str, *, as_user_id: str | None = None) -> dict[str, Any]:
+    async def get_event(
+        self, room_id: str, event_id: str, *, as_user_id: str | None = None, decrypt: bool = False
+    ) -> dict[str, Any]:
         """Fetch a single event's full content -- used to build a compact
         preview of a post being reacted to/reposted (see
         ``bridge.inbox_dispatch._notify_post_owner``) without needing to
         re-derive it from anywhere else, since a notification about it is
         sent into a different room (the bot's DM with the owner) than the
-        one the actual post event lives in."""
-        return await self._request(
+        one the actual post event lives in.
+
+        ``decrypt``: with bot encryption on, an encrypted event is returned
+        decrypted. Only for the bot's own "confirm" checks, never for an
+        event whose content might be federated."""
+        event = await self._request(
             "GET",
             f"/_matrix/client/v3/rooms/{room_id}/event/{event_id}",
             token=self._as_token,
             as_user_id=as_user_id,
         )
+        if (
+            decrypt
+            and isinstance(event, dict)
+            and event.get("type") == "m.room.encrypted"
+            and self._bot_encrypts(room_id, as_user_id)
+        ):
+            # E.g. the bot's own encrypted warning a "confirm" replies to.
+            decrypted = await self.e2ee.decrypt({**event, "room_id": event.get("room_id") or room_id})
+            if decrypted is not None:
+                return decrypted
+        return event
+
+    async def _encrypt_for_bot(self, room_id: str, event_type: str, content: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """``bridge.e2ee``'s encrypt_if_needed; on failure the event goes out
+        unencrypted, as it did before bot encryption existed."""
+        try:
+            return await self.e2ee.encrypt_if_needed(room_id, event_type, content)
+        except Exception:
+            logger.warning("Could not encrypt the bot's %s in %s, sending it unencrypted", event_type, room_id, exc_info=True)
+            return event_type, content
 
     async def redact_event(
         self,

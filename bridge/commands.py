@@ -7108,7 +7108,7 @@ async def maybe_handle_link_community_confirmation(request: Request, event: dict
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -7419,7 +7419,7 @@ async def maybe_handle_link_group_confirmation(request: Request, event: dict) ->
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -8920,7 +8920,7 @@ async def maybe_handle_link_profile_confirmation(request: Request, event: dict) 
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -9110,7 +9110,7 @@ async def maybe_handle_unlink_profile_confirmation(request: Request, event: dict
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -9243,7 +9243,7 @@ async def maybe_handle_delete_confirmation(request: Request, event: dict) -> boo
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -9815,7 +9815,7 @@ async def _maybe_handle_delete_hosted_entity_confirmation(request: Request, even
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -9990,7 +9990,7 @@ async def maybe_handle_leave_unfollowed_confirmation(request: Request, event: di
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -10276,7 +10276,7 @@ async def maybe_handle_replace_room_confirmation(request: Request, event: dict) 
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -10451,7 +10451,7 @@ async def maybe_handle_replace_ghost_room_confirmation(request: Request, event: 
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):
@@ -11428,7 +11428,7 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     try:
-        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid)
+        target_event = await request.app.state.synapse.get_event(room_id, target_event_id, as_user_id=bot_mxid, decrypt=True)
     except SynapseError:
         return False
     if not is_own_bot(target_event.get("sender"), config):

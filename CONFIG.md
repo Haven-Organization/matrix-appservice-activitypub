@@ -71,6 +71,8 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Command prefix (`bridge.command_prefix`)](#bridge-command_prefix)
     - [Other bots' prefixes (`bridge.other_bot_prefixes`)](#bridge-other_bot_prefixes)
     - [Other bridges' users (`bridge.other_bridge_users`)](#bridge-other_bridge_users)
+  - [Bot encryption](#bot-encryption)
+    - [Bot encryption (`bridge.encryption`)](#bridge-encryption)
 - [`synapse`](#synapse)
   - [Admin token (`synapse.admin_token`)](#synapse-admin_token)
 - [`storage`](#storage)

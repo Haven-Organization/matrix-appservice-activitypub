@@ -114,6 +114,44 @@ async def _create_repository(config: BridgeConfig) -> ActorRepository:
     raise ConfigError(f"Unknown storage.backend {config.storage.backend!r}")
 
 
+async def _start_e2ee(app: FastAPI, config: BridgeConfig):
+    """The bot's encryption (``bridge.e2ee``) when ``bridge.encryption`` is
+    on, else None. Imported only then, so mautrix is never loaded without
+    it. If it can't start, the bridge runs on without it."""
+    settings = config.bridge.encryption
+    if not settings.enabled:
+        return None
+    from bridge.appservice_routes import dispatch_late_decrypted
+    from bridge.e2ee import E2EE
+
+    try:
+        e2ee = E2EE(
+            homeserver_url=config.synapse.base_url,
+            as_token=config.appservice.as_token,
+            bot_mxid=f"@{config.appservice.bot_localpart}:{config.synapse.server_name}",
+            server_name=config.synapse.server_name,
+            database_dsn=config.storage.postgres.resolved_dsn(),
+            pickle_key=settings.pickle_key or "",
+            device_display_name=settings.device_display_name or app.state.config.appservice.bot_display_name,
+            ghost_user_prefix=f"@{config.appservice.user_prefix}",
+        )
+    except Exception:
+        logger.error("Bot encryption is misconfigured; running without it", exc_info=True)
+        return None
+    try:
+        await e2ee.start()
+    except Exception:
+        logger.error("Bot encryption could not start; running without it", exc_info=True)
+        try:
+            await e2ee.stop()
+        except Exception:
+            pass
+        return None
+    e2ee.on_late_decrypt = lambda event: dispatch_late_decrypted(app, event)
+    app.state.synapse.e2ee = e2ee
+    return e2ee
+
+
 def create_app(
     config: BridgeConfig, *, repository: ActorRepository | None = None
 ) -> FastAPI:
@@ -198,6 +236,7 @@ def create_app(
         # The HTTP clients, key cache and log level above were set up from
         # config.yaml; apply any stored overrides to them now.
         apply_runtime_settings(app.state, app.state.config)
+        app.state.e2ee = await _start_e2ee(app, config)
 
         # app.state.config here, not the raw config object -- so a stored
         # bridge_settings override for either field (see
@@ -240,6 +279,8 @@ def create_app(
                 await outage_task
             except asyncio.CancelledError:
                 pass
+            if app.state.e2ee is not None:
+                await app.state.e2ee.stop()
             await http_client.aclose()
             await app.state.synapse.aclose()
             if owns_repository:
