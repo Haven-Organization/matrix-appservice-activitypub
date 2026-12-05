@@ -505,9 +505,11 @@
   .file-preview .size { font-size: 13px; color: var(--text-2); }
   .room-list { max-height: 40vh; overflow-y: auto; }
   .toast {
-    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 90; display: none; align-items: center; gap: 8px; max-width: calc(100% - 32px);
+    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 90; display: none; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 32px);
     padding: 8px 24px 8px 16px; border-radius: 20px; font-size: 14px; font-weight: 500; line-height: 20px; box-shadow: 0 4px 24px rgba(27, 29, 34, .1);
   }
+  /* A long link in a message wraps instead of running off the screen. */
+  .toast > span { min-width: 0; overflow-wrap: anywhere; }
   .toast.ok { display: flex; background: var(--accent); color: var(--on-accent); }
   .toast.err { display: flex; background: var(--danger); color: #ffffff; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: 3s !important; } }
