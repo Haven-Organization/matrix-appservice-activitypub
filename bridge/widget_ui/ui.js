@@ -1295,8 +1295,12 @@
           pl: state["m.room.power_levels"][e.room_id] ? content("m.room.power_levels", e.room_id) : null,
           create: state["m.room.create"][e.room_id] || null,
           // Sibling bridge bots the room gives a level to (whether they
-          // are still joined, the bridge finds out; it falls back if not).
-          siblings: siblings.filter((u) => typeof (content("m.room.power_levels", e.room_id).users || {})[u] === "number"),
+          // are still joined, the bridge finds out; it falls back if not)
+          // (a room version 12 creator, such as the bridge bot that made
+          // the room, isn't in power_levels at all: it outranks everyone).
+          siblings: siblings.filter((u) => typeof (content("m.room.power_levels", e.room_id).users || {})[u] === "number"
+            || (state["m.room.create"][e.room_id] || {}).sender === u
+            || (content("m.room.create", e.room_id).additional_creators || []).includes(u)),
           bridges: bridges[e.room_id] || [],
           avatarUrl: "",
         }));
