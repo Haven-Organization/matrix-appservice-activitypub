@@ -35,6 +35,8 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Reply cross-posting (`bridge.reply_cross_post_mode`)](#bridge-reply_cross_post_mode)
   - [Posts and polls](#posts-and-polls)
     - [Poll duration (`bridge.poll_default_duration_days`)](#bridge-poll_default_duration_days)
+  - [Profile sync](#profile-sync)
+    - [Profile sync interval (`bridge.profile_sync_interval_minutes`)](#bridge-profile_sync_interval_minutes)
   - [Third-party access](#third-party-access)
     - [Admins (`bridge.admins`)](#bridge-admins)
     - [Use Synapse Admin API (`bridge.use_synapse_admin_api`)](#bridge-use_synapse_admin_api)
@@ -101,6 +103,7 @@ These are documented inline in `config.example.yaml` and only summarised here.
 | `appservice.user_prefix` | `ap_` | Username prefix of ghost users. Changing it later orphans existing ghosts and needs the registration file regenerated. |
 | `appservice.bot_localpart` | `bridgebot` | The bot's username. |
 | `appservice.bot_display_name` / `bot_avatar_mxc` | unset (not managed) | The bot's own profile. Also editable live, from the widget's Admin -> Settings page. |
+| `appservice.other_bot_users` | `[]` | Sibling bridges' bots, by exact MXID (no patterns). They count as other bridges' users, and one a Profile Room's owner invites into a Profile Room this bridge runs is given the power to set the room's name, avatar, banner and topic (at most the bot's and the owner's own level). Also editable from the widget's Admin -> Settings page. |
 | `storage.backend` | `sqlite` | `sqlite` or `postgresql`. See [`storage`](#storage). |
 | `storage.data_dir` | `./data` | Where `bridge.db` (and its keys) is kept, for the `sqlite` backend. |
 | `logging.level` | `ERROR` | Log level. |
@@ -275,6 +278,18 @@ A reply whose conversation root had to be freshly imported here for the first ti
 **Default:** `7`
 
 Matrix polls have no expiry; Mastodon-family servers refuse a poll with none. This many days after creation is sent as the poll's `endTime` instead.
+
+---
+
+### Profile sync
+
+<a id="bridge-profile_sync_interval_minutes"></a>
+
+#### Profile sync interval (`bridge.profile_sync_interval_minutes`)
+
+**Default:** `20`
+
+How often Profile Rooms with profile sync on ([`;sync profile`](COMMANDS.md#sync-profile-onoff)) are checked against their owner's global Matrix profile. A change of name or avatar is usually caught sooner, from the owner's own member event; this poll is what catches a banner change. `0` turns the poll off.
 
 ---
 

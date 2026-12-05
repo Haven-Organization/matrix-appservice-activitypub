@@ -96,6 +96,7 @@ from bridge.lemmy_bridge import (
 )
 from bridge.media import ENCRYPTED_ATTACHMENT_WARNING_MARKER, decrypt_and_reupload_encrypted_attachment
 from bridge.shared_encrypted_media import maybe_handle_shared_encrypted_media
+from bridge import profile_sync
 from bridge.membership import maybe_accept_invite, maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.poll_bridge import maybe_distribute_profile_poll, maybe_federate_poll_close, maybe_federate_poll_vote
 from bridge.peertube import (
@@ -405,6 +406,13 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
     await maybe_add_formatted_displayname_on_join(request.app.state.synapse, request.app.state.config, event)
     # Same for a ghost naming a room after itself: MSC4591 formatted name.
     await maybe_add_formatted_room_name(request.app.state.synapse, request.app.state.config, event)
+    # Never claim the event either: profile sync after the owner's own
+    # member update, and power for a sibling bridge's bot the owner invited.
+    try:
+        await profile_sync.maybe_sync_on_member_event(request, event)
+        await profile_sync.maybe_grant_sibling_power(request, event)
+    except Exception:
+        logger.warning("Profile sync handling failed for %s", event.get("event_id"), exc_info=True)
     handled_as_invite = await maybe_accept_invite(request, event)
     if handled_as_invite:
         return

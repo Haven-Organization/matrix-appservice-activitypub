@@ -416,7 +416,8 @@
 
   // -- dropdown -------------------------------------------------------------------
 
-  // Element's dropdown. options: [{value, label, note, separated, heading}]
+  // Element's dropdown. options: [{value, label, note, separated, heading,
+  // avatar: {url, name} (a picture before the label)}]
   // (a heading is a title shown above that option). The node
   // it returns has .value, .disabled, setOptions() and fires "change", and
   // "close" when its menu closes. With an option's action, picking it calls
@@ -434,6 +435,9 @@
       const found = opts.find((o) => o.value === current);
       text.textContent = found ? found.label : (current || "");
       btn.title = text.textContent;
+      const pic = btn.querySelector(".dropdown-avatar");
+      if (pic) pic.remove();
+      if (found && found.avatar) btn.insertBefore(avatarEl(found.avatar.url, found.avatar.name || found.label, "dropdown-avatar"), text);
     }
     function close(refocus) {
       if (!menu) return;
@@ -494,6 +498,7 @@
           onclick: () => pick(o), onmouseenter: () => highlight(i),
         }, [
           o.oncheck ? checkbox(o) : null,
+          o.avatar ? avatarEl(o.avatar.url, o.avatar.name || o.label, "dropdown-avatar") : null,
           el("span", { class: "text", text: o.label }),
           o.note ? el("span", { class: "note", text: o.note }) : null,
           o.value === current ? icon("check", "push") : null,
@@ -938,7 +943,8 @@
 
   // What the user's profile would look like. p: {network, place, name, handle,
   // avatar (a promise of a URL or ""), access, problem, custom, domain,
-  // server, pitch (a sentence on what the bridge is for), repository, onDefault(click event), onCustom, extra: [nodes]}.
+  // server, pitch (a sentence on what the bridge is for), repository, onDefault(click event), onCustom,
+  // onCreate (a bridge with createProfileModal: its one button opens that instead), extra: [nodes]}.
   function profileAd(p) {
     const own = p.access === "eligible" && !p.problem;
     const avatar = el("div", { class: "profile-avatar-wrap" }, [avatarEl("", p.name, "profile-avatar")]);
@@ -948,7 +954,7 @@
       what = [
         el("h2", { text: "Your " + p.network + " profile could look like this" }),
         el("div", { class: "sub", text: "It starts with your Matrix name and picture. You get a room of your own: what you post there is published on " + (p.place || p.network) + ", and you can follow, reply and react." }),
-        el("div", { class: "row" }, [
+        el("div", { class: "row" }, p.onCreate ? [primaryButton("Create Profile", p.onCreate)] : [
           primaryButton("Create Profile", p.onDefault),
           p.custom ? plainButton("Choose another name", p.onCustom) : null,
         ]),
@@ -989,6 +995,517 @@
       ]),
       el("div", { class: "profile-ad-text" + (own ? " big" : "") }, what.filter(Boolean)),
     ].concat(p.extra || []));
+  }
+
+  // The Matrix widget API, beyond signing in.
+
+  // What the page's own widget API client is asked for here, all of it
+  // standard: capabilities when needed (MSC2974), the state of the user's
+  // other rooms (MSC2762 read_events with room_ids), state events sent into
+  // one of them (send_event with room_id) and files (MSC4039). The page
+  // passes its sendFromWidget to attach(), each toWidget message to handle()
+  // first, and answers the client's "capabilities" with capabilities(its own).
+  // The widget API versions this widget speaks (no MSC2762 update_state:
+  // it reads state with read_events).
+  const WIDGET_API_VERSIONS = ["0.0.1", "0.0.2", "org.matrix.msc2762", "org.matrix.msc2871", "org.matrix.msc2974", "org.matrix.msc4039"];
+  const widgetHost = {
+    send: null,
+    approved: new Set(),
+    wanted: new Set(),
+    waiting: [],
+    attach(send) { this.send = send; },
+    present() { return !!this.send && window.parent !== window; },
+    capabilities(own) { return own.concat([...this.wanted].filter((c) => !own.includes(c))); },
+    // Whether msg was one of ours, answered here.
+    handle(msg) {
+      if (msg && msg.api === "toWidget" && msg.action === "supported_api_versions") {
+        // The client asks before it answers some requests (read_events among
+        // them), and fails on a reply without a list.
+        window.parent.postMessage(Object.assign({}, msg, { response: { supported_versions: WIDGET_API_VERSIONS } }), "*");
+        return true;
+      }
+      if (!msg || msg.api !== "toWidget" || msg.action !== "notify_capabilities") return false;
+      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+      ((msg.data && msg.data.approved) || []).forEach((c) => this.approved.add(c));
+      this.waiting.splice(0).forEach((done) => done());
+      return true;
+    },
+    has(cap) { return this.approved.has(cap); },
+    // Asks for what isn't approved yet; resolves once the client has said
+    // (it may ask the user), with what is approved.
+    async request(caps) {
+      const missing = caps.filter((c) => !this.approved.has(c));
+      if (!missing.length || !this.present()) return this.approved;
+      missing.forEach((c) => this.wanted.add(c));
+      const told = new Promise((resolve) => { this.waiting.push(resolve); setTimeout(resolve, 120000); });
+      const ack = await this.send("org.matrix.msc2974.request_capabilities", { capabilities: missing }, 5000);
+      if (!ack || ack.error) return this.approved;
+      await told;
+      return this.approved;
+    },
+    // One type of state event in every room the client lets us read
+    // (stateKey undefined: under any state key).
+    async readState(type, stateKey) {
+      const r = await this.send("org.matrix.msc2876.read_events", { type: type, state_key: stateKey === undefined ? true : stateKey, room_ids: "*", limit: 1000 }, 15000);
+      return r && Array.isArray(r.events) ? r.events : [];
+    },
+    // Resolves to the client's answer: {event_id}, {error: {message}} or null.
+    sendState(roomId, type, stateKey, content) {
+      return this.send("send_event", { type: type, state_key: stateKey, content: content, room_id: roomId }, 30000);
+    },
+    // An object URL of the file, or "".
+    async download(mxc) {
+      if (!mxc || !this.has("org.matrix.msc4039.download_file")) return "";
+      const r = await this.send("org.matrix.msc4039.download_file", { content_uri: mxc }, 20000);
+      if (!r || !r.file) return "";
+      try { return URL.createObjectURL(r.file instanceof Blob ? r.file : new Blob([r.file])); } catch (e) { return ""; }
+    },
+  };
+  function widgetError(r) { return r && r.error ? r.error.message || "The client refused." : (r ? "" : "The client didn't answer."); }
+
+  // Making a profile.
+
+  // A pencil in an image's corner with Upload file / Remove, as in the Social app's
+  // profile editors. onRemove null: nothing to remove.
+  const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+  function imageMenu(label, onFile, onRemove, cls) {
+    const file = el("input", { type: "file", accept: IMAGE_TYPES.join(","), class: "hidden" });
+    file.addEventListener("change", () => { if (file.files[0]) onFile(file.files[0]); file.value = ""; });
+    const btn = moreMenu([{ label: "Upload file", run: () => file.click() }, onRemove ? { label: "Remove", danger: true, run: onRemove } : null], label);
+    btn.className = "edit-btn cp-edit";
+    btn.replaceChildren(icon("edit"));
+    return el("div", { class: cls }, [btn, file]);
+  }
+  function labeled(label, node) {
+    return el("div", { class: "cp-labeled" }, [node, el("span", { class: "cp-label", text: label })]);
+  }
+
+  const PROFILE_USER_ID = "org.matrix.msc4501.social.profile_user_id";
+  const ROOM_BANNER = "page.codeberg.everypizza.room.banner";
+  const BRIDGE_TYPES = ["m.bridge", "uk.half-shot.bridge"];
+  const PROFILE_FIELDS = { name: "m.room.name", avatar: "m.room.avatar", banner: ROOM_BANNER, bio: "m.room.topic" };
+  const FIELD_WORDS = { name: "name", avatar: "avatar", banner: "banner", bio: "topic" };
+  function wordList(words) { return words.length < 2 ? words.join("") : words.slice(0, -1).join(", ") + " and " + words[words.length - 1]; }
+
+  // Who may do what in a room, from its m.room.power_levels and m.room.create
+  // (a room version 12 creator outranks everyone). For each field: whether
+  // the user may set it and whether the bot can (already, once a sibling
+  // bridge's bot joined there grants it, or once the user raises it);
+  // fields[f] is both, and why says what is missing. raise: the level the
+  // user has to give the bot, 0 for none.
+  function roomPowers(room, me, bot) {
+    const pl = room.pl || {};
+    const users = pl.users || {};
+    const create = room.create || {};
+    const version = String((create.content || {}).room_version || "");
+    const creators = /^\d+$/.test(version) && Number(version) >= 12
+      ? [create.sender].concat((create.content || {}).additional_creators || []) : [];
+    const level = (u) => creators.includes(u) ? Infinity : typeof users[u] === "number" ? users[u] : typeof pl.users_default === "number" ? pl.users_default : 0;
+    const stateDefault = room.pl ? (typeof pl.state_default === "number" ? pl.state_default : 50) : 0;
+    const need = (t) => (pl.events && typeof pl.events[t] === "number" ? pl.events[t] : stateDefault);
+    const mine = level(me), bots = level(bot);
+    const mayRaise = (to) => mine >= need("m.room.power_levels") && mine >= to && mine > bots;
+    const siblingGrants = (to) => (room.siblings || []).some((u) => level(u) >= to && level(u) >= need("m.room.power_levels") && level(u) > bots);
+    const p = { fields: {}, why: "", raise: 0, raiseFor: {}, blocked: "" };
+    const userMissing = [], botMissing = [];
+    const invite = typeof pl.invite === "number" ? pl.invite : 0;
+    if (bots < invite && mine < invite) p.blocked = "You can't invite the bridge bot to this room.";
+    Object.keys(PROFILE_FIELDS).forEach((f) => {
+      const t = PROFILE_FIELDS[f];
+      const user = mine >= need(t);
+      const sibling = bots < need(t) && siblingGrants(need(t));
+      const botCan = bots >= need(t) || sibling || mayRaise(need(t));
+      p.fields[f] = !p.blocked && user && botCan;
+      if (!user) userMissing.push(FIELD_WORDS[f]);
+      else if (!botCan) botMissing.push(FIELD_WORDS[f]);
+      if (p.fields[f] && bots < need(t) && !sibling) { p.raiseFor[f] = need(t); p.raise = Math.max(p.raise, need(t)); }
+    });
+    p.sync = p.fields.name && p.fields.avatar && p.fields.banner;
+    p.why = p.blocked || [
+      userMissing.length ? "You can't change this room's " + wordList(userMissing) + "." : "",
+      botMissing.length ? "You can't give the bridge bot the power level to change its " + wordList(botMissing) + "." : "",
+    ].filter(Boolean).join(" ");
+    return p;
+  }
+
+  // The one dialog that makes a profile: which name, in which room (a new
+  // one, or one of the user's own the client lets us see), synced with the
+  // user's Matrix profile or not, and how it looks. o: {network, ctx (the
+  // bridge's context: profile.{handle, custom, matrix, link_bot,
+  // sibling_bots}, domain,
+  // matrix_user_id), custom (false: no name to choose), hint and placeholder
+  // (for a name of one's own), warning (said first), api (the page's),
+  // myAvatar, myBanner (promises of a URL or ""), done() (once made)}.
+  function createProfileModal(o) {
+    const prof = o.ctx.profile || {};
+    const matrix = prof.matrix || {};
+    const me = o.ctx.matrix_user_id || o.ctx.user || "";
+    const bot = prof.link_bot || "";
+    const siblings = (Array.isArray(prof.sibling_bots) ? prof.sibling_bots : []).filter((u) => typeof u === "string" && u && u !== bot);
+    const fresh = () => ({ url: "", mxc: "", file: null, changed: false });
+    const global = { name: matrix.display_name || prof.display_name || "", avatar: fresh(), banner: fresh() };
+    global.avatar.mxc = matrix.avatar_mxc || "";
+    global.banner.mxc = matrix.banner_mxc || "";
+    let edit = { name: global.name, avatar: Object.assign({}, global.avatar), banner: Object.assign({}, global.banner) };
+    let rooms = [], room = null, powers = null, wantSync = true, busy = false;
+    const allowed = (f) => !powers || powers.fields[f];
+    const syncing = () => wantSync && (!powers || powers.sync);
+
+    const body = modalBody("Create Profile");
+    body.classList.add("cp-modal");
+    const error = errorBox();
+
+    const nameInput = el("input", { type: "text", placeholder: o.placeholder || "name", autocomplete: "off" });
+    // The hint shows the handle being made: "{name}" in it is what is typed.
+    const hint = el("div", { class: "sub small cp-hint" });
+    const showHint = () => { hint.textContent = (o.hint || "").split("{name}").join(nameInput.value.trim() || "name"); };
+    nameInput.addEventListener("input", showHint);
+    showHint();
+    const custom = el("div", { class: "cp-custom hidden" }, [field("Name", nameInput), hint]);
+    const nameSelect = dropdown([
+      { value: "", label: "Use my username" + (prof.handle ? " (" + prof.handle + ")" : "") },
+      { value: "custom", label: "Choose another name" },
+    ], "", (v) => { custom.classList.toggle("hidden", v !== "custom"); if (v === "custom") nameInput.focus(); }, "Name");
+
+    const roomSelect = dropdown(roomOptions(), "", (v) => { pickRoom(v); roomSelect.setOptions(roomOptions()); }, "Room");
+    const roomNote = el("div", { class: "sub small cp-note hidden" });
+    const roomPart = el("div", { class: "cp-rooms" + (widgetHost.present() && bot && me ? "" : " hidden") }, [labeled("Room", roomSelect), roomNote]);
+    const syncRow = controlRow("check", "Sync name, avatar and banner", "", true, false, (on) => { wantSync = on; draw(); });
+    const syncHelp = el("div", { class: "help" });
+    syncRow.querySelector(".grow").appendChild(syncHelp);
+
+    const media = el("div", { class: "cp-media" });
+    const displayName = el("input", { type: "text", maxlength: "256" });
+    displayName.addEventListener("input", () => { if (!syncing()) edit.name = displayName.value; drawMedia(); });
+    const bio = el("textarea", { rows: "3", maxlength: "2000" });
+
+    function setImage(which, file) {
+      if (!IMAGE_TYPES.includes(file.type)) { error.show("That isn't a PNG, JPEG, GIF or WebP image."); return; }
+      if (file.size > 10 * 1024 * 1024) { error.show("That image is over 10 MB."); return; }
+      error.hide();
+      edit[which] = { url: URL.createObjectURL(file), mxc: "", file: file, changed: true };
+      drawMedia();
+    }
+    function removeImage(which) { edit[which] = { url: "", mxc: "", file: null, changed: true }; drawMedia(); }
+
+    function drawMedia() {
+      const sync = syncing();
+      const shown = sync ? global : edit;
+      const canBanner = !sync && allowed("banner"), canAvatar = !sync && allowed("avatar");
+      const banner = shown.banner, avatar = shown.avatar;
+      media.replaceChildren(
+        el("div", { class: "cp-banner" + (canBanner ? "" : " disabled"), role: "group", "aria-label": "Profile banner" }, [
+          banner.url ? el("img", { class: "cp-banner-img", src: banner.url, alt: "" }) : null,
+          canBanner ? imageMenu("Edit profile banner", (f) => setImage("banner", f), banner.url || banner.mxc ? () => removeImage("banner") : null, "") : null,
+        ]),
+        el("div", { class: "cp-avatar-wrap" + (canAvatar ? "" : " disabled") }, [
+          avatarEl(avatar.url, (sync ? global.name : displayName.value) || prof.handle, "cp-avatar"),
+          canAvatar ? imageMenu("Edit profile avatar", (f) => setImage("avatar", f), avatar.url || avatar.mxc ? () => removeImage("avatar") : null, "") : null,
+        ]),
+      );
+    }
+    function draw() {
+      const sync = syncing();
+      syncRow.input.checked = sync;
+      syncRow.input.disabled = !!powers && !powers.sync;
+      syncHelp.textContent = powers && !powers.sync ? "Off for this room: see why above." : "Your profile's name, avatar and banner follow your Matrix profile from now on.";
+      syncHelp.classList.toggle("cp-why", !!powers && !powers.sync);
+      displayName.value = sync ? global.name : edit.name;
+      displayName.disabled = sync || !allowed("name");
+      bio.disabled = !allowed("bio");
+      roomNote.textContent = powers ? powers.why : "";
+      roomNote.classList.toggle("hidden", !roomNote.textContent);
+      drawMedia();
+    }
+
+    function pickRoom(id) {
+      room = rooms.find((r) => r.room_id === id) || null;
+      error.hide();
+      if (!room) {
+        powers = null;
+        edit = { name: global.name, avatar: Object.assign({}, global.avatar), banner: Object.assign({}, global.banner) };
+        bio.value = "";
+        draw();
+        return;
+      }
+      powers = roomPowers(room, me, bot);
+      edit = { name: room.name || "", avatar: { url: room.avatarUrl || "", mxc: room.avatar, file: null, changed: false }, banner: { url: "", mxc: room.banner, file: null, changed: false } };
+      bio.value = room.topic || "";
+      draw();
+      const picked = room, now = edit;
+      if (room.banner) widgetHost.download(room.banner).then((url) => {
+        if (!url || room !== picked || edit !== now || now.banner.changed) return;
+        now.banner.url = url;
+        drawMedia();
+      });
+    }
+
+    // A new room, the room picked (if any), and the way to pick one: the
+    // client is only asked to let us see the user's rooms from there, so
+    // making a new room never asks for anything.
+    function roomOptions() {
+      return [{ value: "", label: "Create a new room" }]
+        .concat(room ? [{ value: room.room_id, label: room.name || room.room_id, avatar: { url: room.avatarUrl || "", name: room.name || "#" } }] : [])
+        .concat([{ label: "Choose another room…", action: () => openPicker() }]);
+    }
+    // The user's own rooms that could be the Profile Room: not a space,
+    // marked as theirs (the bridge checks membership and the rest again).
+    // Only when the client lets us see and invite. Resolves to "ok",
+    // "none" or "denied".
+    async function loadRooms() {
+      if (!widgetHost.present() || !bot || !me) return "denied";
+      const receive = [PROFILE_USER_ID, "m.room.create", "m.room.name", "m.room.avatar", "m.room.topic", ROOM_BANNER, "m.room.power_levels"].concat(BRIDGE_TYPES)
+        .map((t) => "org.matrix.msc2762.receive.state_event:" + t);
+      const needed = ["org.matrix.msc2762.timeline:*", "org.matrix.msc2762.receive.state_event:" + PROFILE_USER_ID,
+        "org.matrix.msc2762.receive.state_event:m.room.power_levels", "org.matrix.msc2762.send.state_event:m.room.member#" + bot];
+      await widgetHost.request(["org.matrix.msc2762.timeline:*", "org.matrix.msc2762.send.state_event:m.room.member#" + bot, "org.matrix.msc4039.download_file"].concat(receive));
+      if (!needed.every((c) => widgetHost.has(c))) return "denied";
+      const owned = (await widgetHost.readState(PROFILE_USER_ID, "")).filter((e) => e.room_id && e.content && e.content.user_id === me);
+      if (!owned.length) return "none";
+      const state = {};
+      for (const t of ["m.room.create", "m.room.name", "m.room.avatar", "m.room.topic", ROOM_BANNER, "m.room.power_levels"]) {
+        state[t] = {};
+        if (!widgetHost.has("org.matrix.msc2762.receive.state_event:" + t)) continue;
+        (await widgetHost.readState(t, "")).forEach((e) => { if (e.room_id) state[t][e.room_id] = e; });
+      }
+      // The networks each room is bridged to (MSC2346), one per protocol,
+      // for their icons, as the client's own room lists show them.
+      const bridges = {};
+      for (const t of BRIDGE_TYPES) {
+        if (!widgetHost.has("org.matrix.msc2762.receive.state_event:" + t)) continue;
+        (await widgetHost.readState(t)).forEach((e) => {
+          const p = e.content && e.content.protocol;
+          if (!e.room_id || !p || typeof p !== "object") return;
+          const id = typeof p.id === "string" ? p.id : "", name = typeof p.displayname === "string" ? p.displayname : "";
+          const list = bridges[e.room_id] = bridges[e.room_id] || [];
+          if (!(id || name) || list.some((b) => b.key === (id || name))) return;
+          list.push({ key: id || name, name: name || id, mxc: typeof p.avatar_url === "string" ? p.avatar_url : "", url: "" });
+        });
+      }
+      const content = (t, id) => (state[t][id] && state[t][id].content) || {};
+      const seen = new Set();
+      rooms = owned.filter((e) => !seen.has(e.room_id) && seen.add(e.room_id))
+        .filter((e) => content("m.room.create", e.room_id).type !== "m.space")
+        .map((e) => ({
+          room_id: e.room_id,
+          name: typeof content("m.room.name", e.room_id).name === "string" ? content("m.room.name", e.room_id).name : "",
+          avatar: typeof content("m.room.avatar", e.room_id).url === "string" ? content("m.room.avatar", e.room_id).url : "",
+          banner: typeof content(ROOM_BANNER, e.room_id).url === "string" ? content(ROOM_BANNER, e.room_id).url : "",
+          topic: typeof content("m.room.topic", e.room_id).topic === "string" ? content("m.room.topic", e.room_id).topic : "",
+          pl: state["m.room.power_levels"][e.room_id] ? content("m.room.power_levels", e.room_id) : null,
+          create: state["m.room.create"][e.room_id] || null,
+          // Sibling bridge bots the room gives a level to (whether they
+          // are still joined, the bridge finds out; it falls back if not).
+          siblings: siblings.filter((u) => typeof (content("m.room.power_levels", e.room_id).users || {})[u] === "number"),
+          bridges: bridges[e.room_id] || [],
+          avatarUrl: "",
+        }));
+      if (!rooms.length) return "none";
+      const icons = {};
+      rooms.forEach((r) => r.bridges.forEach((b) => {
+        if (!b.mxc) return;
+        (icons[b.mxc] = icons[b.mxc] || widgetHost.download(b.mxc)).then((url) => {
+          if (!url || !body.isConnected) return;
+          b.url = url;
+          drawPicker();
+        });
+      }));
+      rooms.forEach((r) => {
+        if (r.avatar) widgetHost.download(r.avatar).then((url) => {
+          if (!url || !body.isConnected) return;
+          r.avatarUrl = url;
+          drawPicker();
+          if (room === r) {
+            roomSelect.setOptions(roomOptions());
+            if (!edit.avatar.changed && edit.avatar.mxc === r.avatar) { edit.avatar.url = url; drawMedia(); }
+          }
+        });
+      });
+      return "ok";
+    }
+
+    function upload(file) {
+      return o.api("/widget/api/upload_image", { method: "POST", raw: file, headers: { "Content-Type": file.type } }).then((r) => {
+        if (!r || !r.mxc) throw new Error((r && r.message) || "Couldn't upload the image.");
+        return r.mxc;
+      });
+    }
+    // What is sent for an image: null leaves it be (or the bridge's
+    // default, in a new room), "" removes it.
+    async function imageValue(which) {
+      if (syncing() || !allowed(which)) return null;
+      const v = edit[which];
+      if (!v.changed) return room ? null : (global[which].mxc || null);
+      return v.file ? upload(v.file) : "";
+    }
+    function requestBody(dryRun, images) {
+      const sync = syncing();
+      let name = null;
+      if (!sync && allowed("name")) name = displayName.value.trim() || null;
+      let topic = null;
+      if (allowed("bio")) topic = room ? (bio.value === room.topic ? null : bio.value) : (bio.value.trim() ? bio.value : null);
+      const b = {
+        custom_id: nameSelect.value === "custom" ? nameInput.value.trim() : "", room_id: room ? room.room_id : "", sync: sync,
+        display_name: name, bio: topic, avatar_mxc: images ? images.avatar : null, banner_mxc: images ? images.banner : null,
+      };
+      if (dryRun) b.dry_run = true;
+      return b;
+    }
+    function request(dryRun, images) {
+      return o.api("/widget/api/new_profile", { method: "POST", body: requestBody(dryRun, images) }).then((r) => {
+        if (!r || r.ok === false) throw new Error((r && r.message) || "Couldn't create a profile.");
+        return r;
+      });
+    }
+    async function invite(r) {
+      const answer = await widgetHost.sendState(r.room_id, "m.room.member", bot, { membership: "invite" });
+      const problem = widgetError(answer);
+      if (problem && !/already/i.test(problem)) throw new Error("Couldn't invite the bridge bot: " + problem);
+    }
+    // The level the bot must be given in the picked room for what this
+    // Create Profile writes there: with Sync on, name, avatar and banner
+    // (later changes of the Matrix profile need them too); with it off,
+    // only the fields that change now. Plus the topic for a new bio.
+    function raiseNeeded(images) {
+      if (!room || !powers) return 0;
+      const b = requestBody(false, images);
+      const writes = b.sync ? ["name", "avatar", "banner"] : [
+        b.display_name !== null && b.display_name !== (room.name || "") ? "name" : "",
+        b.avatar_mxc !== null && b.avatar_mxc !== (room.avatar || "") ? "avatar" : "",
+        b.banner_mxc !== null && b.banner_mxc !== (room.banner || "") ? "banner" : "",
+      ].filter(Boolean);
+      if (b.bio !== null) writes.push("bio");
+      return Math.max(0, ...writes.map((f) => powers.raiseFor[f] || 0));
+    }
+    // Raises the bot to level; resolves to what puts it back.
+    async function raise(r, level) {
+      const cap = "org.matrix.msc2762.send.state_event:m.room.power_levels";
+      await widgetHost.request([cap]);
+      if (!widgetHost.has(cap)) throw new Error("The bridge bot needs a higher power level in this room, and the client didn't let this widget give it one.");
+      const now = (await widgetHost.readState("m.room.power_levels", "")).find((e) => e.room_id === r.room_id);
+      const before = now ? now.content : r.pl || {};
+      const after = JSON.parse(JSON.stringify(before));
+      after.users = Object.assign({}, after.users);
+      if (typeof after.users[bot] === "number" && after.users[bot] >= level) return null;
+      after.users[bot] = level;
+      const problem = widgetError(await widgetHost.sendState(r.room_id, "m.room.power_levels", "", after));
+      if (problem) throw new Error("Couldn't give the bridge bot the power level it needs: " + problem);
+      return () => widgetHost.sendState(r.room_id, "m.room.power_levels", "", before);
+    }
+
+    const cancel = plainButton("Cancel", closeModal);
+    const create = primaryButton("Create Profile", async () => {
+      if (busy) return;
+      if (nameSelect.value === "custom" && !nameInput.value.trim()) { error.show("Choose a name first."); nameInput.focus(); return; }
+      if (room && powers && powers.blocked) { error.show(powers.blocked); return; }
+      error.hide();
+      busy = true;
+      create.disabled = true;
+      create.textContent = "Creating…";
+      let restore = null;
+      try {
+        // Nothing changes anywhere until the bridge has checked what it can.
+        await request(true, null);
+        const images = { avatar: await imageValue("avatar"), banner: await imageValue("banner") };
+        if (room) {
+          // The power level first: if the client won't allow it, nothing
+          // in the room has changed yet (a level may be given before the
+          // bot is invited).
+          const level = raiseNeeded(images);
+          if (level) restore = await raise(room, level);
+          await invite(room);
+        }
+        const r = await request(false, images);
+        restore = null;
+        const late = Array.isArray(r.needs_power) && r.needs_power.length;
+        toast((r.message || "Profile created.") + (late ? " Some of the room's details weren't set: the bridge bot's power level is too low there." : ""), !late);
+        closeModal();
+        if (o.done) o.done();
+      } catch (e) {
+        if (restore) { try { await restore(); } catch (e2) {} }
+        error.show(e.message);
+      } finally {
+        busy = false;
+        create.disabled = false;
+        create.textContent = "Create Profile";
+      }
+    });
+
+    // The second page: the user's eligible rooms, with what picking one means.
+    const heading = body.querySelector(".modal-head h2");
+    const eligible = "A room is eligible only if it has a state event (" + PROFILE_USER_ID + ") saying it can be used as your profile.";
+    const pickerStatus = el("div", { class: "sub cp-picker-status" });
+    const pickerList = el("div", { class: "cp-room-list" });
+    const pickerPage = el("div", { class: "cp-page hidden" }, [
+      el("div", { class: "cp-notice" }, [
+        el("p", { text: "This room becomes your " + (o.network || "") + " profile: everything you post in it is published there." }),
+        el("p", {}, ["Only ", el("span", { class: "cp-tip", tabindex: "0", title: eligible, text: "eligible" }), " rooms are listed here."]),
+      ]),
+      pickerStatus,
+      pickerList,
+      modalActions([plainButton("Back", () => showForm())]),
+    ]);
+    const formPage = el("div", { class: "cp-page" });
+    let found = null, finding = null;
+    function showForm() {
+      pickerPage.classList.add("hidden");
+      formPage.classList.remove("hidden");
+      heading.textContent = "Create Profile";
+    }
+    function openPicker() {
+      formPage.classList.add("hidden");
+      pickerPage.classList.remove("hidden");
+      heading.textContent = "Choose a room";
+      // Asked again after a refusal: the user may allow it this time.
+      if (!finding || found === "denied" || found === "error") {
+        found = null;
+        finding = loadRooms().catch(() => "error").then((result) => { found = result; drawPicker(); });
+      }
+      drawPicker();
+    }
+    function drawPicker() {
+      pickerList.textContent = "";
+      pickerStatus.textContent = "";
+      pickerStatus.classList.remove("hidden");
+      if (found === null) { pickerStatus.appendChild(el("div", { class: "spinner small", role: "status" }, ["Looking for eligible rooms…"])); return; }
+      if (found === "denied") { pickerStatus.textContent = "Your client didn't let this widget see your rooms, so it can't list them."; return; }
+      if (found === "error") { pickerStatus.textContent = "Couldn't look for your rooms."; return; }
+      if (found === "none") { pickerStatus.textContent = "You have no eligible rooms. " + eligible; return; }
+      pickerStatus.classList.add("hidden");
+      rooms.forEach((r) => pickerList.appendChild(el("button", { type: "button", class: "cp-room-row" + (room === r ? " current" : ""), onclick: () => {
+        pickRoom(r.room_id);
+        roomSelect.setOptions(roomOptions());
+        roomSelect.value = r.room_id;
+        showForm();
+      } }, [
+        avatarEl(r.avatarUrl || "", r.name || "#", "cp-room-avatar"),
+        el("div", { class: "meta" }, [
+          el("div", { class: "cp-room-title" }, [el("span", { class: "name", text: r.name || r.room_id })].concat(r.bridges.map((b) => b.url
+            ? el("img", { class: "cp-bridge-icon", src: b.url, alt: b.name, title: b.name })
+            : el("span", { class: "cp-bridge-icon", title: b.name, text: b.name.slice(0, 1).toUpperCase() })))),
+          el("div", { class: "note", text: r.room_id }),
+        ]),
+        room === r ? icon("check") : null,
+      ])));
+    }
+
+    if (o.warning) formPage.appendChild(el("div", { class: "sub", text: o.warning }));
+    formPage.appendChild(el("div", { class: "cp-form" }, [
+      o.custom === false ? null : el("div", { class: "cp-names" }, [labeled("Name", nameSelect), custom]),
+      roomPart,
+      syncRow,
+      media,
+      field("Display name", displayName),
+      field("Bio", bio),
+    ]));
+    formPage.appendChild(error);
+    formPage.appendChild(modalActions([cancel, create]));
+    body.appendChild(formPage);
+    body.appendChild(pickerPage);
+    Promise.resolve(o.myAvatar).then((url) => { global.avatar.url = global.avatar.mxc ? url || "" : ""; if (!room && !edit.avatar.changed) edit.avatar.url = global.avatar.url; drawMedia(); }, () => {});
+    Promise.resolve(o.myBanner).then((url) => { global.banner.url = global.banner.mxc ? url || "" : ""; if (!room && !edit.banner.changed) edit.banner.url = global.banner.url; drawMedia(); }, () => {});
+    draw();
+    openModal(body);
   }
 
   // -- pages ------------------------------------------------------------------------------------------

@@ -1398,8 +1398,14 @@ async def set_profile_user_id(
     created it (always the bridge's bot, for a bridge-created room -- see
     that constant's own comment). Best-effort, same as the rest of the
     bridge's room bookkeeping. Call this every time a Profile Room is
-    created, linked, or replaced."""
+    created, linked, or replaced. Sends nothing when the room already says so."""
     synapse = request.app.state.synapse
+    try:
+        current = await synapse.get_room_state(room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, as_user_id=as_user_id)
+    except SynapseError:
+        current = None
+    if isinstance(current, dict) and current == {"user_id": matrix_user_id}:
+        return
     try:
         await synapse.send_state_event(
             room_id, SOCIAL_PROFILE_USER_ID_STATE_TYPE, "", {"user_id": matrix_user_id}, as_user_id=as_user_id

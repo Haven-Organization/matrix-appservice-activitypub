@@ -33,7 +33,7 @@ from bridge.repository import ActorRepository
 from bridge.safe_network import outbound_client
 from bridge.service_actor import load_or_create_service_actor
 from bridge.sqlite_repository import SqliteActorRepository
-from bridge import domain_bots
+from bridge import domain_bots, profile_sync
 from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.third_party_sync import third_party_profile_sync_loop
 from bridge.widget import router as widget_router
@@ -221,11 +221,17 @@ def create_app(
 
         sync_task = asyncio.create_task(third_party_profile_sync_loop(app))
         outage_task = asyncio.create_task(outage_recovery_loop(app))
+        profile_sync_task = asyncio.create_task(profile_sync.profile_sync_loop(app))
         try:
             yield
         finally:
             sync_task.cancel()
             outage_task.cancel()
+            profile_sync_task.cancel()
+            try:
+                await profile_sync_task
+            except asyncio.CancelledError:
+                pass
             try:
                 await sync_task
             except asyncio.CancelledError:

@@ -37,6 +37,26 @@ class ConfigError(Exception):
     """Raised when ``config.yaml`` is missing required fields or malformed."""
 
 
+_MXID = re.compile(r"@[^\s:]+:[^\s:]+(?::\d+)?")
+
+
+def is_mxid(value: object) -> bool:
+    return isinstance(value, str) and bool(_MXID.fullmatch(value))
+
+
+def _other_bot_users(appservice_raw: dict) -> tuple[str, ...]:
+    raw = appservice_raw.get("other_bot_users") or []
+    if not isinstance(raw, list):
+        raise ConfigError("appservice.other_bot_users must be a list of Matrix user IDs")
+    out = []
+    for mxid in raw:
+        mxid = mxid.strip() if isinstance(mxid, str) else mxid
+        if not is_mxid(mxid):
+            raise ConfigError(f"appservice.other_bot_users: {mxid!r} is not a Matrix user ID like @bot:example.org")
+        out.append(mxid)
+    return tuple(dict.fromkeys(out))
+
+
 @dataclass(frozen=True)
 class BridgeSection:
     domain: str
@@ -242,6 +262,10 @@ class BridgeSection:
     # one at creation time (poll's own published time + this many days)
     # rather than omit the field outright.
     poll_default_duration_days: int = 7
+    # How often (minutes) Profile Rooms with profile sync on (";sync profile")
+    # are checked against their owner's global Matrix profile, which also
+    # catches banner changes. 0 turns the poll off.
+    profile_sync_interval_minutes: int = 20
     # MXIDs treated as bridge admins regardless of their actual Synapse
     # server-admin status (gates the same commands _is_matrix_admin always
     # has -- custom ;backfill counts, managing a Remote User Room that
@@ -502,6 +526,10 @@ class AppserviceSection:
     # An mxc:// URI -- upload an image with any Matrix client (or reuse one
     # already on your server) and use its mxc:// URI here.
     bot_avatar_mxc: str | None = None
+    # Exact MXIDs of sibling bridges' bots sharing rooms with this one. They
+    # count as other bridges' users, and in a Profile Room this bridge runs,
+    # one its owner invited is given the power to set the room's profile.
+    other_bot_users: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -709,6 +737,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         third_party_access=bool(bridge_raw.get("third_party_access", True)),
         legacy_third_party_access_mode=bridge_raw.get("third_party_access_mode"),
         poll_default_duration_days=int(bridge_raw.get("poll_default_duration_days", 7)),
+        profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         admins=list(bridge_raw.get("admins", []) or []),
         use_synapse_admin_api=bool(bridge_raw.get("use_synapse_admin_api", True)),
         peertube_channels_enabled=bool(bridge_raw.get("peertube_channels_enabled", False)),
@@ -762,6 +791,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         bot_localpart=appservice_raw.get("bot_localpart", "bridgebot"),
         bot_display_name=appservice_raw.get("bot_display_name"),
         bot_avatar_mxc=appservice_raw.get("bot_avatar_mxc"),
+        other_bot_users=_other_bot_users(appservice_raw),
     )
 
     storage_raw = raw.get("storage", {}) or {}

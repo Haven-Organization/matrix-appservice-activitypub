@@ -79,6 +79,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.widgetId && widgetId && msg.widgetId !== widgetId) return;
+    if (widgetHost.handle(msg)) return;
 
     if (msg.api === "fromWidget" && msg.requestId && pending[msg.requestId] && "response" in msg) {
       const resolve = pending[msg.requestId];
@@ -87,7 +88,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       return;
     }
     if (msg.api === "toWidget" && msg.action === "capabilities") {
-      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: [NAVIGATE_CAPABILITY] } }), "*");
+      window.parent.postMessage(Object.assign({}, msg, { response: { capabilities: widgetHost.capabilities([NAVIGATE_CAPABILITY]) } }), "*");
       return;
     }
     if (msg.api === "toWidget" && msg.action === "openid_credentials") {
@@ -183,6 +184,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Also send content_loaded, per the widget API convention, so clients
   // that gate anything on it (loading spinners, etc.) know we're up.
   sendFromWidget("content_loaded", {});
+  widgetHost.attach(sendFromWidget);
 
   // -- bridge backend API -----------------------------------------------
 
@@ -1314,6 +1316,14 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     return myAvatar;
   }
+  let myBanner = null;
+  function loadMyBanner() {
+    if (!myBanner) {
+      myBanner = bridge.absent ? Promise.resolve("") : fetch(bridge.url("/widget/api/my_banner"), { headers: { Authorization: "Bearer " + sessionId } })
+        .then((res) => res.ok ? res.blob().then((data) => URL.createObjectURL(data)) : "").catch(() => "");
+    }
+    return myBanner;
+  }
   function renderNoProfile(app, options) {
     const p = ctx.profile;
     app.appendChild(profileAd(Object.assign({
@@ -1343,6 +1353,14 @@ PAGE = Page(build_page(r"""<!doctype html>
     openModal(body);
     setTimeout(() => input.focus(), 0);
   }
+  // A bridge new enough for it (ctx.profile.create_v2): name, room, sync and
+  // looks in one dialog.
+  function openCreateProfile() {
+    createProfileModal({
+      network: "fediverse", ctx: ctx, custom: !!ctx.profile.custom, api: api, myAvatar: loadMyAvatar(), myBanner: loadMyBanner(), done: loadContext,
+      placeholder: "name", hint: "Letters, numbers and underscores. Your handle will be @{name}@" + ctx.domain + ".",
+    });
+  }
   // Resolves to whether it was made.
   function createProfile(btn, customId, onError) {
     if (btn) btn.disabled = true;
@@ -1358,7 +1376,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderOwnProfileTab(app) {
     if (!ctx.can_import) {
-      renderNoProfile(app, { onDefault: (e) => createProfile(e.currentTarget, "", (message) => toast(message, false)), onCustom: openCustomProfile });
+      renderNoProfile(app, ctx.profile.create_v2 ? { onCreate: openCreateProfile } : { onDefault: (e) => createProfile(e.currentTarget, "", (message) => toast(message, false)), onCustom: openCustomProfile });
       return;
     }
     const page = bleedPage(null);

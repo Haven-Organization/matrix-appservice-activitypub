@@ -20,6 +20,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
   - [`;import follows`](#import-follows-or-import-following)
   - [`;banner`](#banner-mxcservermediaid)
   - [`;posters`](#posters--posters-addremove-userexampleorg)
+  - [`;sync profile`](#sync-profile-onoff)
 - [General](#general)
   - [`;help` / `;help <section>`](#help--help-section)
   - [`;follow`](#follow-userinstanceorg)
@@ -129,6 +130,18 @@ Setting up and maintaining your own linked fediverse identity.
 **What it does:** Lets other people post as the identity from its Profile Room. An allowed poster's posts, replies, polls, media and reactions there go out exactly as the owner's would, as the room's identity, never as their own; anywhere else nothing changes for them. They can edit and delete only what they posted themselves (the owner can still delete anything). Adding someone who isn't in the room invites them. Removing someone takes effect at once; what they already published stays up. If the identity is parked (a third-party identity without full access), its posters are parked too. The list is dropped when the identity is unlinked or deleted.
 
 **Who can run it:** Anyone in the room can list. Only the identity's owner or a bridge admin can add or remove. The owner themselves, and bridge accounts (the bot, ghosts, another bridge's users), can't be added.
+
+---
+
+### `;sync profile [on|off]`
+
+**Syntax:** Run inside a Profile Room. `;sync profile` shows whether profile sync is on; `;sync profile on` or `;sync profile off` changes it.
+
+**What it does:** With sync on, the room's name, avatar and banner follow its owner's global Matrix profile (display name, avatar, and the `chat.commet.profile_banner` profile field), so the fediverse profile follows it too. The bridge checks when the owner's name or avatar changes in the room, and every [`bridge.profile_sync_interval_minutes`](CONFIG.md#bridge-profile_sync_interval_minutes) (which also catches banner changes). A per-room nickname alone changes nothing: the global profile decides. A removed global avatar or banner removes the room's. Turning it on applies the global profile right away; turning it off leaves the room as it is. The widget's Create Profile form turns it on with its "Sync name, avatar and banner" box.
+
+**Who can run it:** Anyone in the room can see it. Only the identity's owner or a bridge admin can turn it on or off.
+
+**Notes:** The bot sets only what the owner could set in the room themselves, and needs enough power there itself (in a room the bridge made, it has it). In a Profile Room shared with the sibling Bluesky and Nostr bridges, each can sync too: none sends a change the room already has, and they wait 0, 15 and 30 seconds (ActivityPub, Bluesky, Nostr) before applying, so one of them sets the room and the others find nothing left to do.
 
 ---
 

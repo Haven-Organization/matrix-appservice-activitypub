@@ -474,6 +474,42 @@
   .profile-body { padding: 16px var(--gut); }
   @media (max-width: 560px) { .profile-top { position: static; max-width: none; justify-content: flex-start; margin-bottom: 12px; } .profile-stats { flex-direction: row; gap: 16px; align-items: center; } }
 
+  /* Create Profile, after the Social app's profile editors. */
+  .dropdown-btn .dropdown-avatar, .dropdown-menu li .dropdown-avatar { width: 24px; height: 24px; font-size: 12px; }
+  .cp-form { display: flex; flex-direction: column; gap: 20px; }
+  .cp-form > * { flex: none; }
+  .cp-form .control-row { margin: 0; }
+  .cp-labeled { position: relative; display: flex; }
+  .cp-label { position: absolute; left: 8px; top: -8px; padding: 0 3px; background: var(--bg); color: var(--text-2); font-size: 10px; line-height: 15px; pointer-events: none; }
+  .cp-names, .cp-rooms { display: flex; flex-direction: column; gap: 12px; }
+  .cp-hint, .cp-note { margin: 0; }
+  /* Create Profile's second page: picking an existing room. */
+  .cp-notice { padding: 12px 16px; border-radius: 8px; background: var(--danger-subtle); font-size: 13px; line-height: 1.45; }
+  .cp-notice p { margin: 0; }
+  .cp-notice p + p { margin-top: 8px; }
+  .cp-tip { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
+  .cp-picker-status { margin: 16px 0 0; }
+  .cp-picker-status .spinner.small { padding: 24px 0; }
+  .cp-room-list { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; max-height: 50vh; overflow-y: auto; }
+  .cp-room-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .cp-room-row:hover, .cp-room-row:focus-visible, .cp-room-row.current { background: var(--system); }
+  .cp-room-row .cp-room-avatar { width: 36px; height: 36px; font-size: 15px; flex: none; }
+  .cp-room-row .meta { flex: 1; min-width: 0; }
+  .cp-room-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .cp-room-row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cp-bridge-icon { flex: none; width: 16px; height: 16px; border-radius: 4px; object-fit: contain; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: var(--text-2); background: var(--system); }
+  img.cp-bridge-icon { background: none; }
+  .cp-room-row .note { color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cp-note, .control-row .help.cp-why { color: var(--text-2); font-style: italic; }
+  .cp-banner { position: relative; height: 120px; border-radius: 12px; overflow: hidden; background: var(--system); border: 1px solid var(--line-strong); }
+  .cp-banner-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .cp-avatar-wrap { position: relative; z-index: 1; width: fit-content; line-height: 0; margin: -39px 0 0 12px; border: 3px solid var(--bg); border-radius: 50%; background: var(--bg); }
+  .cp-avatar { width: 72px; height: 72px; font-size: 30px; line-height: 1; }
+  .cp-banner.disabled, .cp-avatar-wrap.disabled .cp-avatar { opacity: .5; }
+  .edit-btn.cp-edit { top: auto; bottom: 8px; right: 8px; width: 28px; height: 28px; border: 1px solid var(--bg); }
+  .cp-avatar-wrap .edit-btn.cp-edit { bottom: -2px; right: -6px; }
+  .edit-btn.cp-edit[aria-expanded="true"] { background: var(--system-2); }
+
   /* -- dialogs ------------------------------------------------------------------------------------------ */
   .modal-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 12px; background: var(--backdrop); }
   .modal-glass { display: flex; flex-direction: column; max-width: 100%; max-height: 100%; padding: 12px; border-radius: 36px; background: var(--glass); outline: 1px solid var(--glass); outline-offset: -1px; backdrop-filter: blur(20px); }

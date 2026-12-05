@@ -28,6 +28,8 @@ triggers these; it holds no independent bridge logic of its own.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import re
 import logging
 import secrets
 import time
@@ -50,7 +52,7 @@ from bridge.bridge_settings import (
     known_settings,
     value_of,
 )
-from bridge.domain_bots import domain_bots
+from bridge.domain_bots import domain_bots, primary_bot
 from bridge.ghosts import sync_bot_profile
 from bridge.commands import (
     _ALLOW_RULE_TYPES,
@@ -79,6 +81,10 @@ from bridge.commands import (
     may_import,
     _handle_joinguild,
     _handle_link_profile,
+    _new_profile_username,
+    _room_already_bridged_as,
+    describe_sync_result,
+    link_profile_room,
     _handle_mute,
     _list_unfollowed_ghost_rooms,
     _rejoin_invite,
@@ -116,7 +122,8 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
-from bridge import widget_outsiders, widget_prefs
+from bridge import profile_sync, widget_outsiders, widget_prefs
+from bridge.note_mirroring import SOCIAL_PROFILE_USER_ID_STATE_TYPE, push_profile_update
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in, rooms_of
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
@@ -177,6 +184,11 @@ _ROOM_ACTIONS = frozenset(f"/widget/api/{name}" for name in (
 ))
 
 
+# Those that check the room themselves: new_profile names a room the bot is
+# only invited to (or not yet) when it is asked.
+_OWN_ROOM_CHECKS = frozenset(("/widget/api/new_profile",))
+
+
 async def require_room(request: Request) -> None:
     """Every room a request names has to be one the user is in: the bot
     answers there. None at all is fine, except for what is about one."""
@@ -186,6 +198,8 @@ async def require_room(request: Request) -> None:
     if _bearer(request) in _outsiders:
         widget_outsiders.check(request, entry[0])
     await needs_room(request, _ROOM_ACTIONS)
+    if request.url.path in _OWN_ROOM_CHECKS:
+        return
     for room_id in {room for room in await rooms_of(request) if room}:
         await _check_member(request, entry[0], room_id)
 
@@ -318,6 +332,23 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     }
 
 
+async def _create_profile_context(request: Request, user: str) -> dict[str, Any]:
+    """``_default_profile`` plus what the combined Create Profile form needs:
+    the user's global Matrix profile (only for those who may create one),
+    the bot to invite to a room to adopt it, and the form's feature flag."""
+    profile = await _default_profile(request, user)
+    matrix = None
+    if profile["access"] == "eligible":
+        found = await profile_sync.read_global_profile(request.app.state.synapse, user)
+        if found is not None:
+            matrix = {key: found[key] for key in ("display_name", "avatar_mxc", "banner_mxc")}
+    config = request.app.state.config
+    return {
+        **profile, "matrix": matrix, "link_bot": primary_bot(config), "create_v2": True,
+        "sibling_bots": list(getattr(config.appservice, "other_bot_users", None) or ()),
+    }
+
+
 # -- context -------------------------------------------------------------------
 
 
@@ -337,7 +368,7 @@ async def widget_context(request: Request) -> JSONResponse:
             "is_admin": is_admin,
             "has_profile": own_actor is not None,
             "can_import": await may_import(request, matrix_user_id),
-            "profile": await _default_profile(request, matrix_user_id),
+            "profile": await _create_profile_context(request, matrix_user_id),
             "own_username": own_actor.username if own_actor else None,
             "backfill_default_count": config.bridge.backfill_default_count,
             "command_prefix": _COMMAND_PREFIX,
@@ -1322,6 +1353,367 @@ async def widget_create_profile(request: Request) -> JSONResponse:
     return JSONResponse({"ok": ok, "message": message})
 
 
+# Combined Create Profile
+
+_UPLOAD_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_ROOM_ID = re.compile(r"![^\s:/?#%]{1,200}:[^\s/?#%]{1,200}")
+_MAX_NAME_CHARS = 256
+_MAX_BIO_CHARS = 5000
+
+
+@router.post("/widget/api/upload_image")
+async def widget_upload_image(request: Request) -> JSONResponse:
+    """The raw image body, uploaded to the homeserver as the bot: for the
+    Create Profile form's avatar and banner when the widget can't upload
+    itself. Only for those who may have a profile (``require_grant``)."""
+    user = _session_user(request)
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type not in _UPLOAD_TYPES:
+        raise HTTPException(415, "Send a PNG, JPEG, GIF or WebP image.")
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > _MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "That image is larger than 10 MB.")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "No image data received")
+    if len(data) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "That image is larger than 10 MB.")
+    try:
+        mxc = await request.app.state.synapse.upload_media(
+            data, content_type, "profile-image", as_user_id=primary_bot(request.app.state.config),
+        )
+    except SynapseError as exc:
+        raise HTTPException(502, "Could not upload that image to the homeserver.") from exc
+    logger.info("Uploaded a profile image for %s", user)
+    return JSONResponse({"mxc": mxc})
+
+
+def _optional_text(body: dict, key: str, limit: int, *, strip: bool) -> str | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(400, f"{key} must be a string or null")
+    if strip:
+        value = value.strip()
+    if len(value) > limit:
+        raise HTTPException(400, f"{key} is too long")
+    return value
+
+
+def _optional_mxc(body: dict, key: str) -> str | None:
+    value = body.get(key)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(400, f"{key} must be an mxc:// URI or null")
+    server, _, media_id = value.removeprefix("mxc://").partition("/")
+    if not value.startswith("mxc://") or not server or not media_id or "/" in media_id or len(value) > 512:
+        raise HTTPException(400, f"{key} must be an mxc:// URI or null")
+    return value
+
+
+def _answer(ok: bool, message: str | None, needs_power: list[str] | None = None) -> JSONResponse:
+    body: dict[str, Any] = {"ok": ok, "message": message or ""}
+    if needs_power:
+        body["needs_power"] = needs_power
+    return JSONResponse(body)
+
+
+async def _eligible_room_problem(request: Request, user: str, room_id: str) -> str | None:
+    """Why ``room_id`` can't become ``user``'s Profile Room, read as the bot
+    (which has to be in it): None when it can. Never trusts the widget."""
+    synapse = request.app.state.synapse
+    bot = primary_bot(request.app.state.config)
+    try:
+        state = await synapse.get_full_room_state(room_id, as_user_id=bot)
+    except SynapseError:
+        return "I couldn't read that room."
+    create: dict = {}
+    profile_user: Any = None
+    membership = None
+    encrypted = False
+    for event in state if isinstance(state, list) else []:
+        kind, key = event.get("type"), event.get("state_key")
+        if kind == "m.room.encryption" and key == "":
+            encrypted = True
+        elif kind == "m.room.create" and key == "":
+            create = event.get("content") or {}
+        elif kind == SOCIAL_PROFILE_USER_ID_STATE_TYPE and key == "":
+            profile_user = (event.get("content") or {}).get("user_id")
+        elif kind == "m.room.member" and key == user:
+            membership = (event.get("content") or {}).get("membership")
+    if create.get("type") == "m.space":
+        return "That room is a space, which can't be a Profile Room."
+    if encrypted:
+        return _ENCRYPTED_ROOM
+    if profile_user != user:
+        return "That room isn't marked as your profile room, so it can't become your Profile Room here."
+    if membership != "join":
+        return "You need to be in that room."
+    return None
+
+
+_ENCRYPTED_ROOM = (
+    "That room is end-to-end encrypted, and I can't read encrypted messages, so it can't be your Profile Room. "
+    "Choose an unencrypted room or a new one (once a room is encrypted it can't be switched back)."
+)
+
+
+def _record_values(record: Any, base: str, final: dict[str, Any]) -> dict[str, Any]:
+    """The ActorRecord fields that ``final`` room values give."""
+    def url(mxc: str | None) -> str | None:
+        if not mxc:
+            return None
+        try:
+            return media_url(domains.base_of(record.username, base), mxc)
+        except ValueError:
+            return None
+    changes: dict[str, Any] = {}
+    if final.get("display_name"):
+        changes["display_name"] = final["display_name"]
+    if "avatar_mxc" in final:
+        changes["icon_url"] = url(final["avatar_mxc"])
+    if "banner_mxc" in final:
+        changes["banner_url"] = url(final["banner_mxc"])
+    if final.get("topic") is not None:
+        changes["summary"] = final["topic"]
+    return changes
+
+
+async def _settle_record(request: Request, username: str, room_id: str, desired: dict[str, Any]) -> None:
+    """Before the bot sets ``desired`` in the room: make the identity show
+    what the room will show (its current state, with the fields the owner
+    may set replaced by ``desired``), so the room's own change handlers
+    find nothing left to publish and the profile goes out once."""
+    repository = request.app.state.repository
+    synapse = request.app.state.synapse
+    config = request.app.state.config
+    record = await repository.get_local_actor(username)
+    if record is None:
+        return
+    bot = primary_bot(config)
+    final: dict[str, Any] = {}
+    try:
+        power = await profile_sync.room_power(synapse, room_id, bot)
+        for name in ("display_name", "avatar_mxc", "banner_mxc", "topic"):
+            final[name] = await profile_sync.read_room_value(synapse, room_id, name, bot)
+    except SynapseError:
+        return
+    for name, value in desired.items():
+        if profile_sync.may_set(power, record.matrix_user_id, profile_sync.EVENT_TYPES[name]):
+            final[name] = value
+    if final.get("topic") is None and record.summary:
+        final.pop("topic", None)
+    for mxc in (final.get("avatar_mxc"), final.get("banner_mxc")):
+        if mxc:
+            await repository.mark_media_published(mxc)
+    updated = dataclasses.replace(record, **_record_values(record, config.bridge.public_base_url, final))
+    if updated != record:
+        await repository.register_local_actor(updated)
+        try:
+            await push_profile_update(request, updated)
+        except Exception:
+            logger.warning("Could not push the new profile of %s", username, exc_info=True)
+
+
+async def _store_sync(
+    request: Request, username: str, room_id: str, *, sync: bool, global_profile: dict | None,
+    desired: dict[str, Any], result: profile_sync.ApplyResult,
+) -> None:
+    applied: dict[str, Any] = {}
+    if sync and global_profile is not None:
+        for name in profile_sync.SYNCED_FIELDS:
+            if name in result.done or (name == "display_name" and global_profile[name] is None):
+                applied[name] = global_profile[name]
+    wanted = {
+        name: value for name, value in desired.items()
+        if name not in result.done and name not in result.not_allowed and (not sync or name == "topic")
+    }
+    await profile_sync.save_state(request.app.state.repository, username, {
+        "room_id": room_id, "on": sync, "applied": applied, "wanted": wanted,
+    })
+
+
+@router.post("/widget/api/new_profile")
+async def widget_new_profile(request: Request) -> JSONResponse:
+    """The combined Create Profile form: a new Profile Room, or an existing
+    room of the user's adopted as one, with name, avatar, banner and bio
+    set and, with ``sync``, kept following the user's global profile
+    (``bridge.profile_sync``). ``dry_run`` checks what can be checked
+    without changing anything."""
+    user = _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Expected a JSON body")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    custom_id = body.get("custom_id") or ""
+    room_id = body.get("room_id") or ""
+    sync, dry_run = body.get("sync", False), body.get("dry_run", False)
+    if not isinstance(custom_id, str) or not isinstance(room_id, str):
+        raise HTTPException(400, "custom_id and room_id must be strings")
+    if not isinstance(sync, bool) or not isinstance(dry_run, bool):
+        raise HTTPException(400, "sync and dry_run must be true or false")
+    room_id = room_id.strip()
+    if room_id and not _ROOM_ID.fullmatch(room_id):
+        raise HTTPException(400, "room_id must be a room ID")
+    display_name = _optional_text(body, "display_name", _MAX_NAME_CHARS, strip=True) or None
+    bio = _optional_text(body, "bio", _MAX_BIO_CHARS, strip=False)
+    avatar_mxc, banner_mxc = _optional_mxc(body, "avatar_mxc"), _optional_mxc(body, "banner_mxc")
+    custom_id = custom_id.strip()
+
+    username, existing, _first, rejection = await _new_profile_username(request, sender=user, custom_id=custom_id)
+    if rejection is not None:
+        return _answer(False, rejection)
+    if existing is not None and existing.room_id:
+        return _answer(False, f"You already have {domains.handle(existing.username, at=False)}, in another room.")
+
+    config = request.app.state.config
+    synapse = request.app.state.synapse
+    bot = primary_bot(config)
+    if room_id:
+        used_as = await _room_already_bridged_as(request, room_id)
+        if used_as is not None:
+            return _answer(False, f"That room is already {used_as}, so it can't become your Profile Room.")
+        try:
+            member = await synapse.get_room_state(room_id, "m.room.member", bot, as_user_id=bot)
+        except SynapseError:
+            member = {}
+        if (member or {}).get("membership") == "ban":
+            return _answer(False, f"{bot} is banned from that room. Unban it first.")
+        try:
+            # Readable before joining only where the room lets the bot see its state.
+            await synapse.get_room_state(room_id, "m.room.encryption", as_user_id=bot)
+        except SynapseError:
+            pass
+        else:
+            return _answer(False, _ENCRYPTED_ROOM)
+    if dry_run:
+        return _answer(True, None)
+
+    global_profile = await profile_sync.read_global_profile(synapse, user) if sync else None
+    if sync and global_profile is None:
+        return _answer(False, "Couldn't read your Matrix profile right now. Try again in a moment.")
+    if sync:
+        desired: dict[str, Any] = {name: global_profile[name] for name in profile_sync.SYNCED_FIELDS}
+        if desired["display_name"] is None:
+            del desired["display_name"]
+    else:
+        desired = {
+            name: value for name, value in
+            (("display_name", display_name), ("avatar_mxc", avatar_mxc), ("banner_mxc", banner_mxc))
+            if value is not None
+        }
+    if bio is not None:
+        desired["topic"] = bio
+
+    try:
+        if not room_id:
+            return await _new_profile_in_new_room(request, user, username, custom_id, sync, global_profile, desired)
+        return await _new_profile_in_room(request, user, username, custom_id, room_id, sync, global_profile, desired)
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver rejected that action. Try again.") from exc
+
+
+async def _new_profile_in_new_room(
+    request: Request, user: str, username: str, custom_id: str, sync: bool,
+    global_profile: dict | None, desired: dict[str, Any],
+) -> JSONResponse:
+    ok, message = await _handle_create_profile(
+        request, sender=user, room_id="", custom_id=custom_id,
+        display_name_override=desired.get("display_name"), avatar_mxc_override=desired.get("avatar_mxc"),
+        topic_override=desired.get("topic"),
+    )
+    record = await request.app.state.repository.get_local_actor(username)
+    if not ok or record is None or not record.room_id:
+        return _answer(False, message or "Could not create your profile.")
+    # The bot made the room, so it has the power; only the banner is left.
+    result = profile_sync.ApplyResult(done={name for name in desired if name != "banner_mxc"})
+    if desired.get("banner_mxc"):
+        await _settle_record(request, username, record.room_id, {"banner_mxc": desired["banner_mxc"]})
+        result.merge(await profile_sync.apply_fields(
+            request.app, record.room_id, {"banner_mxc": desired["banner_mxc"]}, owner=user,
+        ))
+    else:
+        result.done.add("banner_mxc")
+    await _store_sync(request, username, record.room_id, sync=sync, global_profile=global_profile, desired=desired, result=result)
+    return _answer(True, message, result.needs_power)
+
+
+async def _new_profile_in_room(
+    request: Request, user: str, username: str, custom_id: str, room_id: str, sync: bool,
+    global_profile: dict | None, desired: dict[str, Any],
+) -> JSONResponse:
+    synapse = request.app.state.synapse
+    bot = primary_bot(request.app.state.config)
+    try:
+        await synapse.join_room(room_id, as_user_id=bot)
+    except SynapseError:
+        return _answer(False, f"I couldn't join that room. Invite {bot} to it first.")
+
+    async def refuse(message: str) -> JSONResponse:
+        # Leave again, unless the room is one the bridge uses for something.
+        if await _room_already_bridged_as(request, room_id) is None:
+            try:
+                await synapse.leave_room(room_id, as_user_id=bot)
+            except SynapseError:
+                logger.info("Could not leave %s again", room_id, exc_info=True)
+        return _answer(False, message)
+
+    problem = await _eligible_room_problem(request, user, room_id)
+    if problem is not None:
+        return await refuse(problem)
+    ok, message = await link_profile_room(
+        request, sender=user, room_id=room_id, custom_id=custom_id, notice_room="", fill_blank_name_avatar=False,
+    )
+    if not ok:
+        return await refuse(message)
+    await profile_sync.wait_for_sibling_grant(request.app, room_id, list(desired))
+    await _settle_record(request, username, room_id, desired)
+    result = await profile_sync.apply_fields(
+        request.app, room_id, desired, owner=user,
+        formatted_name=(global_profile or {}).get("formatted") if sync else None,
+    )
+    await _store_sync(request, username, room_id, sync=sync, global_profile=global_profile, desired=desired, result=result)
+    if result.not_allowed:
+        message += " Some of the profile wasn't set, as you may not change it in that room yourself."
+    return _answer(True, message, result.needs_power)
+
+
+@router.post("/widget/api/profile_sync_now")
+async def widget_profile_sync_now(request: Request) -> JSONResponse:
+    """Apply profile sync, and what the Create Profile form asked for but
+    couldn't be set yet, to the caller's Profile Room now (after the bot's
+    power was raised). ``room_id`` picks the Profile Room; without it, the
+    caller's Active identity's."""
+    user = _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    room_id = body.get("room_id") if isinstance(body, dict) else None
+    repository = request.app.state.repository
+    if room_id:
+        if not isinstance(room_id, str):
+            raise HTTPException(400, "room_id must be a string")
+        record = await repository.get_local_actor_by_room_id(room_id)
+    else:
+        record = await repository.get_local_actor_by_matrix_id(user)
+    if record is None or record.matrix_user_id != user or not record.room_id:
+        return _answer(False, "That isn't one of your Profile Rooms.")
+    try:
+        result = await profile_sync.sync_room(request.app, record.username, force=True, pending=True)
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver rejected that action. Try again.") from exc
+    return _answer(True, describe_sync_result(result), result.needs_power if result else None)
+
+
 @router.post("/widget/api/link_profile")
 async def widget_link_profile(request: Request) -> JSONResponse:
     body = await request.json()
@@ -2004,23 +2396,34 @@ async def put_prefs(request: Request) -> JSONResponse:
 _AVATAR_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
 
 
-@router.get("/widget/api/my_avatar")
-async def my_avatar(request: Request) -> Response:
-    """The user's Matrix avatar, for the page to show what their profile
-    would look like."""
+async def _profile_image(request: Request, field: str, what: str) -> Response:
     user = _session_user(request)
     synapse = request.app.state.synapse
     try:
-        mxc = str((await synapse.get_profile(user)).get("avatar_url") or "")
+        mxc = str((await synapse.get_profile(user)).get(field) or "")
         server, _, media_id = mxc.removeprefix("mxc://").partition("/")
         download = await synapse.download_media(server, media_id) if mxc.startswith("mxc://") and media_id and "/" not in media_id else None
     except SynapseError:
         download = None
     if download is None or download.content_type.split(";", 1)[0].strip().lower() not in _AVATAR_TYPES:
-        raise HTTPException(404, "No avatar")
+        raise HTTPException(404, f"No {what}")
     return Response(download.content, media_type=download.content_type, headers={
         "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
     })
+
+
+@router.get("/widget/api/my_avatar")
+async def my_avatar(request: Request) -> Response:
+    """The user's Matrix avatar, for the page to show what their profile
+    would look like."""
+    return await _profile_image(request, "avatar_url", "avatar")
+
+
+@router.get("/widget/api/my_banner")
+async def my_banner(request: Request) -> Response:
+    """The user's global Matrix banner (``profile_sync.BANNER_PROFILE_FIELD``),
+    like ``my_avatar``."""
+    return await _profile_image(request, profile_sync.BANNER_PROFILE_FIELD, "banner")
 
 
 @router.get("/widget/icon")

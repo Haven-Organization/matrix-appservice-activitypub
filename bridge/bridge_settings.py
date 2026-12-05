@@ -34,7 +34,7 @@ from typing import Any, Callable
 import httpx
 
 from bridge.additional_domains import AdditionalDomain
-from bridge.config import BridgeConfig
+from bridge.config import BridgeConfig, is_mxid
 from bridge.repository import ActorRepository
 
 logger = logging.getLogger(__name__)
@@ -185,10 +185,16 @@ def _enum_field(
 def _list_str_field(
     key: str, section: str, field_name: str, label: str, description: str,
     *, editable: bool = True, sensitive: bool = False, container: type = list,
+    check: Callable[[str], str | None] | None = None,
 ) -> BridgeSettingDefinition:
     def _parse(value: Any) -> Any:
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise SettingError(f'"{key}" must be a list of strings.')
+        if check is not None:
+            for item in value:
+                problem = check(item)
+                if problem is not None:
+                    raise SettingError(f'"{key}": {problem}')
         return container(value)
 
     return BridgeSettingDefinition(
@@ -198,6 +204,10 @@ def _list_str_field(
         serialize=lambda v: json.dumps(list(v)),
         deserialize=lambda raw: container(json.loads(raw)),
     )
+
+
+def _check_mxid(value: str) -> str | None:
+    return None if is_mxid(value) else f"{value!r} is not a Matrix user ID like @bot:example.org."
 
 
 # Ordered to roughly match bridge/config.py's own field order, grouped by section.
@@ -229,6 +239,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.world_readable_remote_rooms", "bridge", "world_readable_remote_rooms", "World-readable remote rooms", "Whether a Remote User Room gets history_visibility: world_readable, letting anyone on this homeserver preview it without joining."),
         _bool_field("bridge.third_party_access", "bridge", "third_party_access", "Third-party access", "Master on/off switch for letting any user on a different Matrix homeserver interact with this bridge at all. Who specifically is allowed is still governed by ;allow/;disallow grants."),
         _int_field("bridge.poll_default_duration_days", "bridge", "poll_default_duration_days", "Poll duration", "Days after creation used as a Matrix poll's synthesized endTime, since Mastodon-family servers refuse a poll with none.", minimum=1),
+        _int_field("bridge.profile_sync_interval_minutes", "bridge", "profile_sync_interval_minutes", "Profile sync interval (minutes)", "How often Profile Rooms with profile sync on are checked against their owner's global Matrix profile, which also catches banner changes. 0: no poll.", minimum=0),
         # -- bridge: security-sensitive, deliberately config.yaml-only --
         _list_str_field("bridge.admins", "bridge", "admins", "Admins", "Matrix user IDs always treated as bridge admins, regardless of real Synapse server-admin status. Config.yaml only: editing the admin list through the very feature it gates would be a privilege-escalation path.", editable=False),
         _bool_field("bridge.use_synapse_admin_api", "bridge", "use_synapse_admin_api", "Use Synapse Admin API", "Whether the bridge may call Synapse's own Admin API to check admin status and sweep a user's rooms. Config.yaml only, for the same reason as the admin list above.", editable=False),
@@ -268,6 +279,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _str_field("appservice.bot_localpart", "appservice", "bot_localpart", "Bot localpart", "The bridge bot's own localpart. Set once at deployment.", editable=False),
         _str_field("appservice.bot_display_name", "appservice", "bot_display_name", "Bot display name", "Display name pushed to the bot's own Matrix profile. Applied immediately on change (see bridge.ghosts.sync_bot_profile), not just at startup. Leave unset to not manage it -- unsetting never clears an existing name, it just stops updating it.", nullable=True),
         _str_field("appservice.bot_avatar_mxc", "appservice", "bot_avatar_mxc", "Bot avatar", "An mxc:// URI pushed to the bot's own Matrix profile. Same immediate-apply and \"never clears\" behavior as the display name above.", nullable=True),
+        _list_str_field("appservice.other_bot_users", "appservice", "other_bot_users", "Other bot users", "Sibling bridges' bots, by exact MXID. They count as other bridges' users, and one a Profile Room's owner invites gets the power to set that room's profile.", container=tuple, check=_check_mxid),
         # -- storage: config.yaml-only (backend choice + connection details) --
         _str_field("storage.backend", "storage", "backend", "Storage backend", "\"sqlite\" or \"postgresql\". Set once at deployment -- switching requires a real data migration.", editable=False),
         _str_field("storage.data_dir", "storage", "data_dir", "Data directory", "Where sqlite's own data file (and other on-disk state) lives.", editable=False),

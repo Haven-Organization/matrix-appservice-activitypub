@@ -194,7 +194,11 @@ Supported commands (sent as a plain Matrix message, tagging the bot):
                                   unstable prefix (``PROFILE_BANNER_STATE_TYPE``)
                                   until it's merged. Pushed to followers
                                   immediately, every time this is run.
-    <tag> help                   List these commands.
+    <tag> sync profile [on|off]   Show, or turn on or off, whether this
+                                  Profile Room's name, avatar and banner
+                                  follow its owner's global Matrix profile
+                                  (bridge.profile_sync). Owner or admin.
+    <tag> help                  List these commands.
 """
 
 from __future__ import annotations
@@ -318,6 +322,7 @@ from bridge.peertube import (
     resolve_language,
     video_media_url,
 )
+from bridge import profile_sync
 from bridge.mentions import resolve_pill_mentions, resolve_plaintext_mentions, resolve_plaintext_mxid_mentions
 from bridge.notifications import NOTIFICATIONS_ROOM_NAME as _NOTIFICATIONS_ROOM_NAME
 from bridge.notifications import ensure_bot_dm_invite, notification_actor_html, notify_user, welcome_new_user
@@ -410,7 +415,7 @@ _COMMAND_PREFIX = ";"
 _COMMAND_KEYWORDS = (
     r"unlink|unfollow|following|import|follow|link|delete|create|replace|rejoin|banner|"
     r"dm|chat|boost|repost|set|unblock|block|unmute|mute|backfill|widget|leave|help|"
-    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters"
+    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters|sync"
 )
 
 
@@ -656,8 +661,11 @@ def is_foreign_bridge_user(mxid: str, config) -> bool:
     exists to prevent, discovered via the sibling Bluesky bridge's own
     equivalent ``other_bridge_users`` setting for exactly this reason.
 
-    Empty ``bridge.other_bridge_users`` (the default) always returns
-    False with no per-message overhead."""
+    ``appservice.other_bot_users`` (exact MXIDs of sibling bridges' bots)
+    count too. Both empty (the default) always returns False with no
+    per-message overhead."""
+    if mxid in (getattr(config.appservice, "other_bot_users", None) or ()):
+        return True
     patterns = config.bridge.other_bridge_users
     if not patterns:
         return False
@@ -988,6 +996,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await _handle_unmute(request, sender=sender, room_id=room_id, handle=argument, content=content)
         elif subcommand == "banner":
             await _handle_banner(request, sender=sender, room_id=room_id, argument=argument)
+        elif subcommand == "sync" and (argument.lower() == "profile" or argument.lower().startswith("profile ")):
+            await _handle_sync_profile(request, sender=sender, room_id=room_id, argument=argument[len("profile"):].strip())
         elif subcommand == "posters":
             await _handle_posters(request, sender=sender, room_id=room_id, argument=argument)
         elif subcommand == "dm":
@@ -1271,6 +1281,11 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                 (
                     f"{_COMMAND_PREFIX}banner mxc://server/mediaid",
                     "Set your fediverse profile's banner image from already-uploaded Matrix media.",
+                ),
+                (
+                    f"{_COMMAND_PREFIX}sync profile [on|off]",
+                    "Run inside a Profile Room: show, or (its owner or a bridge admin) turn on or off, whether "
+                    "its name, avatar and banner follow the owner's global Matrix profile.",
                 ),
                 (
                     f"{_COMMAND_PREFIX}posters [add|remove @user:example.org]",
@@ -3361,6 +3376,58 @@ async def _handle_banner(request: Request, *, sender: str, room_id: str, argumen
     await push_profile_update(request, actor_record)
 
     await _notice(request, room_id, "Banner updated and pushed to your followers.")
+
+
+def describe_sync_result(result: "profile_sync.ApplyResult | None") -> str:
+    """One line on what a profile sync did, for a notice or the widget."""
+    if result is None or not (result.sent or result.needs_power or result.not_allowed or result.failed):
+        return "The room already matches."
+    parts = []
+    if result.sent:
+        labels = {"display_name": "name", "avatar_mxc": "avatar", "banner_mxc": "banner", "topic": "bio"}
+        parts.append("Updated the room's " + ", ".join(labels.get(name, name) for name in result.sent) + ".")
+    if result.needs_power:
+        parts.append(
+            "I need a higher power level in the room to set " + ", ".join(result.needs_power) + "."
+        )
+    if result.not_allowed:
+        parts.append("Skipped what the profile's owner may not change in the room themselves.")
+    if result.failed:
+        parts.append("Some of it couldn't be set right now; it will be tried again.")
+    return " ".join(parts) or "The room already matches."
+
+
+async def _handle_sync_profile(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """``;sync profile [on|off]``: whether this Profile Room's name, avatar
+    and banner follow its owner's global Matrix profile (``bridge.profile_sync``).
+    Anyone in the room may see it; its owner or a bridge admin may change it."""
+    repository = request.app.state.repository
+    record = await repository.get_local_actor_by_room_id(room_id) if room_id else None
+    if record is None:
+        await _notice(request, room_id, f'Run "{_COMMAND_PREFIX}sync profile" from inside a linked Profile Room.')
+        return
+    action = argument.strip().lower()
+    if action not in ("", "on", "off"):
+        await _notice(request, room_id, f'Usage: "{_COMMAND_PREFIX}sync profile [on|off]".')
+        return
+    state = await profile_sync.load_state(repository, record.username)
+    on = profile_sync.is_on(state, record)
+    if not action:
+        await _notice(
+            request, room_id,
+            f"Profile sync is {'on' if on else 'off'}: this room's name, avatar and banner "
+            + ("follow" if on else "don't follow")
+            + f' {record.matrix_user_id}\'s global Matrix profile. Change it with "{_COMMAND_PREFIX}sync profile on|off".',
+        )
+        return
+    if sender != record.matrix_user_id and not await _is_matrix_admin(request, sender):
+        await _notice(request, room_id, "Only the owner of this profile or a bridge admin can change profile sync.")
+        return
+    result = await profile_sync.set_sync(request.app, record, action == "on")
+    if action == "off":
+        await _notice(request, room_id, "Profile sync is off. The room keeps its current name, avatar and banner.")
+        return
+    await _notice(request, room_id, "Profile sync is on. " + describe_sync_result(result))
 
 
 async def _is_matrix_admin(request: Request, mxid: str) -> bool:
@@ -6291,8 +6358,95 @@ async def _check_reserved_or_colliding_username(
     return f"{username} is already a Matrix user's username on this homeserver."
 
 
+async def _new_profile_username(
+    request: Request, *, sender: str, custom_id: str
+) -> tuple[str, ActorRecord | None, bool, str | None]:
+    """The username a new profile of ``sender`` gets (``custom_id`` "" for
+    their default one), checked the way ``;create profile`` checks it:
+    returns ``(username, existing, is_first_identity_ever, error)``.
+    ``existing`` is ``sender``'s own identity of that name, if any (to
+    reattach); ``error`` is the refusal to show, with nothing else set.
+    Touches nothing."""
+    repository = request.app.state.repository
+    config = request.app.state.config
+
+    is_third_party_sender = not is_local_user(config, sender)
+    custom_id = custom_id.strip()
+    if custom_id and not config.bridge.custom_identities_enabled:
+        message = (
+            "Custom identity ids aren't enabled on this bridge -- an admin needs to turn on "
+            f'bridge.custom_identities_enabled first. Run "{_COMMAND_PREFIX}create profile" with no id '
+            "to link your Matrix username instead."
+        )
+        return "", None, False, message
+
+    existing_identities = await repository.list_local_actors_by_matrix_id(sender)
+    is_first_identity_ever = not existing_identities
+
+    if custom_id:
+        # Always on the sender's own domain (bridge.domains): "<id>" or
+        # "<id>@<that domain>", stored with the domain when it isn't the
+        # primary one.
+        own_domain = domains.user_domain(sender)
+        local, at, typed_domain = custom_id.lstrip("@").partition("@")
+        if at and typed_domain.lower().rstrip(".") != own_domain:
+            message = f"Your fediverse identities are always @{own_domain}."
+            return "", None, False, message
+        username = sanitize_localpart_component(local)
+        if not username:
+            message = f'Usage: "{_COMMAND_PREFIX}create profile <id>".'
+            return "", None, False, message
+        username = domains.stored(username, own_domain)
+    else:
+        # Bare form -- always the sender's default id, unaffected by
+        # custom_identities_enabled either way (see this function's own
+        # docstring). default_actor_username (bridge.shadow_identity) is
+        # the SAME rule a shadow identity for this sender would already
+        # have been minted under -- using anything else here would mean
+        # this reattach-by-username-match never finds it, which used to be
+        # exactly the bug that made third-party shadow-to-full graduation
+        # silently mint a second, independent identity instead of
+        # upgrading the existing one in place.
+        username = default_actor_username(sender, is_third_party=is_third_party_sender)
+
+    existing = next((identity for identity in existing_identities if identity.username == username), None)
+    if existing is None:
+        if custom_id:
+            # Bare-form usernames are exempt -- that's always the sender's
+            # OWN Matrix localpart (see this function's own docstring), so
+            # there's no impersonation question to ask in the first place.
+            rejection = await _check_reserved_or_colliding_username(
+                request, username, allow_own_localpart_for=sender,
+            )
+            if rejection is not None:
+                return "", None, False, rejection
+        # Channels/communities share this same global username namespace
+        # (see _handle_create_channel's identical check) -- a genuinely new
+        # identity must not collide with either.
+        if (
+            await repository.get_local_actor(username) is not None
+            or await repository.get_peertube_channel(username) is not None
+            or await repository.get_lemmy_community(username) is not None
+            or await repository.get_group(username) is not None
+        ):
+            message = f"{domains.handle(username, at=False)} is already taken."
+            return "", None, False, message
+        if not is_first_identity_ever and not await _is_matrix_admin(request, sender):
+            if len(existing_identities) >= config.bridge.max_identities_per_user:
+                message = (
+                    f"You already have {len(existing_identities)} identities, the maximum allowed "
+                    f'({config.bridge.max_identities_per_user}). Run "{_COMMAND_PREFIX}delete profile" '
+                    "to remove one first."
+                )
+                return "", None, False, message
+
+    return username, existing, is_first_identity_ever, None
+
+
 async def _handle_create_profile(
-    request: Request, *, sender: str, room_id: str, custom_id: str = ""
+    request: Request, *, sender: str, room_id: str, custom_id: str = "",
+    display_name_override: str | None = None, avatar_mxc_override: str | None = None,
+    topic_override: str | None = None,
 ) -> tuple[bool, str | None]:
     """Do everything ``link profile`` otherwise requires the user to have
     already set up manually themselves (their own room, with the bot
@@ -6327,60 +6481,29 @@ async def _handle_create_profile(
     notice either way, just also handed back directly so a caller that
     isn't a chat command (the widget's own "create identity" page, which
     has nowhere else to show it -- there's no room notice panel there)
-    can display it without needing to go read the room's timeline."""
+    can display it without needing to go read the room's timeline.
+
+    The ``*_override`` arguments (the widget's Create Profile form) give the
+    new room's name, avatar and topic instead of the Matrix profile's (and,
+    for the topic, a reattached identity's bio); None keeps the default."""
     repository = request.app.state.repository
     config = request.app.state.config
     synapse = request.app.state.synapse
     bot_mxid = _bot_mxid(config)
 
+    username, existing, is_first_identity_ever, rejection = await _new_profile_username(
+        request, sender=sender, custom_id=custom_id,
+    )
+    if rejection is not None:
+        await _notice(request, room_id, rejection)
+        return False, rejection
     is_third_party_sender = not is_local_user(config, sender)
-    custom_id = custom_id.strip()
-    if custom_id and not config.bridge.custom_identities_enabled:
-        message = (
-            "Custom identity ids aren't enabled on this bridge -- an admin needs to turn on "
-            f'bridge.custom_identities_enabled first. Run "{_COMMAND_PREFIX}create profile" with no id '
-            "to link your Matrix username instead."
-        )
-        await _notice(request, room_id, message)
-        return False, message
-
-    existing_identities = await repository.list_local_actors_by_matrix_id(sender)
-    is_first_identity_ever = not existing_identities
-
-    if custom_id:
-        # Always on the sender's own domain (bridge.domains): "<id>" or
-        # "<id>@<that domain>", stored with the domain when it isn't the
-        # primary one.
-        own_domain = domains.user_domain(sender)
-        local, at, typed_domain = custom_id.lstrip("@").partition("@")
-        if at and typed_domain.lower().rstrip(".") != own_domain:
-            message = f"Your fediverse identities are always @{own_domain}."
-            await _notice(request, room_id, message)
-            return False, message
-        username = sanitize_localpart_component(local)
-        if not username:
-            message = f'Usage: "{_COMMAND_PREFIX}create profile <id>".'
-            await _notice(request, room_id, message)
-            return False, message
-        username = domains.stored(username, own_domain)
-    else:
-        # Bare form -- always the sender's default id, unaffected by
-        # custom_identities_enabled either way (see this function's own
-        # docstring). default_actor_username (bridge.shadow_identity) is
-        # the SAME rule a shadow identity for this sender would already
-        # have been minted under -- using anything else here would mean
-        # this reattach-by-username-match never finds it, which used to be
-        # exactly the bug that made third-party shadow-to-full graduation
-        # silently mint a second, independent identity instead of
-        # upgrading the existing one in place.
-        username = default_actor_username(sender, is_third_party=is_third_party_sender)
 
     # An `existing` record with no room_id is a previously `unlink profile`d
     # identity, OR a shadow identity never graduated yet -- either way,
     # reattach the SAME actor (same keys, same username) to the freshly
     # created room instead of minting a new one; see _handle_link_profile's
     # identical reasoning.
-    existing = next((identity for identity in existing_identities if identity.username == username), None)
     if existing is not None and existing.room_id:
         # A full identity whose grant has since been demoted/banned/had its
         # homeserver removed keeps its Profile Room (never deleted), but
@@ -6396,46 +6519,13 @@ async def _handle_create_profile(
         await _reinvite_to_profile_and_space(request, sender=sender, room_id=room_id, actor_record=existing)
         return True, None
 
-    if existing is None:
-        if custom_id:
-            # Bare-form usernames are exempt -- that's always the sender's
-            # OWN Matrix localpart (see this function's own docstring), so
-            # there's no impersonation question to ask in the first place.
-            rejection = await _check_reserved_or_colliding_username(
-                request, username, allow_own_localpart_for=sender,
-            )
-            if rejection is not None:
-                await _notice(request, room_id, rejection)
-                return False, rejection
-        # Channels/communities share this same global username namespace
-        # (see _handle_create_channel's identical check) -- a genuinely new
-        # identity must not collide with either.
-        if (
-            await repository.get_local_actor(username) is not None
-            or await repository.get_peertube_channel(username) is not None
-            or await repository.get_lemmy_community(username) is not None
-            or await repository.get_group(username) is not None
-        ):
-            message = f"{domains.handle(username, at=False)} is already taken."
-            await _notice(request, room_id, message)
-            return False, message
-        if not is_first_identity_ever and not await _is_matrix_admin(request, sender):
-            if len(existing_identities) >= config.bridge.max_identities_per_user:
-                message = (
-                    f"You already have {len(existing_identities)} identities, the maximum allowed "
-                    f'({config.bridge.max_identities_per_user}). Run "{_COMMAND_PREFIX}delete profile" '
-                    "to remove one first."
-                )
-                await _notice(request, room_id, message)
-                return False, message
-
     try:
         profile = await synapse.get_profile(sender)
     except SynapseError:
         profile = {}
     matrix_display_name = profile.get("displayname")
-    matrix_avatar_mxc = profile.get("avatar_url")
-    display_name = matrix_display_name or domains.local_part(username)
+    matrix_avatar_mxc = avatar_mxc_override or profile.get("avatar_url")
+    display_name = display_name_override or matrix_display_name or domains.local_part(username)
     icon_url = None
     if matrix_avatar_mxc:
         try:
@@ -6453,7 +6543,9 @@ async def _handle_create_profile(
             # maybe_handle_topic_change), so it starts unset for a brand
             # new identity, or carries an existing bio over verbatim when
             # reattaching a previously `unlink profile`d one.
-            topic=existing.summary if existing is not None and existing.summary else None,
+            topic=(topic_override or None) if topic_override is not None else (
+                existing.summary if existing is not None and existing.summary else None
+            ),
             invite=[sender],
             avatar_mxc=matrix_avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
@@ -6485,7 +6577,10 @@ async def _handle_create_profile(
         return False, message
 
     if existing is not None:
-        record = dataclasses.replace(existing, room_id=new_room_id, display_name=display_name, icon_url=icon_url)
+        record = dataclasses.replace(
+            existing, room_id=new_room_id, display_name=display_name, icon_url=icon_url,
+            summary=existing.summary if topic_override is None else topic_override,
+        )
     else:
         private_key_pem, public_key_pem = generate_keypair()
         record = ActorRecord(
@@ -6496,6 +6591,7 @@ async def _handle_create_profile(
             private_key_pem=private_key_pem,
             display_name=display_name,
             icon_url=icon_url,
+            summary=topic_override or "",
             is_third_party=is_third_party_sender,
         )
     await repository.register_local_actor(record)
@@ -8614,33 +8710,40 @@ async def _handle_link_profile(request: Request, *, sender: str, room_id: str) -
 
 async def _execute_link_profile(request: Request, *, sender: str, room_id: str) -> None:
     """The actual linking, only ever reached via a confirmed
-    ``maybe_handle_link_profile_confirmation``. Redoes every gating check
-    from ``_handle_link_profile`` fresh -- see that function's own
-    docstring for why -- so it's just as safe to call this directly as it
-    would be to re-run the command from scratch. Same multi-identity
-    by-specific-username (not by-matrix_user_id) resolution and
-    ``bridge.max_identities_per_user`` check as ``_handle_link_profile`` --
-    see its own docstring."""
+    ``maybe_handle_link_profile_confirmation``. See ``link_profile_room``."""
+    await link_profile_room(request, sender=sender, room_id=room_id)
+
+
+async def link_profile_room(
+    request: Request, *, sender: str, room_id: str, custom_id: str = "", notice_room: str | None = None,
+    fill_blank_name_avatar: bool = True,
+) -> tuple[bool, str]:
+    """Link ``room_id`` as ``sender``'s Profile Room. Redoes every gating
+    check from ``_handle_link_profile`` fresh (see that function's own
+    docstring for why), so it's just as safe to call this directly as it
+    would be to re-run the command from scratch. The username is resolved
+    the way ``;create profile`` resolves it (``_new_profile_username``):
+    ``custom_id`` "" for ``sender``'s default one.
+
+    ``notice_room`` is where the notices go (``room_id`` by default; "" for
+    the widget's answer). ``fill_blank_name_avatar`` False leaves a room
+    without a name or avatar as it is (the widget sets them itself).
+    Returns ``(ok, message)``."""
     repository = request.app.state.repository
     config = request.app.state.config
     synapse = request.app.state.synapse
+    notice_room = room_id if notice_room is None else notice_room
+
+    async def refuse(message: str, html_message: str | None = None) -> tuple[bool, str]:
+        await _notice(request, notice_room, message, html_message=html_message)
+        return False, message
 
     is_third_party_sender = not is_local_user(config, sender)
-    username = default_actor_username(sender, is_third_party=is_third_party_sender)
-    existing = await repository.get_local_actor(username)
-    if existing is not None and existing.matrix_user_id != sender:
-        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
-        return
-    if existing is None and (
-        await repository.get_peertube_channel(username) is not None
-        or await repository.get_lemmy_community(username) is not None
-        or await repository.get_group(username) is not None
-    ):
-        await _notice(request, room_id, f"{domains.handle(username, at=False)} is already taken.")
-        return
+    username, existing, _first, rejection = await _new_profile_username(request, sender=sender, custom_id=custom_id)
+    if rejection is not None:
+        return await refuse(rejection)
     if existing is not None and existing.room_id:
-        await _notice(
-            request, room_id,
+        return await refuse(
             f"{sender} is already linked as {domains.handle(existing.username, at=False)} "
             f"(room {existing.room_id}).",
             html_message=(
@@ -8648,39 +8751,22 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
                 f"(room {room_pill_html(existing.room_id)})."
             ),
         )
-        return
-
-    if existing is None:
-        other_identities = await repository.list_local_actors_by_matrix_id(sender)
-        if other_identities and not await _is_matrix_admin(request, sender):
-            if len(other_identities) >= config.bridge.max_identities_per_user:
-                await _notice(
-                    request, room_id,
-                    f"You already have {len(other_identities)} identities, the maximum allowed "
-                    f'({config.bridge.max_identities_per_user}). Run "{_COMMAND_PREFIX}delete profile" '
-                    "to remove one first.",
-                )
-                return
 
     already_used_as = await _room_already_bridged_as(request, room_id)
     if already_used_as is not None:
-        await _notice(
-            request, room_id,
+        return await refuse(
             f"This room is already {already_used_as} -- it can't also become your Profile Room. "
             f'Run "{_COMMAND_PREFIX}create profile" instead for a fresh room of your own, or '
             f'"{_COMMAND_PREFIX}link profile" in a different room you actually control.',
         )
-        return
 
     if not await _sender_controls_room(request, room_id=room_id, sender=sender):
-        await _notice(
-            request, room_id,
+        return await refuse(
             f'"{_COMMAND_PREFIX}link profile" needs you to actually control this room -- high enough '
             "power to set its name/avatar yourself -- not just be a member of it. Give yourself (or "
             f'have an admin give you) a higher power level here, or run "{_COMMAND_PREFIX}create '
             'profile" instead for a fresh room the bot makes you the owner of.',
         )
-        return
 
     # An `existing` record with no room_id is a previously `unlink profile`d
     # identity -- reattach the SAME actor (same username, keys, followers,
@@ -8761,33 +8847,34 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
     # risk once rooms started being shared across bridges, not just a
     # single-bridge concern.
     room_styling_failed = False
-    try:
-        existing_name = ""
+    if fill_blank_name_avatar:
         try:
-            name_content = await synapse.get_room_state(room_id, "m.room.name", as_user_id=_bot_mxid(config))
-            existing_name = (name_content.get("name") or "").strip()
-        except SynapseError:
-            pass
-        if not existing_name:
-            # Named after the user, so it carries their formatted display
-            # name too (MSC4591) when they have one that matches.
-            formatted_body = None
-            if config.bridge.use_msc4589_formatted_displayname and matrix_display_name == display_name:
-                formatted_body = (profile.get(FORMATTED_DISPLAYNAME_FIELD) or {}).get("formatted_body")
-            await synapse.send_state_event(room_id, "m.room.name", "", room_name_content(display_name, formatted_body))
-
-        if matrix_avatar_mxc:
-            existing_avatar = ""
+            existing_name = ""
             try:
-                avatar_content = await synapse.get_room_state(room_id, "m.room.avatar", as_user_id=_bot_mxid(config))
-                existing_avatar = (avatar_content.get("url") or "").strip()
+                name_content = await synapse.get_room_state(room_id, "m.room.name", as_user_id=_bot_mxid(config))
+                existing_name = (name_content.get("name") or "").strip()
             except SynapseError:
                 pass
-            if not existing_avatar:
-                await synapse.send_state_event(room_id, "m.room.avatar", "", {"url": matrix_avatar_mxc})
-    except SynapseError:
-        logger.info("Could not set room name/avatar for %s's profile room", sender, exc_info=True)
-        room_styling_failed = True
+            if not existing_name:
+                # Named after the user, so it carries their formatted display
+                # name too (MSC4591) when they have one that matches.
+                formatted_body = None
+                if config.bridge.use_msc4589_formatted_displayname and matrix_display_name == display_name:
+                    formatted_body = (profile.get(FORMATTED_DISPLAYNAME_FIELD) or {}).get("formatted_body")
+                await synapse.send_state_event(room_id, "m.room.name", "", room_name_content(display_name, formatted_body))
+
+            if matrix_avatar_mxc:
+                existing_avatar = ""
+                try:
+                    avatar_content = await synapse.get_room_state(room_id, "m.room.avatar", as_user_id=_bot_mxid(config))
+                    existing_avatar = (avatar_content.get("url") or "").strip()
+                except SynapseError:
+                    pass
+                if not existing_avatar:
+                    await synapse.send_state_event(room_id, "m.room.avatar", "", {"url": matrix_avatar_mxc})
+        except SynapseError:
+            logger.info("Could not set room name/avatar for %s's profile room", sender, exc_info=True)
+            room_styling_failed = True
 
     # Same best-effort caveat as room name/avatar above -- an already-
     # existing room's power levels weren't set up by us at creation time
@@ -8806,7 +8893,8 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
             " (Couldn't automatically set this room's name/avatar -- give the bot a higher "
             "power level here if you'd like that to happen automatically.)"
         )
-    await _notice(request, room_id, message)
+    await _notice(request, notice_room, message)
+    return True, message
 
 
 async def maybe_handle_link_profile_confirmation(request: Request, event: dict) -> bool:

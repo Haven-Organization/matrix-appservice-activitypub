@@ -77,6 +77,9 @@ appservice:
   # upload an image with any Matrix client (or reuse one already on your
   # server) and copy its mxc:// URI from there.
   # bot_avatar_mxc: "mxc://bridge.example.org/SomeMediaId"
+  # Sibling bridges' bots sharing rooms with this one, by exact MXID. One a
+  # Profile Room's owner invites gets the power to set that room's profile.
+  # other_bot_users: ["@bluesky:example.org", "@nostr:example.org"]
 
 storage:
   # Directory for the bridge's own bookkeeping state (actor keypairs, sqlite

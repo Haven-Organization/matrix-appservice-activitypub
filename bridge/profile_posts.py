@@ -908,7 +908,7 @@ async def maybe_handle_room_avatar_change(request: Request, event: dict) -> bool
         return False
     content = event.get("content") or {}
     avatar_mxc = content.get("url")
-    if not isinstance(avatar_mxc, str) or not avatar_mxc:
+    if avatar_mxc is not None and not isinstance(avatar_mxc, str):
         return False
 
     room_id = event.get("room_id", "")
@@ -919,6 +919,14 @@ async def maybe_handle_room_avatar_change(request: Request, event: dict) -> bool
     actor_record = await repository.get_local_actor_by_room_id(room_id)
     if actor_record is None:
         return False  # not a linked Profile Room
+
+    if not avatar_mxc:
+        # Removed from the room (profile sync, or by hand): removed from the profile too.
+        if actor_record.icon_url is not None:
+            actor_record = dataclasses.replace(actor_record, icon_url=None)
+            await repository.register_local_actor(actor_record)
+            await push_profile_update(request, actor_record)
+        return True
 
     config = request.app.state.config
     try:
@@ -944,7 +952,7 @@ async def maybe_handle_room_banner_change(request: Request, event: dict) -> bool
         return False
     content = event.get("content") or {}
     banner_mxc = content.get("url")
-    if not isinstance(banner_mxc, str) or not banner_mxc:
+    if banner_mxc is not None and not isinstance(banner_mxc, str):
         return False
 
     room_id = event.get("room_id", "")
@@ -955,6 +963,14 @@ async def maybe_handle_room_banner_change(request: Request, event: dict) -> bool
     actor_record = await repository.get_local_actor_by_room_id(room_id)
     if actor_record is None:
         return False  # not a linked Profile Room
+
+    if not banner_mxc:
+        # Removed from the room (profile sync, or by hand): removed from the profile too.
+        if actor_record.banner_url is not None:
+            actor_record = dataclasses.replace(actor_record, banner_url=None)
+            await repository.register_local_actor(actor_record)
+            await push_profile_update(request, actor_record)
+        return True
 
     config = request.app.state.config
     try:
