@@ -113,7 +113,7 @@ from bridge.peertube import (
     get_video_index,
 )
 from bridge.synapse_client import SynapseError
-from bridge import widget_outsiders
+from bridge import widget_outsiders, widget_prefs
 from bridge.widget_answers import AnsweringRoute, asked_by, needs_room, room_in, rooms_of
 from bridge.widget_limits import limit
 from bridge.widget_page import PAGE as _PAGE
@@ -121,8 +121,11 @@ from bridge.widget_ui import API_MIN, API_VERSION, add_bundle_routes, font_respo
 
 logger = logging.getLogger(__name__)
 
-# Reading, and signing in to instances, is for anyone who may open the widget.
-_OPEN_TO_ALL = ("/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/direct_login/")
+# Reading, signing in to instances and keeping the browse list are for anyone
+# who may open the widget.
+_OPEN_TO_ALL = (
+    "/widget/api/session", "/widget/api/browse/", "/widget/api/known/", "/widget/api/direct_login/", "/widget/api/prefs",
+)
 # What a third party may do at shadow tier, as with the commands
 # (bridge.commands); anything not named here takes a full grant.
 _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
@@ -1954,6 +1957,40 @@ async def _set_preference(request: Request, keys: tuple[str, ...]) -> JSONRespon
         raise HTTPException(404, "You don't have a fediverse profile yet.")
     message = await apply_set(repository, active.username, "profile", key, "on" if body.get("value") else "off")
     return JSONResponse({"ok": True, "message": message})
+
+
+# -- kept for the user (bridge.widget_prefs) -----------------------------------
+#
+# In identity_settings, under the Matrix user ID as its username: that always
+# starts with "@", which no identity's username ever does, and nothing reads
+# that table but by an identity's username.
+
+_PREFS = frozenset(("instances",))  # the Browse instance list
+_PREFS_KEY = "widget_prefs"
+
+
+async def _kept_prefs(request: Request, user: str) -> dict[str, Any]:
+    if not user.startswith("@"):
+        raise HTTPException(400, "Not a Matrix user.")
+    return widget_prefs.load((await request.app.state.repository.get_identity_settings(user)).get(_PREFS_KEY))
+
+
+@router.get("/widget/api/prefs")
+async def get_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    return JSONResponse(widget_prefs.answer(await _kept_prefs(request, user), _PREFS))
+
+
+@router.put("/widget/api/prefs")
+async def put_prefs(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    stored = await widget_prefs.change(request, await _kept_prefs(request, user), _PREFS)
+    repository = request.app.state.repository
+    if stored is None:
+        await repository.clear_identity_setting(user, _PREFS_KEY)
+    else:
+        await repository.set_identity_setting(user, _PREFS_KEY, stored)
+    return JSONResponse({"ok": True})
 
 
 # -- icon ----------------------------------------------------------------------

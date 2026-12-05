@@ -804,7 +804,9 @@ class ActorRepository(Protocol):
         strings. Sparse: only a setting that differs from its code default
         (see ``bridge.identity_settings``) ever has a row here at all;
         everything else is the registry's own default, not stored. Typed
-        parsing happens in ``bridge.identity_settings``, not here."""
+        parsing happens in ``bridge.identity_settings``, not here. A
+        Matrix user ID (which starts with "@", as no identity's username
+        does) is the widget's row for that user (``bridge.widget_prefs``)."""
         ...
 
     async def set_identity_setting(self, username: str, key: str, value: str) -> None:

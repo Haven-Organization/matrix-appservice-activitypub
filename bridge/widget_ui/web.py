@@ -80,7 +80,7 @@ class WidgetCors:
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
         self._cors = CORSMiddleware(
-            app, allow_origins=["*"], allow_methods=["GET", "POST", "DELETE"],
+            app, allow_origins=["*"], allow_methods=["GET", "POST", "PUT", "DELETE"],
             allow_headers=["Authorization", "Content-Type"], max_age=86400,
         )
         self._files_cors = CORSMiddleware(app, allow_origins=["*"], allow_methods=["GET"], max_age=86400)

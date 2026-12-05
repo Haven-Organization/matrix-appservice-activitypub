@@ -337,7 +337,8 @@ _SCHEMA_STATEMENTS = [
     # PeerTubeChannelRecord's; the two share one global namespace (see
     # _handle_create_channel). Sparse: a row only exists when its value
     # differs from that key's code default: the absence of a row IS the
-    # default, not an unset state to distinguish.
+    # default, not an unset state to distinguish. A username starting with
+    # "@" is a Matrix user's widget row (bridge.widget_prefs).
     """
     CREATE TABLE IF NOT EXISTS identity_settings (
         username TEXT NOT NULL,

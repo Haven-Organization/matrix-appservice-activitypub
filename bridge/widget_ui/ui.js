@@ -812,12 +812,24 @@
 
   // A list of places to load from: the bridge's own (defaults(), read each
   // time), less those the user deleted, and the user's. Each can be off.
-  // addedKey keeps the user's as an array, stateKey the rest.
-  function sourceList(addedKey, stateKey, defaults) {
+  // addedKey keeps the user's as an array, stateKey the rest. With a
+  // syncName, the bridge keeps them for the user too (syncedPref).
+  function sourceList(addedKey, stateKey, defaults, syncName) {
     function strings(v) { return Array.isArray(v) ? v.filter((s) => typeof s === "string" && s) : []; }
     function added() { return strings(recall(addedKey)); }
     function state() { const s = recall(stateKey); return { removed: strings(s.removed), off: strings(s.off) }; }
     function without(all, one) { return all.filter((s) => s !== one); }
+    function keep(key, value) {
+      remember(key, value);
+      if (syncName) prefChanged(syncName);
+    }
+    if (syncName) {
+      syncedPref(syncName, () => ({ added: added(), removed: state().removed, off: state().off }), (v) => {
+        const kept = v && typeof v === "object" ? v : {};
+        remember(addedKey, strings(kept.added));
+        remember(stateKey, { removed: strings(kept.removed), off: strings(kept.off) });
+      }, (v) => !v.added.length && !v.removed.length && !v.off.length);
+    }
     function own() { const mine = defaults(); return added().filter((s) => !mine.includes(s)); }
     function all() {
       const gone = state().removed;
@@ -830,20 +842,84 @@
       enabled: () => { const off = state().off; return all().filter((s) => !off.includes(s)); },
       set(one, on) {
         const s = state();
-        remember(stateKey, { removed: s.removed, off: on ? without(s.off, one) : without(s.off, one).concat([one]) });
+        keep(stateKey, { removed: s.removed, off: on ? without(s.off, one) : without(s.off, one).concat([one]) });
       },
       add(one) {
         const s = state();
-        if (!defaults().includes(one) && !added().includes(one)) remember(addedKey, added().concat([one]));
-        remember(stateKey, { removed: without(s.removed, one), off: without(s.off, one) });
+        if (!defaults().includes(one) && !added().includes(one)) keep(addedKey, added().concat([one]));
+        keep(stateKey, { removed: without(s.removed, one), off: without(s.off, one) });
       },
       remove(one) {
         const s = state();
-        remember(addedKey, without(added(), one));
-        remember(stateKey, { removed: defaults().includes(one) ? without(s.removed, one).concat([one]) : s.removed, off: without(s.off, one) });
+        keep(addedKey, without(added(), one));
+        keep(stateKey, { removed: defaults().includes(one) ? without(s.removed, one).concat([one]) : s.removed, off: without(s.off, one) });
       },
-      reset() { remember(addedKey, []); remember(stateKey, {}); },
+      reset() { keep(addedKey, []); keep(stateKey, {}); },
     };
+  }
+
+  // -- kept on the bridge ---------------------------------------------------
+
+  // What the user would want wherever they open the page (the list of what
+  // they browse) is kept in this browser and, for them, on the bridge
+  // (/widget/api/prefs): another app or device opening the page has it too.
+  // Without a bridge, or before it has answered, this browser only.
+  const synced = { prefs: {}, api: null, turn: 0, changed: new Set(), timer: null };
+  // name: what the bridge keeps it as. read() is its value here, write(v)
+  // keeps the bridge's here, empty(v) is true of one not worth sending.
+  function syncedPref(name, read, write, empty) {
+    synced.prefs[name] = { read: read, write: write, empty: empty };
+  }
+  // Changed here: sent to the bridge in a moment, or once it has answered.
+  function prefChanged(name) {
+    synced.changed.add(name);
+    if (!synced.api) return;
+    clearTimeout(synced.timer);
+    synced.timer = setTimeout(sendPrefs, 400);
+  }
+  function sendPrefs() {
+    const call = synced.api;
+    if (!call) return;
+    const names = Array.from(synced.changed);
+    synced.changed.clear();
+    names.forEach((name) => {
+      call("/widget/api/prefs", { method: "PUT", body: { name: name, value: synced.prefs[name].read() } })
+        .catch((e) => console.warn("The bridge didn't keep " + name + ": " + e.message));
+    });
+  }
+  // Called by the page's start() once it knows whether there's a bridge:
+  // call is its api() then, else null. What the bridge has replaces what's
+  // here, and onchange(names) draws it; what only this browser has (a list
+  // from before) goes to the bridge. Anything changed while asking goes too.
+  async function syncPrefs(call, onchange) {
+    const turn = ++synced.turn;
+    synced.api = null;
+    synced.changed.clear();
+    clearTimeout(synced.timer);
+    if (!call) return;
+    let kept;
+    try {
+      kept = (await call("/widget/api/prefs")).prefs;
+    } catch (e) {
+      console.warn("Couldn't get what the bridge keeps: " + e.message);
+      return;
+    }
+    if (turn !== synced.turn || !kept || typeof kept !== "object") return;
+    const changed = [];
+    Object.keys(synced.prefs).forEach((name) => {
+      const p = synced.prefs[name];
+      if (synced.changed.has(name)) return;
+      if (kept[name] === undefined || kept[name] === null) {
+        if (!p.empty(p.read())) synced.changed.add(name);
+        return;
+      }
+      const before = JSON.stringify(p.read());
+      p.write(kept[name]);
+      if (JSON.stringify(p.read()) !== before) changed.push(name);
+    });
+    synced.api = call;
+    sendPrefs();
+    if (changed.length && onchange) onchange(changed);
   }
 
   // -- without a profile ----------------------------------------------------------------------------

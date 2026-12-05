@@ -26,7 +26,7 @@ from bridge.widget_limits import RateLimiter
 # look at what it costs or tells.
 _OPEN = frozenset((
     "/widget/api/context", "/widget/api/ping", "/widget/api/direct_login/start", "/widget/api/direct_login/code",
-    "/widget/api/my_avatar",
+    "/widget/api/my_avatar", "/widget/api/prefs",
 ))
 # Per minute, for all outsiders and for those of one homeserver: making up
 # users costs a homeserver nothing.
@@ -35,6 +35,8 @@ _SIGN_INS, _SIGN_INS_PER_SERVER = 60, 20
 _INSTANCE_SIGN_INS, _INSTANCE_SIGN_INS_PER_SERVER = 30, 10
 # Each is a download from their homeserver, through this one's.
 _AVATARS, _AVATARS_PER_SERVER = 120, 30
+# The list each keeps here (``bridge.widget_prefs``), read and written.
+_PREFS, _PREFS_PER_SERVER = 240, 30
 _AT_ONCE = 8
 MAX_SESSIONS = 5000
 
@@ -82,6 +84,8 @@ def check(request: Request, user: str) -> None:
         _spend(request, "instance sign-in", server, _INSTANCE_SIGN_INS, _INSTANCE_SIGN_INS_PER_SERVER)
     if path == "/widget/api/my_avatar":
         _spend(request, "avatar", server, _AVATARS, _AVATARS_PER_SERVER)
+    if path == "/widget/api/prefs":
+        _spend(request, "prefs", server, _PREFS, _PREFS_PER_SERVER)
     request.state.outsider_checked = True
 
 

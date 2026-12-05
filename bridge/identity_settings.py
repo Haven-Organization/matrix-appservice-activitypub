@@ -14,6 +14,10 @@ docstring on the shared global username namespace) and can each carry their
 own overrides. Storage is sparse: a row only ever exists for a setting that
 differs from its code default here; the registry's default IS the value for
 every identity that has never touched it, not something copied into a row.
+
+The same table also keeps the widget's per-Matrix-user browse list
+(``bridge.widget.get_prefs``), under the Matrix user ID, which no identity's
+username can be: nothing here ever sees those rows.
 """
 
 from __future__ import annotations

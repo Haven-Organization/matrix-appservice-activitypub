@@ -190,7 +190,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // Someone of another homeserver without a grant here: the bridge loads
   // nothing for them, so only these are asked of it.
   let outsider = false;
-  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|direct_login\/)/;
+  const FOR_OUTSIDERS = /^\/widget\/api\/(session|context|ping|my_avatar$|prefs$|direct_login\/)/;
 
   // Establishes (or re-establishes) this widget's own session with the
   // bridge backend -- the same OpenID handshake start() runs at launch,
@@ -806,14 +806,20 @@ PAGE = Page(build_page(r"""<!doctype html>
   let refreshHomeMenu = null; // and its menu, once ctx is there
 
   // -- Browse instance picker: homeserver + admin shortlist + the user's
-  // own remembered instances, persisted in localStorage (per-browser,
-  // never sent to or read from the server -- purely a per-viewer
-  // convenience, same category as sidebarCollapsed above). ----------------
+  // own remembered instances, kept in this browser and, for the user, on
+  // the bridge (syncPrefs), so they come along to any app or device. -------
 
   const BROWSE_INSTANCES_STORAGE_KEY = "fediverse-bridge-browse-instances";
 
   const instances = sourceList(BROWSE_INSTANCES_STORAGE_KEY, "fediverse-bridge-instance-state",
-    () => (known().default_timeline_domains || []).filter((d) => typeof d === "string" && d));
+    () => (known().default_timeline_domains || []).filter((d) => typeof d === "string" && d), "instances");
+  let refreshHomeList = null; // Home, after the list changed elsewhere
+  // The list as the bridge keeps it, drawn wherever it shows.
+  function instancesSynced() {
+    if (profileView || threadView || createIdentityView || channelView || communityView || groupView) return;
+    if (currentTab === "home") { if (homeState && refreshHomeList) refreshHomeList(); }
+    else if (currentTab === "settings") render();
+  }
   function normalizeDomain(raw) {
     return (raw || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   }
@@ -968,6 +974,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain, removed), state.domain || "", switchToDomain, "Instance");
     domainSelect.addEventListener("close", applyChanges);
     refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(state.domain, switchToDomain, removed));
+    refreshHomeList = () => {
+      instancesChanged = true;
+      refreshHomeMenu();
+      if (!document.querySelector(".dropdown-menu")) applyChanges();
+    };
     function setScope(value) {
       if (state.scope === value) return;
       restart({ scope: value });
@@ -3208,6 +3219,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       if (bridge.absent) outsider = true;
       signIn.ok();
+      syncPrefs(bridge.absent ? null : api, instancesSynced);
       if (refreshHome) refreshHome();
       await loadContext();
     } catch (e) {
