@@ -822,75 +822,17 @@ async def _welcome_to_profile_room(request: Request, *, room_id: str, joined_use
     repository = request.app.state.repository
     space_room_id = await repository.get_user_space(joined_user)
 
-    # Nested under its own top-level bullet -- these four are all facets of
-    # the same one idea ("this room IS your profile"), not separate tips,
-    # so grouping them under it reads clearer than four flat, unrelated-
-    # looking bullets would.
-    profile_points = [
-        "Anything you post here (that isn't a bot command) goes out as a post.",
-        "This room's avatar is your avatar.",
-        "This room's topic is your bio.",
-        'Use ";banner mxc://server/mediaid" to set your profile\'s banner image.',
-    ]
-    profile_points_html = [
-        "Anything you post here (that isn't a bot command) goes out as a post.",
-        "This room's avatar is your avatar.",
-        "This room's topic is your bio.",
-        "Use <code>;banner mxc://server/mediaid</code> to set your profile's banner image.",
-    ]
+    from bridge.notifications import NOTIFICATIONS_ROOM_NAME
+    from bridge.profile_welcome import Welcome, welcome_content
 
-    plain_bullets = [
-        "This room IS your Fediverse profile:\n" + "\n".join(f"  - {point}" for point in profile_points),
-        'Use ";follow @user@instance.org" to start following fediverse accounts.',
-        "I've also invited you to a \"Fediverse Notifications\" DM -- accept it to get notified there "
-        "of new followers, mentions, likes, and reposts (kept separate from this room so anyone else "
-        "you've invited in here can't see them).",
-    ]
-    html_bullets = [
-        "This room IS your Fediverse profile:<ul>"
-        + "".join(f"<li>{point}</li>" for point in profile_points_html)
-        + "</ul>",
-        "Use <code>;follow @user@instance.org</code> to start following fediverse accounts.",
-        "I've also invited you to a \"Fediverse Notifications\" DM -- accept it to get notified there "
-        "of new followers, mentions, likes, and reposts (kept separate from this room so anyone else "
-        "you've invited in here can't see them).",
-    ]
-    if space_room_id:
-        link = matrix_to_room_link(space_room_id)
-        plain_bullets.append(
-            f"Your Fediverse space ({link}) keeps this room and every account you follow together "
-            "automatically."
-        )
-        html_bullets.append(
-            # A matrix.to room link like this renders as a "pill" in most
-            # clients (Element included), which overrides whatever text is
-            # inside the <a> with the target room's OWN name ("Fediverse",
-            # per bridge.spaces.SPACE_NAME) -- so "space" has to sit outside
-            # the tag, or it gets silently swallowed by that override.
-            f'Your <a href="{html.escape(link)}">Fediverse</a> space keeps this room and every account '
-            "you follow together automatically."
-        )
-
-    plain_bullets.append(f'Use "{_COMMAND_PREFIX}help" to see everything else I can do.')
-    html_bullets.append(f"Use <code>{html.escape(_COMMAND_PREFIX)}help</code> to see everything else I can do.")
-
-    body = "Welcome to the fediverse!\n" + "\n".join(f"- {bullet}" for bullet in plain_bullets)
-    formatted_body = (
-        "<p><strong>Welcome to the fediverse!</strong></p><ul>"
-        + "".join(f"<li>{bullet}</li>" for bullet in html_bullets)
-        + "</ul>"
-    )
+    content = welcome_content(Welcome(
+        place="the fediverse", network="Fediverse", browse="other fediverse instances", prefix=_COMMAND_PREFIX,
+        follow_example="@user@example.org", import_example="<post link>",
+        notified="new followers, mentions, likes and reposts", notifications_name=NOTIFICATIONS_ROOM_NAME,
+        banner_command=True, space_name="Fediverse", space_link=matrix_to_room_link(space_room_id) if space_room_id else "",
+    ))
     try:
-        await request.app.state.synapse.send_message_event(
-            room_id,
-            {
-                "msgtype": "m.text",
-                "body": body,
-                "format": "org.matrix.custom.html",
-                "formatted_body": formatted_body,
-            },
-            as_user_id=bot_mxid,
-        )
+        await request.app.state.synapse.send_message_event(room_id, content, as_user_id=bot_mxid)
     except SynapseError:
         logger.info("Could not send welcome notice to %s", room_id, exc_info=True)
 

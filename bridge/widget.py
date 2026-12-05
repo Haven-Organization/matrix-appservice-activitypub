@@ -1681,6 +1681,15 @@ async def _new_profile_in_room(
         formatted_name=(global_profile or {}).get("formatted") if sync else None,
     )
     await _store_sync(request, username, room_id, sync=sync, global_profile=global_profile, desired=desired, result=result)
+    # Said in the room too, as the other bridges do when they adopt a room.
+    try:
+        await synapse.send_message_event(room_id, {
+            "msgtype": "m.notice",
+            "body": f"This is now the Profile Room of {domains.handle(username)}. "
+                    "What you post here is published on the fediverse.",
+        }, as_user_id=bot)
+    except SynapseError:
+        logger.info("Could not say in %s that it is now a Profile Room", room_id, exc_info=True)
     if result.not_allowed:
         message += " Some of the profile wasn't set, as you may not change it in that room yourself."
     return _answer(True, message, result.needs_power)
