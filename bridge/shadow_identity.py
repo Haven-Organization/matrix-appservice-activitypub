@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from bridge import domains
 from bridge.activitypub.urls import media_url
+from bridge.additional_domains import is_local_server
 from bridge.crypto import generate_keypair
 from bridge.ghosts import sanitize_localpart_component, third_party_username_from_mxid
 from bridge.identity_resolution import resolve_acting_identity
@@ -66,6 +67,31 @@ def homeserver_of(mxid: str) -> str:
     return mxid.split(":", 1)[1] if ":" in mxid else ""
 
 
+def is_local_homeserver(config, server_name: str) -> bool:
+    """Whether users of ``server_name`` are this bridge's own (first-party)
+    users: the homeserver's own server name, or another name of the same
+    homeserver (``bridge.additional_domains`` entries with
+    ``same_homeserver``). Without additional domains, exactly the old
+    ``server_name == config.synapse.server_name`` comparison."""
+    if server_name == config.synapse.server_name:
+        return True
+    return bool(getattr(config.bridge, "additional_domains", ())) and is_local_server(config, server_name)
+
+
+def is_local_user(config, mxid: str) -> bool:
+    """Whether ``mxid`` is one of this bridge's own (first-party) users
+    (``is_local_homeserver`` of its server name)."""
+    return is_local_homeserver(config, homeserver_of(mxid))
+
+
+def counts_as_third_party(config, record: ActorRecord) -> bool:
+    """``record.is_third_party``, except for an identity whose owner has
+    since become a local user (their server name was added as another
+    name of this homeserver): that one counts as first-party, without
+    rewriting the stored flag."""
+    return record.is_third_party and not is_local_user(config, record.matrix_user_id)
+
+
 def default_actor_username(mxid: str, *, is_third_party: bool) -> str:
     """The default AP ``username`` for ``mxid`` -- the SAME rule used both
     to mint a shadow identity (``ensure_shadow_actor`` below) and to decide
@@ -78,7 +104,8 @@ def default_actor_username(mxid: str, *, is_third_party: bool) -> str:
     use is spelled identically to whatever a shadow identity for the same
     ``mxid`` would already have been minted under.
 
-    First-party (this bridge's own homeserver): just the sanitized Matrix
+    First-party (this bridge's own homeserver, under any of its server
+    names, see ``is_local_homeserver``): just the sanitized Matrix
     localpart -- collisions are impossible within our own homeserver's
     namespace, which is already unique. Third-party: encodes BOTH
     localpart and origin homeserver domain
@@ -140,7 +167,7 @@ async def effective_identity_tier(request: "Request", record: ActorRecord) -> Li
         return "full"
     if not record.room_id:
         return "shadow"
-    if not record.is_third_party:
+    if not counts_as_third_party(config, record):
         return "full"
     if not config.bridge.third_party_access:
         return "shadow"
@@ -170,9 +197,9 @@ async def is_third_party_still_allowed(request: "Request", record: ActorRecord, 
     action is happening in, not wherever the identity was first minted;
     treat ``False`` the same as "no linked profile" (drop the action
     silently)."""
-    if not record.is_third_party:
-        return True
     config = request.app.state.config
+    if not counts_as_third_party(config, record):
+        return True
     if not config.bridge.third_party_access:
         return False
     repository = request.app.state.repository
@@ -244,7 +271,7 @@ async def ensure_shadow_actor(request: "Request", *, sender: str, room_id: str) 
     synapse = request.app.state.synapse
 
     homeserver = homeserver_of(sender)
-    is_third_party = homeserver != config.synapse.server_name
+    is_third_party = not is_local_homeserver(config, homeserver)
     if is_third_party:
         if not config.bridge.third_party_access:
             return ShadowResolution(None, False)
@@ -323,7 +350,7 @@ async def shadow_created_notice(request: "Request", record: ActorRecord) -> str:
         f"I've created a shadow fediverse identity for you: {domains.handle(record.username)}. "
         "It mirrors your Matrix display name/avatar automatically, and has no profile of its own yet. "
     )
-    if record.is_third_party:
+    if counts_as_third_party(config, record):
         tier = await resolve_third_party_tier(
             request.app.state.repository,
             mxid=record.matrix_user_id,

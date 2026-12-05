@@ -34,6 +34,7 @@ from fastapi import FastAPI
 from bridge import domains
 from bridge.activitypub.urls import media_url
 from bridge.note_mirroring import push_profile_update
+from bridge.shadow_identity import counts_as_third_party
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,10 @@ async def sync_all_third_party_profiles(app: FastAPI) -> None:
 
     for record in await repository.list_shadow_tier_actors():
         if record.matrix_user_id == bot_mxid:
+            continue
+        # A Profile Room identity whose owner is now a local user (another
+        # server name of this homeserver) is a full one, never mirrored.
+        if record.room_id and not counts_as_third_party(config, record):
             continue
         try:
             profile = await synapse.get_profile(record.matrix_user_id)

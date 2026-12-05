@@ -259,6 +259,8 @@ from bridge.shadow_identity import (
     has_full_profile,
     ensure_shadow_actor,
     homeserver_of,
+    is_local_homeserver,
+    is_local_user,
     is_third_party_still_allowed,
     shadow_created_notice,
 )
@@ -792,7 +794,7 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         # bridge.shadow_identity.resolve_third_party_tier/effective_identity_tier.
         repository = request.app.state.repository
         sender_server = homeserver_of(sender)
-        is_third_party_sender = sender_server != config.synapse.server_name
+        is_third_party_sender = not is_local_homeserver(config, sender_server)
         is_delete_profile_command = subcommand == "delete" and (
             argument.lower() == "profile" or argument.lower().startswith("profile ")
         )
@@ -6331,7 +6333,7 @@ async def _handle_create_profile(
     synapse = request.app.state.synapse
     bot_mxid = _bot_mxid(config)
 
-    is_third_party_sender = homeserver_of(sender) != config.synapse.server_name
+    is_third_party_sender = not is_local_user(config, sender)
     custom_id = custom_id.strip()
     if custom_id and not config.bridge.custom_identities_enabled:
         message = (
@@ -8511,7 +8513,7 @@ async def _handle_link_profile(request: Request, *, sender: str, room_id: str) -
     repository = request.app.state.repository
     config = request.app.state.config
 
-    is_third_party_sender = homeserver_of(sender) != config.synapse.server_name
+    is_third_party_sender = not is_local_user(config, sender)
     username = default_actor_username(sender, is_third_party=is_third_party_sender)
     existing = await repository.get_local_actor(username)
     if existing is not None and existing.matrix_user_id != sender:
@@ -8623,7 +8625,7 @@ async def _execute_link_profile(request: Request, *, sender: str, room_id: str) 
     config = request.app.state.config
     synapse = request.app.state.synapse
 
-    is_third_party_sender = homeserver_of(sender) != config.synapse.server_name
+    is_third_party_sender = not is_local_user(config, sender)
     username = default_actor_username(sender, is_third_party=is_third_party_sender)
     existing = await repository.get_local_actor(username)
     if existing is not None and existing.matrix_user_id != sender:

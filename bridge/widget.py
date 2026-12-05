@@ -103,7 +103,10 @@ from bridge.commands import (
 from bridge.identity_settings import GENERAL_KEYS, NOTIFICATION_KEYS, apply_set, get_effective_settings
 from bridge.identity_settings import known_settings as known_identity_settings
 from bridge.notifications import notification_preference
-from bridge.shadow_identity import default_actor_username, effective_identity_tier, homeserver_of, resolve_third_party_tier
+from bridge.shadow_identity import (
+    counts_as_third_party, default_actor_username, effective_identity_tier, homeserver_of, is_local_homeserver, is_local_user,
+    resolve_third_party_tier,
+)
 from bridge.spaces import get_guild_invite_code, replace_user_space
 from bridge.peertube import (
     COMMON_LANGUAGES,
@@ -159,7 +162,7 @@ async def require_grant(request: Request) -> None:
         return  # refused by the route itself
     user, config = entry[0], request.app.state.config
     # Taking an identity down is always up to its owner.
-    if homeserver_of(user) == config.synapse.server_name or path == "/widget/api/delete_profile":
+    if is_local_user(config, user) or path == "/widget/api/delete_profile":
         return
     tier = await _tier(request, user)
     if tier is None:
@@ -267,9 +270,11 @@ async def widget_session(request: Request) -> JSONResponse:
 
     config = request.app.state.config
     outsider = False
-    if matrix_server_name == config.synapse.server_name:
+    # Any of the homeserver's own server names is verified by the homeserver
+    # itself, and the user it vouches for has to be one of its own.
+    if is_local_homeserver(config, str(matrix_server_name)):
         matrix_user_id = await request.app.state.synapse.verify_openid_token(access_token)
-        if matrix_user_id is None or homeserver_of(matrix_user_id) != config.synapse.server_name:
+        if matrix_user_id is None or not is_local_user(config, matrix_user_id):
             raise HTTPException(403, "Could not verify your identity with the homeserver.")
     elif config.bridge.widget_other_homeservers:
         matrix_user_id = await widget_outsiders.verify(request, matrix_server_name, access_token)
@@ -290,7 +295,7 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     include a profile) or "none"."""
     config = request.app.state.config
     server = homeserver_of(user)
-    third_party = server != config.synapse.server_name
+    third_party = not is_local_homeserver(config, server)
     access = "eligible"
     if third_party:
         tier = await _tier(request, user)
@@ -902,7 +907,7 @@ async def widget_admin_identities(request: Request) -> JSONResponse:
             "owner_matrix_id": a.matrix_user_id,
             "room_id": a.room_id,
             "tier": await effective_identity_tier(request, a),
-            "is_third_party": a.is_third_party,
+            "is_third_party": counts_as_third_party(request.app.state.config, a),
         })
     for kind, records in (("channel", channels), ("community", communities), ("group", groups)):
         for r in records:

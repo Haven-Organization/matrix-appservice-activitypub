@@ -834,7 +834,7 @@ class SynapseClient:
         (well-known/SRV) against ``matrix_server_name`` -- this only ever
         verifies tokens for THIS homeserver's own users (see
         ``bridge.widget``'s caller, which checks ``matrix_server_name``
-        equals our own ``server_name`` before ever calling this), and a
+        is one of our own server names before ever calling this), and a
         typical single-process Synapse serves both the client-server and
         federation APIs off the same listener/port, so hitting our own
         already-configured ``base_url`` reaches it directly with no

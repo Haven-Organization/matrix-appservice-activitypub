@@ -26,6 +26,10 @@ bridge:
   #     # It welcomes this domain's users and owns their Notifications rooms.
   #     as_token: "replace_me"
   #     hs_token: "replace_me"
+  #     # Whether matrix_server_name is another name of this same homeserver,
+  #     # so its users are local users here, needing no grant. Default: true
+  #     # with as_token/hs_token, else false.
+  #     same_homeserver: true
 
   # Host/port the bridge's own HTTP server binds to.
   listen_host: 127.0.0.1

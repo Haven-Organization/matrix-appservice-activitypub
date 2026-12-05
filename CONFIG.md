@@ -219,7 +219,7 @@ Lets users of other homeservers sign in to the widget. Their homeserver is asked
 
 **Default:** none
 
-A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). Those users' identities are `@name@<that domain>`, at `<public_base_url>/actor/<name>`, and names are separate per domain: `@alice@example.org` and `@alice@example.com` are two identities. Who may have one is unchanged: users of another homeserver need a grant, which may also put their new identities on one of these domains (see [`;allow`](COMMANDS.md#allow-mxidhomeserverroom-value-fullshadow)). That address answers webfinger, nodeinfo, the shared inbox, media and its own actors' URLs, plus the widget; anything else there answers 404, and no actor is ever reachable under another domain's address. Point those paths at this bridge with the `Host` header kept. The bridge's Matrix side (bot, ghosts, rooms) stays as it is. Set in config.yaml only.
+A list of more domains this bridge serves, each at its own address (`public_base_url`, https and no path) and for the users of one homeserver (`matrix_server_name`, by default the same as `domain`). Those users' identities are `@name@<that domain>`, at `<public_base_url>/actor/<name>`, and names are separate per domain: `@alice@example.org` and `@alice@example.com` are two identities. Who may have one: users of a `matrix_server_name` that is another name of this same homeserver are local users (see `same_homeserver` below), and users of any other homeserver need a grant, which may also put their new identities on one of these domains (see [`;allow`](COMMANDS.md#allow-mxidhomeserverroom-value-fullshadow)). That address answers webfinger, nodeinfo, the shared inbox, media and its own actors' URLs, plus the widget; anything else there answers 404, and no actor is ever reachable under another domain's address. Point those paths at this bridge with the `Host` header kept. The bridge's Matrix side (bot, ghosts, rooms) stays as it is. Set in config.yaml only.
 
 ```yaml
   additional_domains:
@@ -228,9 +228,13 @@ A list of more domains this bridge serves, each at its own address (`public_base
       # Optional: the domain's own bot (see below).
       as_token: "replace_me"
       hs_token: "replace_me"
+      # Optional: another name of this same homeserver (see below).
+      same_homeserver: true
 ```
 
 `as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. A room it is invited to by one of its domain's users becomes its room unless the primary bot is in it too; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot. Notifications rooms made before the bot was set up stay the primary bot's.
+
+`same_homeserver` says `matrix_server_name` is another name of the bridge's own homeserver (one homeserver serving several server names), so its users are local users exactly like the primary server's: no grant needed, and their identities get their plain name on this domain. It defaults to true for an entry with `as_token`/`hs_token` and false otherwise; set it to false for a separate homeserver whose users should stay third parties.
 
 ---
 

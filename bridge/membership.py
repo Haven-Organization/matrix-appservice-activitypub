@@ -96,7 +96,7 @@ from bridge.commands import (
 from bridge.domain_bots import domain_bot_for_user, is_domain_bot, is_own_bot, primary_bot, primary_is_joined
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.matrix_links import matrix_to_room_link
-from bridge.shadow_identity import resolve_third_party_tier
+from bridge.shadow_identity import is_local_homeserver, resolve_third_party_tier
 from bridge.note_mirroring import (
     resolve_actor_matrix_identity,
     resolve_old_ghost_room_owner,
@@ -300,7 +300,10 @@ def _is_fresh_dm_invite(
         # client) would otherwise pass the same-homeserver check below and
         # be mistaken for a genuine human starting a Matrix-native DM.
         return False
-    return inviter.split(":", 1)[1] == (server_name or config.synapse.server_name)
+    inviter_server = inviter.split(":", 1)[1]
+    # A domain bot's DM is for its own server name's users (already checked
+    # by its caller); the primary bot's for users of any local server name.
+    return inviter_server == server_name if server_name else is_local_homeserver(config, inviter_server)
 
 
 async def _welcome_dm_invite(request: Request, *, room_id: str, inviter: str) -> None:
@@ -451,7 +454,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
 
     repository = request.app.state.repository
     knocker_server = knocker.partition(":")[2]
-    if knocker_server != config.synapse.server_name and not config.bridge.accept_federated_knocks:
+    if not is_local_homeserver(config, knocker_server) and not config.bridge.accept_federated_knocks:
         # A knocker from ANOTHER homeserver: mirrored posts are public
         # fediverse content, but who gets auto-admitted into this server's
         # rooms is this server's call -- so federated knocks are ignored
