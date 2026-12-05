@@ -45,6 +45,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Set MSC4501 relates_to (`bridge.set_msc4501_relates_to`)](#bridge-set_msc4501_relates_to)
     - [MSC4501 content_inline for reposts (`bridge.use_msc4501_content_inline`)](#bridge-use_msc4501_content_inline)
     - [Quote-post import policy (`bridge.quote_import_policy`)](#bridge-quote_import_policy)
+    - [Repost reaction grace (`bridge.repost_reaction_grace_seconds`)](#bridge-repost_reaction_grace_seconds)
     - [MSC4501 post event type (`bridge.use_msc4501_post_event_type`)](#bridge-use_msc4501_post_event_type)
     - [MSC4144 per-message profiles (`bridge.msc4144_per_message_profiles`)](#bridge-msc4144_per_message_profiles)
     - [MSC4589 formatted displaynames (`bridge.use_msc4589_formatted_displayname`)](#bridge-use_msc4589_formatted_displayname)
@@ -378,6 +379,16 @@ Whether an untracked quote-post's TARGET gets imported into its own Remote User 
 - `never`: read-only preview only, `relates_to` stays unset.
 
 A quote is often adversarial ("quote-dunking"), so `always` means provisioning a room for a total stranger purely because someone followed here quoted them.
+
+---
+
+<a id="bridge-repost_reaction_grace_seconds"></a>
+
+#### Repost reaction grace (`bridge.repost_reaction_grace_seconds`)
+
+**Default:** `3`. Between `0` and `10`.
+
+An MSC4501 client reposting or quoting a post sends two events: a 🔁 reaction on the original and a repost or quote record in your Profile Room. A 🔁 reaction's repost waits this many seconds and goes out only if no record for the same post arrived meanwhile, so the act is published once: a plain repost as one boost, a quote as the quote alone. `0` publishes a 🔁 reaction's repost at once, as clients without MSC4501 expect.
 
 ---
 

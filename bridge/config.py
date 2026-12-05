@@ -171,6 +171,10 @@ class BridgeSection:
     #   - "never": the old read-only behavior -- fetch a preview over AP,
     #     never mirror the quoted post, relates_to stays unset.
     quote_import_policy: str = "known"
+    # How long (seconds, 0 to 10) a 🔁 reaction's repost waits for the repost
+    # or quote record an MSC4501 client sends with it, so one act goes out
+    # once. 0 publishes the reaction's repost at once.
+    repost_reaction_grace_seconds: float = 3.0
     # Whether to mirror a remote fediverse account's posts (their own new
     # posts, replies, and reposts -- never DMs/Chats, which aren't "posts")
     # using org.matrix.msc4501.social.post as the event TYPE, instead of
@@ -697,6 +701,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         set_msc4501_relates_to=bool(bridge_raw.get("set_msc4501_relates_to", True)),
         use_msc4501_content_inline=bool(bridge_raw.get("use_msc4501_content_inline", True)),
         quote_import_policy=quote_import_policy,
+        repost_reaction_grace_seconds=min(max(float(bridge_raw.get("repost_reaction_grace_seconds", 3.0)), 0.0), 10.0),
         use_msc4501_post_event_type=bool(bridge_raw.get("use_msc4501_post_event_type", False)),
         ghost_room_join_rule=ghost_room_join_rule,
         local_profile_room_join_rule=local_profile_room_join_rule,

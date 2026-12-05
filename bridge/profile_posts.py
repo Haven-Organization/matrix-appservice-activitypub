@@ -36,7 +36,6 @@ import asyncio
 import dataclasses
 import html
 import logging
-import re
 import uuid
 from datetime import datetime, timezone
 
@@ -67,13 +66,26 @@ from bridge.mentions import resolve_pill_mentions, resolve_plaintext_mentions, r
 from bridge.note_mirroring import (
     PER_MESSAGE_PROFILE_FIELD,
     PROFILE_BANNER_STATE_TYPE,
-    SOCIAL_REL_TYPE_REPLY,
     SOCIAL_REL_TYPE_REPOST,
     SOCIAL_RELATES_TO_FIELD,
     build_repost_note_content,
     deliver_to_actor_or_followers,
     push_profile_update,
-    sibling_repost_caption,
+)
+from bridge.msc4501_records import (
+    ACT_BOOST,
+    ACT_PLAIN_RECORD,
+    ACT_QUOTE,
+    RECORD_NONE,
+    RECORD_PLAIN,
+    RECORD_QUOTE,
+    RECORD_REPLY,
+    Msc4501Record,
+    claim_reply_copy,
+    classify_msc4501_record,
+    msc4501_render_content,
+    note_repost_act,
+    repost_already_published,
 )
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
@@ -81,16 +93,6 @@ from bridge.domain_bots import is_own_bot
 
 logger = logging.getLogger(__name__)
 
-# Matches a body that's ENTIRELY a matrix.to permalink or a matrix: URI
-# (MSC2312) and nothing else -- per MSC4501, a repost with no added
-# caption (i.e. a plain repost/boost) always has its body reduced to just
-# this, with the real content living in org.matrix.msc4501.social.relates_to
-# instead. A genuine caption (real added commentary) fails this match, so
-# _maybe_suppress_msc4501_repost_record's caller only ever treats a
-# caption-less repost this way -- one WITH a caption falls through to the
-# ordinary post path, same as ";repost" already does for the outbound
-# direction.
-_BARE_MATRIX_LINK_BODY_RE = re.compile(r"^(https://matrix\.to/#/\S+|matrix:\S+)$")
 
 
 async def _maybe_repost_forwarded_post(
@@ -162,14 +164,16 @@ async def _maybe_repost_forwarded_post(
 
 
 async def _maybe_suppress_msc4501_repost_record(
-    request: Request, *, relates_to: dict, body: str, reposter_matrix_user_id: str,
+    request: Request, *, relates_to: dict, reposter_matrix_user_id: str,
 ) -> bool:
     """Recognizes -- and consumes, WITHOUT itself reposting anything -- the
     ``org.matrix.msc4501.social.relates_to`` record an MSC4501-aware client
     (e.g. Haven) posts into the reposter's own Profile Room for a
     caption-less repost (a "boost" in Mastodon's terms): ``rel_type:
-    "org.matrix.msc4501.social.repost"`` with the body reduced to nothing
-    but a matrix.to/matrix: permalink, per the spec's own convention.
+    "org.matrix.msc4501.social.repost"`` read as a plain repost by
+    ``bridge.msc4501_records.classify_msc4501_record`` (``content_inline``,
+    empty ``social.body``, or, on older events, a body reduced to nothing
+    but a matrix.to/matrix: permalink).
 
     Per MSC4501, a caption-less repost is the 🔁 reaction on the original
     post TOGETHER WITH this record -- two Matrix events for one logical
@@ -199,13 +203,15 @@ async def _maybe_suppress_msc4501_repost_record(
     otherwise), but handled by ``_maybe_handle_msc4501_quote_post``
     instead, which -- unlike this function -- DOES itself federate
     something (a ``Create``/``quote_uri``, not an ``Announce``) -- the
-    caller only invokes THIS function once the body's already been
-    confirmed to be nothing but a bare link (see
-    ``_BARE_MATRIX_LINK_BODY_RE``), which is what keeps this from
-    misfiring on a captioned one."""
+    caller only invokes THIS function for a record classified as plain.
+
+    Also marks the act for ``bridge.msc4501_records.hold_reaction_repost``:
+    the paired 🔁 reaction, held or still to come, is what publishes this
+    one boost."""
     reposted_event_id = relates_to.get("event_id")
-    if not reposted_event_id or not _BARE_MATRIX_LINK_BODY_RE.match(body):
+    if not reposted_event_id:
         return False
+    note_repost_act(reposter_matrix_user_id, reposted_event_id, ACT_PLAIN_RECORD)
     await note_msc4501_native_repost(
         request, reposter_matrix_user_id=reposter_matrix_user_id, reposted_event_id=reposted_event_id,
     )
@@ -213,7 +219,8 @@ async def _maybe_suppress_msc4501_repost_record(
 
 
 async def _maybe_handle_msc4501_quote_post(
-    request: Request, *, relates_to: dict, body: str, content: dict, actor_record, room_id: str, matrix_event_id: str,
+    request: Request, *, relates_to: dict, record: Msc4501Record, content: dict, actor_record, room_id: str,
+    matrix_event_id: str, reposter_matrix_user_id: str,
 ) -> bool:
     """Recognizes -- and itself fully federates -- the
     ``org.matrix.msc4501.social.relates_to`` record an MSC4501-aware client
@@ -242,11 +249,16 @@ async def _maybe_handle_msc4501_quote_post(
     visible record in the room, so it's recorded directly against this
     Note instead of a second synthetic one.
 
+    The caption is ``record``'s (see ``bridge.msc4501_records``), never
+    the event's ``body``, which carries a header, the quoted lines and a
+    permalink for clients without MSC4501 support. The event's own media,
+    if any, is the quoter's attachment (a media-only quote has no caption
+    at all).
+
     Also tells ``send_repost`` (via ``note_msc4501_native_repost``,
-    ``is_quote=True``) that this repost is now fully handled, so its own
-    Announce doesn't ALSO fire -- see that function's own docstring,
-    including the residual arrival-order race if the reaction happens to
-    land first."""
+    ``is_quote=True``) and the held 🔁 reaction (see
+    ``bridge.msc4501_records.hold_reaction_repost``) that this repost is
+    now fully handled, so no Announce ALSO fires for it."""
     reposted_event_id = relates_to.get("event_id")
     if not reposted_event_id:
         return False
@@ -262,7 +274,13 @@ async def _maybe_handle_msc4501_quote_post(
     target_author_actor_id = parent.reposted_author_actor_id or parent.author_actor_id
     own_actor_id = actor_url(base, actor_record.username)
 
-    caption, mention_tags, mention_cc = await resolve_pill_mentions(request, body, content)
+    note_repost_act(reposter_matrix_user_id, reposted_event_id, ACT_QUOTE)
+    caption_content = msc4501_render_content(content, relates_to)
+    caption = record.caption
+    mention_tags: list[dict] = []
+    mention_cc: list[str] = []
+    if caption:
+        caption, mention_tags, mention_cc = await resolve_pill_mentions(request, caption, caption_content)
     already_tagged = {tag["name"].lstrip("@").lower() for tag in mention_tags if tag.get("name")}
     plaintext_tags, plaintext_cc = await resolve_plaintext_mentions(request, caption, already_tagged=already_tagged)
     mention_tags += plaintext_tags
@@ -272,7 +290,12 @@ async def _maybe_handle_msc4501_quote_post(
     mention_tags += mxid_tags
     mention_cc += mxid_cc
     mention_links = {tag["name"]: tag["href"] for tag in mention_tags if tag.get("name") and tag.get("href")}
-    emoji_tags = await extract_outbound_emoji_tags(repository, base, content.get("formatted_body"))
+    emoji_tags = await extract_outbound_emoji_tags(repository, base, record.caption_html)
+    attachment = (
+        build_ap_attachment(domains.base_of(actor_record.username, base), content) if record.own_media else None
+    )
+    if attachment is not None:
+        await repository.mark_media_published(content["url"])
 
     note_id = f"{own_actor_id}/notes/{uuid.uuid4().hex}"
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -283,6 +306,7 @@ async def _maybe_handle_msc4501_quote_post(
         published=published,
         to=[AS_PUBLIC],
         cc=[followers_url(base, actor_record.username), target_author_actor_id, *mention_cc],
+        attachment=[attachment] if attachment else [],
         tag=mention_tags + emoji_tags,
         quote_uri=target_object_id,
     )
@@ -327,14 +351,15 @@ async def _maybe_handle_msc4501_quote_post(
         )
 
     await note_msc4501_native_repost(
-        request, reposter_matrix_user_id=actor_record.matrix_user_id, reposted_event_id=reposted_event_id,
+        request, reposter_matrix_user_id=reposter_matrix_user_id, reposted_event_id=reposted_event_id,
         is_quote=True,
     )
     return True
 
 
 async def _maybe_handle_sibling_bridge_reply(
-    request: Request, *, relates_to: dict, body: str, actor_record, room_id: str, matrix_event_id: str,
+    request: Request, *, relates_to: dict, record: Msc4501Record, content: dict, actor_record, room_id: str,
+    matrix_event_id: str,
 ) -> bool:
     """Publishes a real AP Note for a Profile-Room reply whose
     ``SOCIAL_RELATES_TO_FIELD`` ``sender`` is a SIBLING BRIDGE's own ghost
@@ -368,6 +393,10 @@ async def _maybe_handle_sibling_bridge_reply(
     event's CURRENT content live rather than trusting the possibly-stale
     snapshot under ``relates_to["content"]``.
 
+    The reply's text is ``record``'s (see ``bridge.msc4501_records``),
+    never the event's ``body``, which carries a "⤵️ Reply to" header and a
+    permalink for clients without MSC4501 support.
+
     Returns ``False`` (falls through to the caller's existing suppression)
     only if the referenced event itself can no longer be fetched at all
     (see ``send_cross_bridge_quote``'s own return-False case) -- nothing
@@ -381,13 +410,14 @@ async def _maybe_handle_sibling_bridge_reply(
 
     return await send_cross_bridge_quote(
         request, actor_record=actor_record, target_room_id=target_room_id, target_event_id=target_event_id,
-        caption=body, reactor_matrix_user_id=actor_record.matrix_user_id, matrix_event_id=matrix_event_id,
-        is_reply=True, skip_echo=True,
+        caption=record.caption, reactor_matrix_user_id=actor_record.matrix_user_id, matrix_event_id=matrix_event_id,
+        is_reply=True, skip_echo=True, own_media_content=content if record.own_media else None,
     )
 
 
 async def _maybe_handle_sibling_bridge_repost(
-    request: Request, *, relates_to: dict, content: dict, actor_record, room_id: str, matrix_event_id: str,
+    request: Request, *, relates_to: dict, record: Msc4501Record, content: dict, actor_record, room_id: str,
+    matrix_event_id: str, own_media: bool,
 ) -> bool:
     """Publishes a real AP ``Create<Note>`` for a Profile-Room ``org.matrix.
     msc4501.social.relates_to`` repost record whose ``sender`` is a SIBLING
@@ -418,8 +448,9 @@ async def _maybe_handle_sibling_bridge_repost(
 
     Delegates to ``send_cross_bridge_quote`` exactly like the reply case --
     one proven attribution/external_url/media-attachment/dedup
-    implementation. ``caption`` is the reposter's own words, if any (see
-    ``sibling_repost_caption``).
+    implementation. The caption is the reposter's own words for a quote
+    (``record``, see ``bridge.msc4501_records``), none for a plain repost;
+    ``own_media`` attaches a quote's own media instead of the original's.
     ``skip_echo=True`` for the same reason ``_maybe_handle_sibling_bridge_
     reply`` passes it: the triggering ``matrix_event_id`` is already
     sitting in the room as a real, visible record (either the client's own
@@ -436,11 +467,11 @@ async def _maybe_handle_sibling_bridge_repost(
 
     from bridge.reaction_bridge import send_cross_bridge_quote
 
-    caption = sibling_repost_caption(relates_to, content)
+    caption = record.caption if record.kind == RECORD_QUOTE else ""
     return await send_cross_bridge_quote(
         request, actor_record=actor_record, target_room_id=target_room_id, target_event_id=target_event_id,
         caption=caption, reactor_matrix_user_id=actor_record.matrix_user_id, matrix_event_id=matrix_event_id,
-        is_reply=False, skip_echo=True,
+        is_reply=False, skip_echo=True, own_media_content=content if own_media else None,
     )
 
 
@@ -561,13 +592,17 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
     if await repository.get_federated_event_by_matrix_event(matrix_event_id) is not None:
         return True  # already distributed (e.g. a redelivered transaction) -- nothing to do
 
-    # A genuine MSC4501-native caption-less repost (a real MSC4501 client,
-    # e.g. Haven, not Element's own "forward message") is ALREADY reposted
-    # via its paired 🔁 reaction (see maybe_federate_reaction) -- this just
-    # keeps this accompanying record from also publishing the bare
-    # permalink text as a new post in the owner's name -- see
-    # _maybe_suppress_msc4501_repost_record for the full reasoning.
+    # A Profile Room message carrying an MSC4501 social.relates_to record:
+    # a plain repost, a quote, or a cross-posted reply, read the same way
+    # everywhere (see bridge.msc4501_records.classify_msc4501_record). Only
+    # the classified caption is ever published: the event's own body
+    # carries a header, quoted lines and a permalink for clients without
+    # MSC4501 support. ``reposter`` keys the one-act-per-post bookkeeping
+    # the same way the paired 🔁 reaction does (its Matrix sender).
     relates_to = content.get(SOCIAL_RELATES_TO_FIELD)
+    record = classify_msc4501_record(content)
+    reposter = sender if poster is not None else actor_record.matrix_user_id
+    original_event_id = relates_to.get("event_id") if isinstance(relates_to, dict) else None
 
     # A genuine reply typed from inside the Profile Room itself (e.g.
     # hitting "reply" on a ghost's mirrored message there) previously fell
@@ -589,13 +624,17 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
     # Nostr content mirrored in) is NOT redundant -- that content isn't
     # ActivityPub at all, so this Profile Room post is the only path it
     # ever has to reach the fediverse (see FEATURES.md's documented
-    # sibling-bridge behavior, and _maybe_handle_sibling_bridge_reply).
-    if isinstance(relates_to, dict) and relates_to.get("rel_type") == SOCIAL_REL_TYPE_REPLY:
+    # sibling-bridge behavior, and _maybe_handle_sibling_bridge_reply) --
+    # unless the same reply already went out from the original's own
+    # thread (bridge.reply_bridge): an MSC4501 client sends both, and only
+    # the first of the two publishes (see claim_reply_copy).
+    if record.kind == RECORD_REPLY:
         reply_sender = relates_to.get("sender") or ""
         if is_foreign_bridge_user(reply_sender, config):
-            reply_body = (content.get("body") or "").strip()
+            if not claim_reply_copy(reposter, original_event_id or "", record.caption, "copy"):
+                return True
             if await _maybe_handle_sibling_bridge_reply(
-                request, relates_to=relates_to, body=reply_body,
+                request, relates_to=relates_to, record=record, content=content,
                 actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
             ):
                 return True
@@ -604,41 +643,56 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
             # native-ghost reply rather than a context-free post.
         return True
 
-    if isinstance(relates_to, dict) and relates_to.get("rel_type") == SOCIAL_REL_TYPE_REPOST:
-        social_repost_body = (content.get("body") or "").strip()
+    if record.kind in (RECORD_PLAIN, RECORD_QUOTE):
         repost_target_sender = relates_to.get("sender") or ""
         if is_foreign_bridge_user(repost_target_sender, config):
+            if record.kind == RECORD_PLAIN and repost_already_published(reposter, original_event_id or ""):
+                return True  # the paired 🔁 already published this boost
+            note_repost_act(reposter, original_event_id or "", ACT_QUOTE if record.kind == RECORD_QUOTE else ACT_BOOST)
             if await _maybe_handle_sibling_bridge_repost(
-                request, relates_to=relates_to, content=content,
+                request, relates_to=relates_to, record=record, content=content,
                 actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
+                # A sibling bridge's own card (sibling_repost_for_owner) carries
+                # a preview of the original's media, never media of its own.
+                own_media=record.own_media and not is_foreign_bridge_user(sender, config),
             ):
                 return True
             # Couldn't fetch the reposted event at all -- nothing coherent
-            # to publish, so this falls through to the same bare-permalink
-            # suppression a native-ghost repost record already gets below.
-        if await _maybe_suppress_msc4501_repost_record(
-            request, relates_to=relates_to, body=social_repost_body,
-            reposter_matrix_user_id=sender if poster is not None else actor_record.matrix_user_id,
-        ):
+            # to publish, so this falls through to the same suppression a
+            # native-ghost repost record already gets below.
+        if record.kind == RECORD_PLAIN:
+            # A genuine MSC4501-native caption-less repost (a real MSC4501
+            # client, not Element's own "forward message") is published by
+            # its paired 🔁 reaction (see maybe_federate_reaction). This
+            # just keeps this accompanying record from also publishing the
+            # permalink text as a new post in the owner's name; see
+            # _maybe_suppress_msc4501_repost_record for the full reasoning.
+            await _maybe_suppress_msc4501_repost_record(
+                request, relates_to=relates_to, reposter_matrix_user_id=reposter,
+            )
             return True
-        # Not a bare permalink -- a genuine quote-post (repost + real
-        # commentary), which needs its OWN Create/quote_uri sent out (see
-        # _maybe_handle_msc4501_quote_post) rather than falling through to
-        # the ordinary fresh-post path below, which has no idea this body
-        # is a caption for something and no way to attach a quote_uri to
-        # prove it. Falls through unchanged only if the reposted post
-        # itself isn't one we're tracking (can't build a quote_uri for it
-        # either way) -- same as if relates_to had never been present.
+        # A genuine quote-post (repost + real commentary), which needs its
+        # OWN Create/quote_uri sent out (see _maybe_handle_msc4501_quote_post)
+        # rather than falling through to the ordinary fresh-post path below,
+        # which has no way to attach a quote_uri. Falls through only if the
+        # quoted post isn't one we're tracking (a plain Matrix user's post,
+        # say): then the quoter's own words (and media) go out as an
+        # ordinary post, never the quote card's header, quoted lines or
+        # permalink.
         if await _maybe_handle_msc4501_quote_post(
-            request, relates_to=relates_to, body=social_repost_body, content=content,
+            request, relates_to=relates_to, record=record, content=content,
             actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
+            reposter_matrix_user_id=reposter,
         ):
             return True
+        content = msc4501_render_content(content)
 
     # A forwarded mirrored post becomes a repost of the original, not a new
     # post published in the owner's name -- see _maybe_repost_forwarded_post.
+    # Never for an MSC4501 record, whose own external_url (if any) is the
+    # quoted post's, not a sign of a forward.
     external_url = content.get("external_url")
-    if isinstance(external_url, str) and external_url:
+    if record.kind == RECORD_NONE and isinstance(external_url, str) and external_url:
         if await _maybe_repost_forwarded_post(
             request,
             actor_record=actor_record,

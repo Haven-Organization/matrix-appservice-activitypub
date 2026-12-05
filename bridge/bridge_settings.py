@@ -120,7 +120,7 @@ def _int_field(
 
 def _float_field(
     key: str, section: str, field_name: str, label: str, description: str,
-    *, editable: bool = True, sensitive: bool = False, minimum: float | None = None,
+    *, editable: bool = True, sensitive: bool = False, minimum: float | None = None, maximum: float | None = None,
 ) -> BridgeSettingDefinition:
     def _parse(value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -128,6 +128,8 @@ def _float_field(
         parsed = float(value)
         if minimum is not None and parsed < minimum:
             raise SettingError(f'"{key}" must be at least {minimum}.')
+        if maximum is not None and parsed > maximum:
+            raise SettingError(f'"{key}" must be at most {maximum}.')
         return parsed
 
     return BridgeSettingDefinition(
@@ -218,6 +220,7 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.set_msc4501_relates_to", "bridge", "set_msc4501_relates_to", "Set MSC4501 relates_to", "Whether to set the MSC4501 relates_to field on mirrored reposts, quote-posts, and cross-posted reply echoes. Purely additive."),
         _bool_field("bridge.use_msc4501_content_inline", "bridge", "use_msc4501_content_inline", "MSC4501 content_inline for reposts", "For a mirrored repost, whether relates_to asserts content_inline instead of duplicating the reposted content a second time."),
         _enum_field("bridge.quote_import_policy", "bridge", "quote_import_policy", "Quote-post import policy", "Whether a quote-post's target gets imported into its own room when not already tracked: \"known\" (only if its author is already known), \"always\", or \"never\".", ("known", "always", "never")),
+        _float_field("bridge.repost_reaction_grace_seconds", "bridge", "repost_reaction_grace_seconds", "Repost reaction grace (seconds)", "How long a 🔁 reaction's repost waits for the repost or quote record an MSC4501 client sends with it, so the act goes out once. 0: no wait.", minimum=0, maximum=10),
         _bool_field("bridge.use_msc4589_formatted_displayname", "bridge", "use_msc4589_formatted_displayname", "MSC4589 formatted display names", "Give ghosts with custom emoji in their names a formatted display name (draft MSC4589), and rooms named after them the matching formatted room name (draft MSC4591). Best used with MSC4069 profile updates, so a change of name or avatar is one event per room."),
         _bool_field("bridge.use_msc4069_inhibit_propagation", "bridge", "use_msc4069_inhibit_propagation", "MSC4069 profile updates", "When a ghost's profile changes, send one member event per room instead of two. Needs MSC4069 on the homeserver (experimental in Synapse)."),
         _bool_field("bridge.use_msc4501_post_event_type", "bridge", "use_msc4501_post_event_type", "MSC4501 post event type", "Whether a mirrored post uses the MSC4501 event type instead of an ordinary m.room.message. Not recommended until MSC4501's own rollout reaches this phase -- a client with no idea what MSC4501 is won't render the event at all."),

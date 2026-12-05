@@ -31,6 +31,10 @@ bridge:
   listen_host: 127.0.0.1
   listen_port: 8090
 
+  # How long (seconds, 0 to 10) a 🔁 reaction's repost waits for the repost
+  # or quote record an MSC4501 client sends with it, so it goes out once.
+  # repost_reaction_grace_seconds: 3
+
 synapse:
   # Synapse Client-Server / Admin API base URL, as reachable from the bridge process.
   base_url: http://localhost:8008

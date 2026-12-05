@@ -50,7 +50,22 @@ from bridge.mentions import (
     resolve_plaintext_mentions,
     resolve_plaintext_mxid_mentions,
 )
-from bridge.note_mirroring import deliver_to_actor_or_followers
+from bridge.commands import is_foreign_bridge_user
+from bridge.msc4501_records import (
+    RECORD_NONE,
+    RECORD_PLAIN,
+    RECORD_QUOTE,
+    RECORD_REPLY,
+    Msc4501Record,
+    classify_msc4501_record,
+    msc4501_render_content,
+)
+from bridge.note_mirroring import (
+    SOCIAL_RELATES_TO_FIELD,
+    build_repost_note_content,
+    build_sibling_note,
+    deliver_to_actor_or_followers,
+)
 from bridge.reply_bridge import derive_in_reply_to
 from bridge.synapse_client import SynapseError
 from bridge.domain_bots import is_own_bot
@@ -114,10 +129,46 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     own_actor_id = actor_url(base, actor_record.username)
     if federated.author_actor_id != own_actor_id:
         return True  # only the post's own author can edit it (Matrix PLs permitting others is irrelevant AP-side)
-    if federated.reposted_object_id:
-        return True  # a ;repost echo's AP content isn't derived from its Matrix body -- not editable this way
     if await repository.is_ghost_dm_room(federated.room_id) or await repository.is_ghost_chat_room(federated.room_id):
         return True  # see module docstring -- private edits not federated yet
+
+    # An MSC4501 client's quote or cross-posted reply (see
+    # bridge.msc4501_records): its m.new_content has the same shape as the
+    # original, so the edit is rebuilt the way the original went out --
+    # never from body, which carries a header and a permalink.
+    try:
+        record_event = await request.app.state.synapse.get_event(
+            federated.room_id, federated.event_id, as_user_id=bot_mxid
+        )
+    except SynapseError:
+        record_event = None
+    record_relation = ((record_event or {}).get("content") or {}).get(SOCIAL_RELATES_TO_FIELD)
+    if not isinstance(record_relation, dict):
+        record_relation = None
+    record = classify_msc4501_record(new_content, record_relation)
+    if record.kind != RECORD_NONE and (record_event is None or record_event.get("sender") != sender):
+        return True  # only the record's own sender edits it (Matrix ignores anyone else's edit)
+    if record.kind == RECORD_PLAIN:
+        return True  # a boost has no words of its own to edit
+    if record.kind in (RECORD_QUOTE, RECORD_REPLY) and is_foreign_bridge_user(
+        record.relation.get("sender") or "", config
+    ):
+        await _federate_sibling_record_edit(
+            request, federated=federated, record=record, new_content=new_content, actor_record=actor_record,
+            published=_ts_to_iso(record_event.get("origin_server_ts")),
+        )
+        return True
+    if federated.reposted_object_id:
+        if record.kind == RECORD_QUOTE:
+            await _federate_quote_edit(
+                request, federated=federated, record=record, new_content=new_content, actor_record=actor_record,
+                published=_ts_to_iso(record_event.get("origin_server_ts")),
+            )
+        return True  # a ;repost echo's AP content isn't derived from its Matrix body, so it's not editable this way
+    if record.kind in (RECORD_QUOTE, RECORD_REPLY):
+        # A quote of a post this bridge doesn't track went out as an
+        # ordinary post of the quoter's own words (see bridge.profile_posts).
+        new_content = msc4501_render_content(new_content, record_relation)
 
     from bridge.lemmy_bridge import maybe_federate_owned_community_edit
 
@@ -246,3 +297,116 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
         for recipient_actor_id in recipients
     ))
     return True
+
+
+async def _deliver_update(request: Request, *, note: Note, actor_record, recipients: list[str]) -> None:
+    """Sends ``note`` as an ``Update`` to ``recipients`` (own actor id: its
+    followers), fanned out the same way ``maybe_federate_edit`` does."""
+    base = request.app.state.config.bridge.public_base_url
+    update_activity = Activity(
+        id=f"{note.id}#updates/{uuid.uuid4().hex}", type="Update", actor=note.attributed_to, object=note,
+        published=note.updated, to=note.to, cc=note.cc,
+    )
+    await asyncio.gather(*(
+        deliver_to_actor_or_followers(
+            request, target_actor_id=recipient_actor_id, activity=update_activity.to_dict(),
+            key_id=main_key_id(base, actor_record.username), private_key_pem=actor_record.private_key_pem,
+        )
+        for recipient_actor_id in dict.fromkeys(r for r in recipients if r)
+    ))
+
+
+async def _federate_quote_edit(
+    request: Request, *, federated, record: Msc4501Record, new_content: dict, actor_record, published: str,
+) -> None:
+    """An edit of an MSC4501 client's quote of a tracked AP post (see
+    ``bridge.profile_posts._maybe_handle_msc4501_quote_post``): the same
+    Note rebuilt from the new caption, ``quote_uri`` and all."""
+    repository = request.app.state.repository
+    base = request.app.state.config.bridge.public_base_url
+    own_actor_id = actor_url(base, actor_record.username)
+    caption = record.caption
+    caption_content = msc4501_render_content(new_content, record.relation)
+    mention_tags: list[dict] = []
+    mention_cc: list[str] = []
+    if caption:
+        caption, mention_tags, mention_cc = await resolve_pill_mentions(request, caption, caption_content)
+        already_tagged = {tag["name"].lstrip("@").lower() for tag in mention_tags if tag.get("name")}
+        plaintext_tags, plaintext_cc = await resolve_plaintext_mentions(request, caption, already_tagged=already_tagged)
+        mention_tags += plaintext_tags
+        mention_cc += plaintext_cc
+        already_tagged = {tag["name"].lstrip("@").lower() for tag in mention_tags if tag.get("name")}
+        caption, mxid_tags, mxid_cc = await resolve_plaintext_mxid_mentions(request, caption, already_tagged=already_tagged)
+        mention_tags += mxid_tags
+        mention_cc += mxid_cc
+    mention_links = {tag["name"]: tag["href"] for tag in mention_tags if tag.get("name") and tag.get("href")}
+    emoji_tags = await extract_outbound_emoji_tags(repository, base, record.caption_html)
+    attachment = (
+        build_ap_attachment(domains.base_of(actor_record.username, base), new_content) if record.own_media else None
+    )
+    if attachment is not None:
+        await repository.mark_media_published(new_content["url"])
+    updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    target_author_actor_id = federated.reposted_author_actor_id
+    note = Note(
+        id=federated.ap_object_id,
+        attributed_to=own_actor_id,
+        content=build_repost_note_content(caption, federated.reposted_object_id, mention_links),
+        published=published or updated,
+        updated=updated,
+        to=[AS_PUBLIC],
+        cc=list(dict.fromkeys(
+            c for c in [followers_url(base, actor_record.username), target_author_actor_id, *mention_cc] if c
+        )),
+        attachment=[attachment] if attachment else [],
+        tag=mention_tags + emoji_tags,
+        quote_uri=federated.reposted_object_id,
+    )
+    await _deliver_update(
+        request, note=note, actor_record=actor_record, recipients=[own_actor_id, target_author_actor_id, *mention_cc],
+    )
+
+
+async def _federate_sibling_record_edit(
+    request: Request, *, federated, record: Msc4501Record, new_content: dict, actor_record, published: str,
+) -> None:
+    """An edit of an MSC4501 client's quote of, or cross-posted reply to,
+    a sibling bridge's post (see ``bridge.profile_posts``): the same Note
+    rebuilt with ``build_sibling_note`` from the new words, exactly as the
+    original was built (reply/repost card shape kept)."""
+    from bridge.inbox_dispatch import _fetch_post_preview
+    from bridge.repository import FederatedEvent
+
+    repository = request.app.state.repository
+    config = request.app.state.config
+    base = config.bridge.public_base_url
+    own_actor_id = actor_url(base, actor_record.username)
+    room_id, event_id = record.relation.get("room_id"), record.relation.get("event_id")
+    if not room_id or not event_id:
+        return
+    _text, original, _image, _video = await _fetch_post_preview(
+        request, FederatedEvent(event_id=event_id, room_id=room_id, ap_object_id="", author_actor_id="")
+    )
+    if not original:
+        inline = record.relation.get("content")
+        original = inline if isinstance(inline, dict) else {}
+    own_media = new_content if record.own_media else None
+    content_html, attachment, _link = build_sibling_note(
+        base, original_content=original, target_room_id=room_id, target_event_id=event_id,
+        server_name=config.synapse.server_name, caption=record.caption, is_reply=record.kind == RECORD_REPLY,
+        own_media_content=own_media,
+    )
+    if attachment is not None and own_media is not None and build_ap_attachment(base, own_media) is not None:
+        await repository.mark_media_published(own_media["url"])
+    updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    note = Note(
+        id=federated.ap_object_id,
+        attributed_to=own_actor_id,
+        content=content_html,
+        published=published or updated,
+        updated=updated,
+        to=[AS_PUBLIC],
+        cc=[followers_url(base, actor_record.username)],
+        attachment=[attachment] if attachment else [],
+    )
+    await _deliver_update(request, note=note, actor_record=actor_record, recipients=[own_actor_id])

@@ -57,6 +57,12 @@ from bridge.shadow_identity import is_third_party_still_allowed, shadow_created_
 from bridge.inbox_dispatch import _fetch_post_preview, _notify_post_owner, build_preview_media_content, quote_block_html
 from bridge.matrix_links import matrix_to_link
 from bridge.media import build_ap_attachment
+from bridge.msc4501_records import (
+    cancel_held_reaction_repost,
+    forget_reaction_repost,
+    hold_reaction_repost,
+    repost_reaction_grace_seconds,
+)
 from bridge.note_mirroring import (
     PER_MESSAGE_PROFILE_FIELD,
     SOCIAL_BODY_FIELD,
@@ -65,9 +71,7 @@ from bridge.note_mirroring import (
     SOCIAL_REL_TYPE_REPOST,
     SOCIAL_RELATES_TO_FIELD,
     actor_html_with_avatar,
-    build_sibling_reply_note_content,
-    build_sibling_repost_note_content,
-    sibling_post_text,
+    build_sibling_note,
     deliver_to_actor_or_followers,
     resolve_actor_matrix_identity,
     resolve_cross_bridge_handle,
@@ -630,6 +634,7 @@ async def send_cross_bridge_quote(
     matrix_event_id: str | None,
     is_reply: bool = False,
     skip_echo: bool = False,
+    own_media_content: dict | None = None,
 ) -> bool:
     """Represents reposting (🔁-react, or ``;repost``) or replying to a
     message authored by a DIFFERENT bridge's own ghost (see
@@ -691,6 +696,11 @@ async def send_cross_bridge_quote(
     from, if anywhere -- this function only ever touches
     ``actor_record.room_id``.
 
+    ``own_media_content`` is the reposter's/replier's own message content
+    when it carries media of its own (a quote's or reply's own image, see
+    ``bridge.msc4501_records``): that media is attached instead of the
+    target's.
+
     Returns False only if the target event couldn't be fetched at all
     (e.g. already redacted, or a transient homeserver error) -- nothing
     sent in that case. True otherwise, even if some step below failed
@@ -715,8 +725,6 @@ async def send_cross_bridge_quote(
         return False
 
     post_link = matrix_to_link(target_room_id, target_event_id, via=[config.synapse.server_name])
-    external_url = preview_full_content.get("external_url")
-    link_for_note = external_url or post_link
 
     original_handle = resolve_cross_bridge_handle(preview_full_content, fallback="a post")
 
@@ -750,26 +758,26 @@ async def send_cross_bridge_quote(
     # card below) -- attached to the actual federated Note, not merely
     # described in its text, so a remote follower sees the reposted/
     # replied-to image or video inline rather than having to follow
-    # link_for_note to see it at all (confirmed live 2026-10-30: neither a
+    # the link to see it at all (confirmed live 2026-10-30: neither a
     # cross-bridge repost nor reply ever attached anything, text-only, even
     # for an original post that was entirely a video with no caption).
     # build_ap_attachment only recognizes a plain content.url -- an
     # encrypted sibling-bridge attachment nobody's ever confirmed through
     # THIS bridge's own confirm flow is skipped here, same best-effort
     # fallback as everywhere else in this module; real-world sibling-bridge
-    # media observed live is unencrypted.
-    attachment = build_ap_attachment(base, preview_full_content) if preview_full_content else None
+    # media observed live is unencrypted. The poster's own media, when
+    # there is any, replaces it (see build_sibling_note).
+    note_html, attachment, link_for_note = build_sibling_note(
+        base, original_content=preview_full_content, target_room_id=target_room_id,
+        target_event_id=target_event_id, server_name=config.synapse.server_name,
+        caption=caption, is_reply=is_reply, own_media_content=own_media_content,
+    )
     if attachment is not None:
-        await repository.mark_media_published(preview_full_content["url"])
+        uses_own_media = bool(own_media_content) and build_ap_attachment(base, own_media_content) is not None
+        await repository.mark_media_published((own_media_content if uses_own_media else preview_full_content)["url"])
 
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     handle = None if original_handle == "a post" else original_handle
-    if is_reply:
-        note_html = build_sibling_reply_note_content(caption, link_for_note, handle)
-    else:
-        note_html = build_sibling_repost_note_content(
-            caption, link_for_note, handle, sibling_post_text(preview_full_content)
-        )
     note = Note(
         id=note_id, attributed_to=own_actor_id, content=note_html, published=published,
         to=[AS_PUBLIC], cc=[followers_url(base, actor_record.username)],
@@ -979,28 +987,41 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
         return True
 
     if _is_repost_emoji(key):
-        if parent is None:
-            # A sibling bridge's own ghost content -- see this function's
-            # own earlier comment. No real Announce is possible (there's
-            # no foreign AP object to boost); send_cross_bridge_quote
-            # sends a plain standalone quote-post instead.
-            await send_cross_bridge_quote(
-                request, actor_record=actor_record, target_room_id=room_id, target_event_id=target_event_id,
-                caption="", reactor_matrix_user_id=sender, matrix_event_id=event.get("event_id"),
+        reaction_event_id = event.get("event_id")
+        repost_parent = parent
+
+        async def publish() -> None:
+            if repost_parent is None:
+                # A sibling bridge's own ghost content: see this function's
+                # own earlier comment. No real Announce is possible (there's
+                # no foreign AP object to boost); send_cross_bridge_quote
+                # sends a plain standalone quote-post instead.
+                await send_cross_bridge_quote(
+                    request, actor_record=actor_record, target_room_id=room_id, target_event_id=target_event_id,
+                    caption="", reactor_matrix_user_id=sender, matrix_event_id=reaction_event_id,
+                )
+                return
+            # A repost is its own activity type (Announce), not a Like/EmojiReact
+            # variant: see send_repost, shared with a caption-less ";repost"
+            # (or its ";boost" alias). send_repost already posts a visible "you
+            # reposted so-and-so's post" record into the reposter's own Profile
+            # Room; no separate confirmation here on top of that.
+            await send_repost(
+                request,
+                actor_record=actor_record,
+                parent=repost_parent,
+                matrix_event_id=reaction_event_id,
+                room_id=room_id,
+                reactor_matrix_user_id=sender,
             )
-            return True
-        # A repost is its own activity type (Announce), not a Like/EmojiReact
-        # variant -- see send_repost, shared with a caption-less ";repost"
-        # (or its ";boost" alias). send_repost already posts a visible "you
-        # reposted so-and-so's post" record into the reposter's own Profile
-        # Room -- no separate confirmation here on top of that.
-        await send_repost(
-            request,
-            actor_record=actor_record,
-            parent=parent,
-            matrix_event_id=event.get("event_id"),
-            room_id=room_id,
-            reactor_matrix_user_id=sender,
+
+        # An MSC4501 client sends this 🔁 together with a repost or quote
+        # record in the reposter's Profile Room: one act, two events, either
+        # order. Held briefly so only one of them goes out; see
+        # bridge.msc4501_records.
+        await hold_reaction_repost(
+            reposter=sender, original_event_id=target_event_id, reaction_event_id=reaction_event_id or "",
+            grace_seconds=repost_reaction_grace_seconds(config), publish=publish,
         )
         return True
 
@@ -1172,6 +1193,8 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
     if not redacted_event_id:
         return False
 
+    if cancel_held_reaction_repost(redacted_event_id):
+        return True  # a 🔁 still waiting out its grace period: it never went out, nothing to undo
     repository = request.app.state.repository
     reaction = await repository.get_reaction_by_matrix_event(redacted_event_id)
     if reaction is None:
@@ -1270,4 +1293,5 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
         )
 
     await repository.remove_reaction(reaction.activity_id)
+    forget_reaction_repost(reaction.event_id)
     return True

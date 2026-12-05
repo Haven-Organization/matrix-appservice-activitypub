@@ -76,6 +76,7 @@ from bridge.mentions import (
     resolve_plaintext_mentions,
     resolve_plaintext_mxid_mentions,
 )
+from bridge.msc4501_records import claim_reply_copy
 from bridge.note_mirroring import deliver_to_actor_or_followers
 from bridge.repository import FederatedEvent
 from bridge.synapse_client import SynapseError
@@ -572,12 +573,19 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
                             logger.warning("Failed to send shadow-identity-created notice to %s", room_id, exc_info=True)
                     from bridge.reaction_bridge import send_cross_bridge_quote
 
-                    caption = strip_reply_fallback(content.get("body") or "")
-                    await send_cross_bridge_quote(
-                        request, actor_record=reply_actor_record, target_room_id=room_id,
-                        target_event_id=target_event_id, caption=caption, reactor_matrix_user_id=sender,
-                        matrix_event_id=event.get("event_id"), is_reply=True,
-                    )
+                    own_media = build_ap_attachment(config.bridge.public_base_url, content) is not None
+                    caption = strip_reply_fallback(media_caption(content) if own_media else content.get("body") or "")
+                    # An MSC4501 client also posts a cross-posted copy of
+                    # this reply into the replier's Profile Room (see
+                    # bridge.profile_posts): whichever of the two arrives
+                    # first publishes, the other nothing.
+                    if claim_reply_copy(sender, target_event_id, caption, "thread"):
+                        await send_cross_bridge_quote(
+                            request, actor_record=reply_actor_record, target_room_id=room_id,
+                            target_event_id=target_event_id, caption=caption, reactor_matrix_user_id=sender,
+                            matrix_event_id=event.get("event_id"), is_reply=True,
+                            own_media_content=content if own_media else None,
+                        )
                 return True
             # Still untracked and not a cross-bridge quote either -- an
             # ordinary reply to a purely-local Matrix message (e.g. someone

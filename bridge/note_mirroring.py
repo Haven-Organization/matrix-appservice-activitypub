@@ -59,6 +59,7 @@ from bridge.activitypub.urls import (
 from bridge.ghosts import ensure_ghost_user, ghost_localpart, ghost_mxid, sync_ghost_profile
 from bridge.matrix_links import matrix_to_link
 from bridge.media import (
+    build_ap_attachment,
     fetch_and_upload_media,
     fetch_and_upload_media_with_dimensions,
     filename_with_extension,
@@ -815,7 +816,6 @@ def thread_reply_relates_to(*, event_id: str, thread_root_event_id: str | None) 
 
 
 REPOST_CAPTION_MARKER = "\n\n\U0001F501 reposted "
-_PERMALINK_RE = re.compile(r"(?:https://matrix\.to/#/|matrix:)\S+")
 
 
 def build_repost_note_content(caption: str, quote_uri: str, mention_links: dict[str, str] | None = None) -> str:
@@ -871,21 +871,14 @@ def build_sibling_reply_note_content(
 def sibling_repost_caption(relation: dict, content: dict) -> str:
     """What the reposter wrote in a repost record of a sibling bridge's
     post (``relation``: its ``SOCIAL_RELATES_TO_FIELD``; ``content``: its
-    latest content). A record with ``content_inline`` stands for the
-    original alone. Otherwise the caption is what comes before a bridge
-    card's own "🔁 reposted X's post:" lines (this bridge's echo or a
-    sibling's card), or an MSC4501 client's body minus the permalink."""
-    if relation.get("content_inline") is True:
-        return ""
-    said = content.get(SOCIAL_BODY_FIELD)
-    if relation.get("content_inline") is False and isinstance(said, str):
-        return said.strip()
-    body = content.get("body")
-    if not isinstance(body, str) or content.get("filename") == body:
-        return ""
-    if body.startswith(REPOST_CAPTION_MARKER.lstrip()):
-        return ""
-    return _PERMALINK_RE.sub("", split_repost_caption(body)).strip()
+    latest content). Empty for a plain repost; a quote's own words
+    otherwise, read the way ``bridge.msc4501_records.
+    classify_msc4501_record`` reads every such record (a bridge card's
+    words above its "🔁 reposted X's post:" lines included)."""
+    from bridge.msc4501_records import RECORD_QUOTE, classify_msc4501_record
+
+    record = classify_msc4501_record(content, relation)
+    return record.caption if record.kind == RECORD_QUOTE else ""
 
 
 def sibling_post_text(content: dict) -> str:
@@ -936,6 +929,39 @@ def build_sibling_repost_note_content(
         + (plain_text_to_note_html(original_text) if original_text else "")
         + link
     )
+
+
+def build_sibling_note(
+    base_url: str,
+    *,
+    original_content: dict,
+    target_room_id: str,
+    target_event_id: str,
+    server_name: str,
+    caption: str,
+    is_reply: bool,
+    own_media_content: dict | None = None,
+) -> tuple[str, dict | None, str]:
+    """``(content_html, attachment, link)`` of the AP Note for a repost
+    of, or reply to, a sibling bridge's post (``original_content``: that
+    post's current Matrix content). Shared by the live send
+    (``bridge.reaction_bridge.send_cross_bridge_quote``), edits
+    (``bridge.edit_bridge``) and the serving routes' reconstruction, so
+    the three never drift. The attachment is the poster's own media
+    (``own_media_content``, a quote's or reply's own image) when there is
+    one, else the original's."""
+    link = original_content.get("external_url")
+    if not isinstance(link, str) or not link:
+        link = matrix_to_link(target_room_id, target_event_id, via=[server_name])
+    handle = resolve_cross_bridge_handle(original_content)
+    if is_reply:
+        content_html = build_sibling_reply_note_content(caption, link, handle)
+    else:
+        content_html = build_sibling_repost_note_content(caption, link, handle, sibling_post_text(original_content))
+    attachment = build_ap_attachment(base_url, own_media_content) if own_media_content else None
+    if attachment is None and original_content:
+        attachment = build_ap_attachment(base_url, original_content)
+    return content_html, attachment, link
 
 
 def split_repost_caption(echo_body: str) -> str:
