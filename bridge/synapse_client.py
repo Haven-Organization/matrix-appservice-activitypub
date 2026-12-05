@@ -13,6 +13,7 @@ bridge handlers that call these methods.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -756,8 +757,13 @@ class SynapseClient:
         direction: str = "b",
         from_token: str | None = None,
         as_user_id: str | None = None,
+        event_types: list[str] | None = None,
     ) -> dict[str, Any]:
-        """``from_token``, if given, resumes pagination from a previous
+        """``event_types``, if given, asks the homeserver for only those
+        event types (a standard RoomEventFilter), so a reader looking for
+        messages doesn't page through reactions and state.
+
+        ``from_token``, if given, resumes pagination from a previous
         call's own ``"end"`` token -- lets a caller (the public profile
         page's "Older posts" pagination -- see ``bridge.activitypub.routes``)
         page through a room's full history a request at a time, using
@@ -766,6 +772,8 @@ class SynapseClient:
         params: dict[str, Any] = {"limit": limit, "dir": direction}
         if from_token:
             params["from"] = from_token
+        if event_types:
+            params["filter"] = json.dumps({"types": event_types}, separators=(",", ":"))
         return await self._request(
             "GET",
             f"/_matrix/client/v3/rooms/{room_id}/messages",

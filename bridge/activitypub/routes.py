@@ -1360,7 +1360,10 @@ async def _build_profile_post_views(
         batches_fetched += 1
         try:
             history = await request.app.state.synapse.get_room_messages(
-                record.room_id, limit=PROFILE_FETCH_BATCH_SIZE, direction="b", from_token=token, as_user_id=bot_mxid
+                record.room_id, limit=PROFILE_FETCH_BATCH_SIZE, direction="b", from_token=token, as_user_id=bot_mxid,
+                # Posts are only ever messages: without this, a room with a lot
+                # of reactions and state was read to its start for a few posts.
+                event_types=["m.room.message"],
             )
         except (SynapseError, httpx.HTTPError):
             logger.warning("Failed to fetch history for %s's profile page", record.username, exc_info=True)

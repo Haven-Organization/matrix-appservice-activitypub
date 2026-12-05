@@ -1769,7 +1769,7 @@ def _post_view_to_widget_post(view: Any) -> dict[str, Any]:
 
 async def _fetch_local_actor_profile_page(
     request: Request, *, record: Any, cursor_map: dict[str, str | None]
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
     """The widget's own equivalent of the public HTML profile page's post
     list (``bridge.activitypub.routes._build_profile_post_views``), but
     additionally merged across ``record``'s current Profile Room AND every
@@ -1798,18 +1798,32 @@ async def _fetch_local_actor_profile_page(
     past_room_ids = await repository.get_profile_room_history(record.username)
     room_ids = [record.room_id] + [r for r in past_room_ids if r != record.room_id]
 
+    async def read(rooms: list[str]) -> list[tuple[str, list[Any], str | None]]:
+        pages = await asyncio.gather(*(
+            _build_profile_post_views(request, dataclasses.replace(record, room_id=room_id), from_token=cursor_map.get(room_id))
+            for room_id in rooms
+        ))
+        return [(room_id, room_posts, next_token) for room_id, (room_posts, next_token) in zip(rooms, pages)]
+
     # Rooms whose history was exhausted on an earlier page aren't read again.
-    wanted = [r for r in room_ids if not (r in cursor_map and cursor_map[r] is None)]
-    pages = await asyncio.gather(*(
-        _build_profile_post_views(request, dataclasses.replace(record, room_id=room_id), from_token=cursor_map.get(room_id))
-        for room_id in wanted
-    ))
+    # The current room holds the newest posts, so the rooms it replaced are
+    # only read once it runs out.
+    current, past = room_ids[0], room_ids[1:]
+    results = []
+    if not (current in cursor_map and cursor_map[current] is None):
+        results = await read([current])
+    current_done = not results or results[0][2] is None
+    if current_done:
+        results += await read([r for r in past if not (r in cursor_map and cursor_map[r] is None)])
     views = []
-    next_cursor_map: dict[str, str] = {}
-    for room_id, (room_posts, next_token) in zip(wanted, pages):
+    # A finished room stays in the cursor as None: left out, the next page
+    # would read it again from its start. Once nothing has more, the list ends.
+    next_cursor_map: dict[str, str | None] = {r: None for r, token in cursor_map.items() if token is None}
+    for room_id, room_posts, next_token in results:
         views.extend(room_posts)
-        if next_token:
-            next_cursor_map[room_id] = next_token
+        next_cursor_map[room_id] = next_token or None
+    if not any(next_cursor_map.values()):
+        next_cursor_map = {}
     views.sort(key=lambda v: v.origin_server_ts, reverse=True)
     return [_post_view_to_widget_post(v) for v in views], next_cursor_map
 
