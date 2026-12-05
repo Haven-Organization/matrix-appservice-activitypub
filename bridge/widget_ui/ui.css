@@ -417,8 +417,9 @@
     border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite;
   }
   .post-action.on { color: var(--accent); }
-  .post-action-group { display: flex; align-items: center; gap: 2px; }
-  .post-done { display: inline-flex; color: var(--ok); }
+  /* Spaced as the row's other buttons are. */
+  .post-action-group { display: flex; align-items: center; gap: 12px; }
+  .post-done { display: flex; align-items: center; min-height: 36px; padding: 8px; color: var(--ok); }
   .skel { background: var(--system); border-radius: 4px; height: 12px; }
   .skel-card { display: flex; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
   .skel-card .avatar.skel { width: 40px; height: 40px; border-radius: 50%; }
