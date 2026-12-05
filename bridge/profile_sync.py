@@ -448,6 +448,13 @@ async def profile_sync_loop(app: Any) -> None:
 # power level, and how often it looks.
 SIBLING_GRANT_WAIT_SECONDS = 30.0
 SIBLING_GRANT_POLL_SECONDS = 2.0
+# Of the bridges sharing a Profile Room, only the leader (see _grant_leader)
+# raises a joining sibling bot at once. Any other waits this long, then
+# raises it only if it still lacks the power. Well inside the joining
+# bridge's own SIBLING_GRANT_WAIT_SECONDS.
+SIBLING_GRANT_FALLBACK_SECONDS = 10.0
+# One delayed fallback per (room, joining bot).
+_fallbacks: dict[tuple[str, str], asyncio.Task] = {}
 PROFILE_EVENT_TYPES = tuple(EVENT_TYPES[name] for name in ("display_name", "avatar_mxc", "banner_mxc", "topic"))
 
 
@@ -475,13 +482,104 @@ async def _inviter_of(synapse: Any, event: dict, bot: str) -> str | None:
     return invite.get("sender")
 
 
+def _grant_target(power: tuple[dict[str, Any] | None, dict[str, Any], str], granter: str, joiner: str, owner: str) -> int | None:
+    """The level ``granter`` would raise ``joiner`` to: what the profile's
+    state events require, but never above ``granter``'s or ``owner``'s own
+    level. None when ``joiner`` has enough already or ``granter`` can't
+    raise it."""
+    if power[0] is None:
+        return None  # no power levels: anyone may set the profile
+    needed = max(required_level(power, event_type) for event_type in PROFILE_EVENT_TYPES)
+    current = level_of(power, joiner)
+    if current >= needed:
+        return None
+    own = level_of(power, granter)
+    if own < required_level(power, "m.room.power_levels") or own <= current:
+        return None
+    target = min(needed, own, level_of(power, owner))
+    return int(target) if target > current else None
+
+
+def _grant_leader(power: tuple[dict[str, Any] | None, dict[str, Any], str], bots: list[str], joiner: str, owner: str) -> str | None:
+    """Which of ``bots`` (this bridge's bot and the sibling bots in the room)
+    raises ``joiner``: of those able to, room v12+ creators first, then the
+    highest power level, then the lowest MXID. Every bridge works this out
+    the same way, so only one sends."""
+    creators = _creators(power)
+    able = [bot for bot in dict.fromkeys(bots) if bot != joiner and _grant_target(power, bot, joiner, owner) is not None]
+    able.sort(key=lambda bot: (bot not in creators, -level_of(power, bot), bot))
+    return able[0] if able else None
+
+
+async def _joined(synapse: Any, room_id: str, bot: str) -> set[str]:
+    return {
+        event.get("state_key") for event in await synapse.get_full_room_state(room_id, as_user_id=bot)
+        if event.get("type") == "m.room.member" and (event.get("content") or {}).get("membership") == "join"
+    }
+
+
+async def _send_grant(app: Any, room_id: str, joiner: str, owner: str) -> bool:
+    """Raise ``joiner`` by the room's power levels as they are right now.
+    True when a power levels event was sent."""
+    synapse = app.state.synapse
+    bot = bot_of(app)
+    try:
+        power = await room_power(synapse, room_id, bot)
+    except SynapseError:
+        logger.info("Could not read the power levels of %s", room_id, exc_info=True)
+        return False
+    target = _grant_target(power, bot, joiner, owner)
+    if target is None:
+        return False
+    power_levels = power[0] or {}
+    users = dict(power_levels.get("users") or {})
+    users[joiner] = target
+    try:
+        await synapse.send_state_event(room_id, "m.room.power_levels", "", {**power_levels, "users": users}, as_user_id=bot)
+    except SynapseError:
+        logger.info("Could not raise %s in %s", joiner, room_id, exc_info=True)
+        return False
+    logger.info("Raised %s to %s in the Profile Room %s", joiner, target, room_id)
+    return True
+
+
+async def _grant_fallback(app: Any, room_id: str, joiner: str, owner: str) -> None:
+    """When the leader didn't raise ``joiner`` in time, do it."""
+    await asyncio.sleep(SIBLING_GRANT_FALLBACK_SECONDS)
+    try:
+        if joiner in await _joined(app.state.synapse, room_id, bot_of(app)):
+            await _send_grant(app, room_id, joiner, owner)
+    except SynapseError:
+        logger.info("Could not read the members of %s", room_id, exc_info=True)
+
+
+def _schedule_fallback(app: Any, room_id: str, joiner: str, owner: str) -> None:
+    key = (room_id, joiner)
+    running = _fallbacks.get(key)
+    if running is not None and not running.done():
+        return
+    task = asyncio.create_task(_grant_fallback(app, room_id, joiner, owner))
+    _fallbacks[key] = task
+
+    def done(finished: asyncio.Task) -> None:
+        if _fallbacks.get(key) is finished:
+            del _fallbacks[key]
+        if not finished.cancelled() and finished.exception() is not None:
+            logger.warning("Sibling grant fallback failed in %s", room_id, exc_info=finished.exception())
+
+    task.add_done_callback(done)
+
+
 async def maybe_grant_sibling_power(request: Any, event: dict) -> bool:
     """Never claims the event. A sibling bridge's bot (``appservice.other_bot_users``,
     nothing else) joined one of this bridge's Profile Rooms after its owner
     invited it: raise its power level so it may set the room's profile,
     to the highest level the profile's state events require, but never
-    above this bot's own level or the owner's, and never lowering it. True
-    when a power levels event was sent."""
+    above this bot's own level or the owner's, and never lowering it.
+    When several bridges share the room only the leader (``_grant_leader``)
+    does it at once; the others check again after
+    ``SIBLING_GRANT_FALLBACK_SECONDS`` in the background. True when a power
+    levels event was sent."""
     if event.get("type") != "m.room.member" or (event.get("content") or {}).get("membership") != "join":
         return False
     app = request.app
@@ -494,38 +592,25 @@ async def maybe_grant_sibling_power(request: Any, event: dict) -> bool:
         return False  # only rooms this bridge runs as a Profile Room
     synapse = app.state.synapse
     bot = bot_of(app)
-    if await _inviter_of(synapse, event, bot) != record.matrix_user_id:
+    owner = record.matrix_user_id
+    if await _inviter_of(synapse, event, bot) != owner:
         logger.info("Not raising %s in %s: its owner didn't invite it", sibling, room_id)
         return False
     try:
         power = await room_power(synapse, room_id, bot)
+        joined = await _joined(synapse, room_id, bot)
     except SynapseError:
         logger.info("Could not read the power levels of %s", room_id, exc_info=True)
         return False
-    power_levels = power[0]
-    if power_levels is None:
+    if _grant_target(power, bot, sibling, owner) is None:
         return False
-    needed = max(required_level(power, event_type) for event_type in PROFILE_EVENT_TYPES)
-    current = level_of(power, sibling)
-    if current >= needed:
+    leader = _grant_leader(power, [bot, *(s for s in _siblings(app) if s in joined)], sibling, owner)
+    if leader != bot:
+        logger.info("Leaving raising %s in %s to %s", sibling, room_id, leader)
+        _schedule_fallback(app, room_id, sibling, owner)
         return False
-    own = level_of(power, bot)
-    if own < required_level(power, "m.room.power_levels"):
-        logger.info("Not raising %s in %s: I may not change power levels there", sibling, room_id)
-        return False
-    target = min(needed, own, level_of(power, record.matrix_user_id))
-    if target <= current:
-        logger.info("Not raising %s in %s: capped at %s", sibling, room_id, target)
-        return False
-    users = dict(power_levels.get("users") or {})
-    users[sibling] = int(target)
-    try:
-        await synapse.send_state_event(room_id, "m.room.power_levels", "", {**power_levels, "users": users}, as_user_id=bot)
-    except SynapseError:
-        logger.info("Could not raise %s in %s", sibling, room_id, exc_info=True)
-        return False
-    logger.info("Raised %s to %s in the Profile Room %s", sibling, int(target), room_id)
-    return True
+    # Read again right before sending: another bridge may have just done it.
+    return await _send_grant(app, room_id, sibling, owner)
 
 
 async def wait_for_sibling_grant(app: Any, room_id: str, fields: list[str]) -> bool:
