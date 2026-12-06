@@ -164,7 +164,7 @@ async def _maybe_repost_forwarded_post(
 
 
 async def _maybe_suppress_msc4501_repost_record(
-    request: Request, *, relates_to: dict, reposter_matrix_user_id: str,
+    request: Request, *, relates_to: dict, reposter_matrix_user_id: str, native: bool = True,
 ) -> bool:
     """Recognizes -- and consumes, WITHOUT itself reposting anything -- the
     ``org.matrix.msc4501.social.relates_to`` record an MSC4501-aware client
@@ -207,11 +207,17 @@ async def _maybe_suppress_msc4501_repost_record(
 
     Also marks the act for ``bridge.msc4501_records.hold_reaction_repost``:
     the paired 🔁 reaction, held or still to come, is what publishes this
-    one boost."""
+    one boost.
+
+    ``native`` False: the record is another bridge's repost card, not a
+    client's, so this bridge's own card is neither skipped nor redacted
+    for it (each bridge's card shows that network's repost)."""
     reposted_event_id = relates_to.get("event_id")
     if not reposted_event_id:
         return False
     note_repost_act(reposter_matrix_user_id, reposted_event_id, ACT_PLAIN_RECORD)
+    if not native:
+        return True
     await note_msc4501_native_repost(
         request, reposter_matrix_user_id=reposter_matrix_user_id, reposted_event_id=reposted_event_id,
     )
@@ -667,8 +673,11 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
             # just keeps this accompanying record from also publishing the
             # permalink text as a new post in the owner's name; see
             # _maybe_suppress_msc4501_repost_record for the full reasoning.
+            # Another bridge's card (sent by its bot after the same 🔁
+            # reaction) isn't a native record: this bridge's own card stays.
             await _maybe_suppress_msc4501_repost_record(
                 request, relates_to=relates_to, reposter_matrix_user_id=reposter,
+                native=not is_foreign_bridge_user(sender, config),
             )
             return True
         # A genuine quote-post (repost + real commentary), which needs its
