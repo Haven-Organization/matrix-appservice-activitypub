@@ -3774,11 +3774,22 @@ async def _redact_for_ap_object(request: Request, ap_object_id: str | None, *, r
     remote_room = await repository.get_remote_actor_room_by_room_id(target.room_id)
     as_user = remote_room.ghost_user_id if remote_room else None
     try:
-        await request.app.state.synapse.redact_event(
-            target.room_id, target.event_id, reason=reason, as_user_id=as_user
-        )
+        await _redact_as(request.app.state.synapse, target.room_id, target.event_id, reason, as_user)
     except SynapseError:
         logger.warning("Failed to redact %s for %s", target.event_id, reason, exc_info=True)
+
+
+async def _redact_as(synapse, room_id: str, event_id: str, reason: str, ghost: str | None) -> None:
+    """Redact as the ghost of whoever deleted or undid the thing, so the
+    room shows them doing it; if the ghost can't (e.g. it has left the
+    room), as the bot, which can redact anyone's events in rooms it made."""
+    if ghost:
+        try:
+            await synapse.redact_event(room_id, event_id, reason=reason, as_user_id=ghost)
+            return
+        except SynapseError:
+            logger.info("Could not redact %s in %s as %s", event_id, room_id, ghost, exc_info=True)
+    await synapse.redact_event(room_id, event_id, reason=reason)
 
 
 async def _redact_reaction(request: Request, reaction: ReactionRecord) -> None:
@@ -3789,9 +3800,7 @@ async def _redact_reaction(request: Request, reaction: ReactionRecord) -> None:
     while redacting someone else's usually isn't."""
     repository = request.app.state.repository
     try:
-        await request.app.state.synapse.redact_event(
-            reaction.room_id, reaction.event_id, reason="Undo", as_user_id=reaction.reactor_ghost_mxid
-        )
+        await _redact_as(request.app.state.synapse, reaction.room_id, reaction.event_id, "Undo", reaction.reactor_ghost_mxid)
     except SynapseError:
         logger.warning("Failed to redact reaction %s in %s", reaction.event_id, reaction.room_id, exc_info=True)
     await repository.remove_reaction(reaction.activity_id)
@@ -3835,9 +3844,7 @@ async def _redact_repost_reaction(request: Request, target: FederatedEvent, ghos
         if not reaction_event_id:
             continue
         try:
-            await synapse.redact_event(
-                target.room_id, reaction_event_id, reason="Undo Announce", as_user_id=ghost_mxid
-            )
+            await _redact_as(synapse, target.room_id, reaction_event_id, "Undo Announce", ghost_mxid)
         except SynapseError:
             logger.info("Failed to redact repost reaction %s in %s", reaction_event_id, target.room_id, exc_info=True)
 
