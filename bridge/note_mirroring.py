@@ -931,6 +931,32 @@ def build_sibling_repost_note_content(
     )
 
 
+async def sibling_author_name(request: Request, room_id: str, event_id: str) -> str | None:
+    """The Matrix display name of whoever sent ``event_id`` (a sibling
+    bridge's ghost), for a header whose post carries no handle or name of
+    its own. None if it can't be found."""
+    config = request.app.state.config
+    synapse = request.app.state.synapse
+    bot = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
+    try:
+        sender = (await synapse.get_event(room_id, event_id, as_user_id=bot)).get("sender")
+    except SynapseError:
+        return None
+    if not isinstance(sender, str) or not sender:
+        return None
+    for lookup in (
+        lambda: synapse.get_room_state(room_id, "m.room.member", sender, as_user_id=bot),
+        lambda: synapse.get_profile(sender),
+    ):
+        try:
+            name = (await lookup() or {}).get("displayname")
+        except SynapseError:
+            continue
+        if isinstance(name, str) and name.strip():
+            return " ".join(name.split())
+    return None
+
+
 def build_sibling_note(
     base_url: str,
     *,
@@ -941,6 +967,7 @@ def build_sibling_note(
     caption: str,
     is_reply: bool,
     own_media_content: dict | None = None,
+    author_name: str | None = None,
 ) -> tuple[str, dict | None, str]:
     """``(content_html, attachment, link)`` of the AP Note for a repost
     of, or reply to, a sibling bridge's post (``original_content``: that
@@ -949,11 +976,13 @@ def build_sibling_note(
     (``bridge.edit_bridge``) and the serving routes' reconstruction, so
     the three never drift. The attachment is the poster's own media
     (``own_media_content``, a quote's or reply's own image) when there is
-    one, else the original's."""
+    one, else the original's. ``author_name`` (``sibling_author_name``)
+    names the original's author when the post itself doesn't; failing
+    both, the header says "Anonymous"."""
     link = original_content.get("external_url")
     if not isinstance(link, str) or not link:
         link = matrix_to_link(target_room_id, target_event_id, via=[server_name])
-    handle = resolve_cross_bridge_handle(original_content)
+    handle = resolve_cross_bridge_handle(original_content, fallback=author_name or "Anonymous")
     if is_reply:
         content_html = build_sibling_reply_note_content(caption, link, handle)
     else:

@@ -72,6 +72,7 @@ from bridge.note_mirroring import (
     SOCIAL_RELATES_TO_FIELD,
     build_repost_note_content,
     build_sibling_note,
+    sibling_author_name,
     split_repost_caption,
 )
 from bridge.activitypub.urls import (
@@ -831,6 +832,7 @@ async def _reconstruct_sibling_note(
     content_html, attachment, link = build_sibling_note(
         config.bridge.public_base_url, original_content=original, target_room_id=room_id, target_event_id=event_id,
         server_name=config.synapse.server_name, caption=caption, is_reply=record.kind == RECORD_REPLY,
+        author_name=await sibling_author_name(request, room_id, event_id),
     )
     if own_attachment is not None:
         attachment = own_attachment

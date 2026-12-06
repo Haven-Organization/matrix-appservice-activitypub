@@ -75,6 +75,7 @@ from bridge.note_mirroring import (
     deliver_to_actor_or_followers,
     resolve_actor_matrix_identity,
     resolve_cross_bridge_handle,
+    sibling_author_name,
     social_relates_to,
 )
 from bridge.repository import ActorRecord, FederatedEvent, ReactionRecord
@@ -771,6 +772,7 @@ async def send_cross_bridge_quote(
         base, original_content=preview_full_content, target_room_id=target_room_id,
         target_event_id=target_event_id, server_name=config.synapse.server_name,
         caption=caption, is_reply=is_reply, own_media_content=own_media_content,
+        author_name=await sibling_author_name(request, target_room_id, target_event_id),
     )
     if attachment is not None:
         uses_own_media = bool(own_media_content) and build_ap_attachment(base, own_media_content) is not None

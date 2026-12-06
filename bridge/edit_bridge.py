@@ -65,6 +65,7 @@ from bridge.note_mirroring import (
     build_repost_note_content,
     build_sibling_note,
     deliver_to_actor_or_followers,
+    sibling_author_name,
 )
 from bridge.reply_bridge import derive_in_reply_to
 from bridge.synapse_client import SynapseError
@@ -394,7 +395,7 @@ async def _federate_sibling_record_edit(
     content_html, attachment, _link = build_sibling_note(
         base, original_content=original, target_room_id=room_id, target_event_id=event_id,
         server_name=config.synapse.server_name, caption=record.caption, is_reply=record.kind == RECORD_REPLY,
-        own_media_content=own_media,
+        own_media_content=own_media, author_name=await sibling_author_name(request, room_id, event_id),
     )
     if attachment is not None and own_media is not None and build_ap_attachment(base, own_media) is not None:
         await repository.mark_media_published(own_media["url"])
