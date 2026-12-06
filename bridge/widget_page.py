@@ -849,21 +849,19 @@ PAGE = Page(build_page(r"""<!doctype html>
     try { localStorage.setItem(BROWSE_CHOICE_STORAGE_KEY, domain); } catch (e) {}
   }
 
-  // The homeserver, the admin's shortlist (bridge.default_timeline_domains)
-  // and the user's own instances, then "Add instance".
+  // The admin's shortlist (bridge.default_timeline_domains) and the user's
+  // own instances, then "Add instance". Not the bridge's own domain: it
+  // serves no timelines of its own to browse.
   // Ticked ones are in All Instances.
   let instancesChanged = false;
   function browseInstanceOptions(selectedDomain, onAdded, onRemoved) {
     const options = [{ value: "", label: "All Instances" }];
-    if (known().domain && !outsider) options.push({ value: known().domain, label: known().domain, note: "Your homeserver" });
     const listed = instances.all().filter((d) => d !== known().domain);
     listed.forEach((d) => options.push({
       value: d, label: d, checked: instances.isOn(d),
       oncheck: (on) => { instances.set(d, on); instancesChanged = true; },
       ondelete: (close) => removeBrowseInstance(d, close, () => onRemoved(d)),
     }));
-    // One picked but not in the list still shows as chosen.
-    if (selectedDomain && selectedDomain !== known().domain && !listed.includes(selectedDomain)) options.push({ value: selectedDomain, label: selectedDomain });
     options.push({ value: "__add__", label: "Add instance…", separated: true, action: () => openAddBrowseInstanceModal(onAdded) });
     options.push({ value: "__reset__", label: "Reset to default…", action: () => openResetInstancesModal(() => onAdded("")) });
     return options;
@@ -930,17 +928,17 @@ PAGE = Page(build_page(r"""<!doctype html>
     openModal(body);
   }
 
-  // Without a remembered choice, Home opens on the homeserver: ctx says which.
-  function homeReady() { return !!(homeState || typeof loadBrowseChoice(known().domain) === "string"); }
+  // Home opens on the remembered choice if it is still in the list, which
+  // needs the admin's shortlist (ctx, or the hints kept from last time).
+  function homeReady() { return !!(homeState || Array.isArray(known().default_timeline_domains)); }
 
   function renderHomeTimeline(app) {
     if (!homeState) {
-      // First visit ever (nothing in BROWSE_CHOICE_STORAGE_KEY yet)
-      // defaults to the user's own homeserver, not Whole Known Network --
-      // see loadBrowseChoice's own comment for how it tells that apart
-      // from an explicit, remembered choice of Whole Known Network
-      // (stored as "").
-      const initialDomain = loadBrowseChoice(outsider ? "" : known().domain);
+      // All Instances, unless an instance still in the list was picked
+      // last time (one gone from it, or the bridge's own domain from
+      // before it was left out, goes back to All Instances).
+      const remembered = loadBrowseChoice("");
+      const initialDomain = remembered && instances.all().includes(remembered) && remembered !== known().domain ? remembered : "";
       homeState = {
         mode: initialDomain ? "instance" : "home", domain: initialDomain,
         scope: "federated", cursor: "", homeCursorMap: "", posts: [], loading: false, done: false,
