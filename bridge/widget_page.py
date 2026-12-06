@@ -616,7 +616,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       counts: [
         { icon: "reply", count: counts.replies, title: "Replies" },
         { icon: "restart", count: counts.reblogs, title: "Reposts" },
-        { icon: "thumb-up", count: counts.favourites, title: "Favourites" },
+        { icon: "thumb-up", count: counts.favourites, title: "Favorites" },
       ],
       reactions: post.reactions,
       // A real link: the matrix.to click listener (MSC2931 navigate) only
