@@ -19,7 +19,6 @@
     absent: false, // no bridge for this user: the page loads everything itself
     why: "",       // why there's none, said where it matters ("none", "old", "no_access")
     offer: false,  // a bundled copy without a bridge: offers to sign in to one
-    suggest: null, // the bridge config.json suggests ("sign_in": "ask"): {label, address}
     failed: "",    // the bridge signed in to that gave no access, as its host
     asked: false,  // signed in to a bridge the user chose: a session without access is refused
     restart: null, // the page's start(), to sign in again
@@ -34,12 +33,13 @@
   // names for it: "bridges", a list of {url or server, servers, sign_in}, the
   // first whose servers name the user's ("*": anyone) is theirs. "server"
   // names a server whose well-known lists the bridge (see wellKnownBridge).
-  // "sign_in": "ask" starts without it and suggests it when signing in;
-  // anything else signs in straight away. A single "bridge" is read the same
-  // way. Anyone else may sign in to a bridge they choose, remembered.
+  // It signs in straight away, unless "sign_in" is "ask" (kept from before
+  // there was a choice: a user who signed in to it then still is). A single
+  // "bridge" is read the same way. Anyone else may sign in to a bridge they
+  // choose, remembered.
   async function findBridge(params) {
     if (!BUNDLED) return;
-    Object.assign(bridge, { base: "", absent: false, why: "", offer: false, suggest: null, failed: "", asked: false });
+    Object.assign(bridge, { base: "", absent: false, why: "", offer: false, failed: "", asked: false });
     bundle = {};
     try {
       const res = await fetch("config.json", { cache: "no-store" });
@@ -62,12 +62,8 @@
       if (base) Object.assign(bridge, { base, absent: false, why: "", offer: false });
       return;
     }
-    if (entry) {
-      const label = typeof entry.server === "string" && entry.server ? entry.server : hostOf(entry.url);
-      if (label) bridge.suggest = { label, address: entry.server || entry.url };
-    }
     let chosen = chosenBridge(user);
-    // Signed in to the suggested bridge before choices were remembered.
+    // Signed in to an "ask" entry's bridge before choices were remembered.
     const old = entry && cleanBase(entry.url);
     if (!chosen && old && signedInBefore(old, user)) chosen = old;
     if (chosen) Object.assign(bridge, { base: chosen, absent: false, why: "", offer: false, asked: true });
@@ -97,7 +93,7 @@
   // if it lists none.
   const WELL_KNOWN_BRIDGES = "software.haven.bridges";
   async function wellKnownBridge(server) {
-    const host = hostOf("https://" + String(server).trim().replace(/^https:\/\//i, "").replace(/\/.*$/, ""));
+    const host = hostOf("https://" + String(server).trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, ""));
     if (!host) return null;
     try {
       const res = await fetchSoon("https://" + host + "/.well-known/matrix/client");
@@ -114,11 +110,12 @@
     } catch (e) { return false; }
   }
   // What someone typed: a server that lists a bridge of this kind
-  // ("example.org"), or a bridge's own address ("bridge.example.org").
+  // ("example.org"), or a bridge's own address ("bridge.example.org"), with
+  // or without "https://" or "http://" in front. Always reached over https.
   async function resolveBridge(text) {
-    const typed = String(text || "").trim();
+    const typed = String(text || "").trim().replace(/^https?:\/\//i, "");
     if (!typed) return null;
-    const base = cleanBase(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : "https://" + typed);
+    const base = cleanBase("https://" + typed);
     if (!base) return null;
     if (new URL(base).pathname === "/") {
       const listed = await wellKnownBridge(new URL(base).host);
@@ -138,52 +135,57 @@
     try { localStorage.removeItem(choiceKey(user)); localStorage.removeItem(signInKey(base, user)); } catch (e) {}
   }
   // The Sign In button: which bridge, then the page starts again with it.
+  // The user's homeserver is chosen if it lists a bridge, else an address
+  // they type.
   function signInToBridge(network) {
     const user = new URLSearchParams(location.search).get("user") || "";
     const home = user.slice(user.indexOf(":") + 1);
     const body = modalBody("Sign in to a bridge");
     const error = errorBox();
     const typed = el("input", { type: "text", placeholder: "Server or bridge address", autocomplete: "off", spellcheck: "false" });
-    const other = el("div", { class: "hidden" }, [typed]);
-    let picked = null, homeBase = undefined;
-    const rows = [];
+    const other = el("div", { class: "bridge-address hidden" }, [typed]);
+    let picked = null, homeBase = null;
+    const rows = {};
     function row(key, title, note) {
-      const node = el("button", { type: "button", class: "cp-room-row", onclick: () => pick(key) }, [
+      const radio = el("input", { type: "radio", name: "bridge-choice", value: key });
+      radio.addEventListener("change", () => pick(key));
+      const node = el("label", { class: "cp-room-row" }, [
+        radio,
         el("div", { class: "meta" }, [el("div", { class: "name", text: title }), el("div", { class: "note", text: note })]),
       ]);
-      node.dataset.key = key;
-      rows.push(node);
+      rows[key] = { node, radio };
       return node;
     }
     function pick(key) {
       picked = key;
       error.hide();
-      rows.forEach((r) => {
-        const on = r.dataset.key === key;
-        r.classList.toggle("current", on);
-        const mark = r.querySelector(".icon");
-        if (mark) mark.remove();
-        if (on) r.appendChild(icon("check"));
+      Object.keys(rows).forEach((k) => {
+        rows[k].radio.checked = k === key;
+        rows[k].node.classList.toggle("current", k === key);
       });
       other.classList.toggle("hidden", key !== "other");
       if (key === "other") typed.focus();
     }
-    const homeRow = row("home", "Your homeserver", home + ": looking for its " + network + " bridge…");
-    homeRow.disabled = true;
-    const list = el("div", { class: "cp-room-list" }, [homeRow]);
-    if (bridge.suggest) list.appendChild(row("suggest", bridge.suggest.label, "Suggested by this app"));
-    list.appendChild(row("other", "Another server", "Type its address, like example.org, or a bridge's own address"));
+    function enable(key, on) {
+      rows[key].radio.disabled = !on;
+      rows[key].node.classList.toggle("disabled", !on);
+    }
+    const list = el("div", { class: "cp-room-list", role: "radiogroup", "aria-label": "Where to sign in" }, [
+      row("home", "Your homeserver", home + ": looking for its " + network + " bridge…"),
+      row("other", "Another server", "Type its address, like example.org, or a bridge's own address"),
+    ]);
+    enable("home", false);
     wellKnownBridge(home).then((base) => {
       homeBase = base;
-      homeRow.disabled = !base;
-      homeRow.querySelector(".note").textContent = home + (base ? "" : ": doesn't list a " + network + " bridge");
+      enable("home", !!base);
+      rows.home.node.querySelector(".note").textContent = home + (base ? "" : ": doesn't list a " + network + " bridge");
+      // Unless the user has already chosen.
+      if (!picked) pick(base ? "home" : "other");
     });
     async function submit() {
       if (!picked) { error.show("Choose where to sign in."); return; }
-      let base = null, where = "";
-      if (picked === "home") { base = homeBase; where = home; }
-      else if (picked === "suggest") { base = await resolveBridge(bridge.suggest.address); where = bridge.suggest.label; }
-      else {
+      let base = homeBase, where = home;
+      if (picked === "other") {
         where = typed.value.trim();
         if (!where) { error.show("Type a server or bridge address."); return; }
         go.disabled = true;

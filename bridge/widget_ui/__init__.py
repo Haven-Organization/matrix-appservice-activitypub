@@ -187,7 +187,7 @@ _CONFIG_EXAMPLE = {
     "bridges": [
         {"url": "https://bridge.example.org", "servers": ["example.org"]},
         {"url": "https://bridge.example.com", "servers": ["example.com"]},
-        {"server": "example.com", "servers": ["*"], "sign_in": "ask"},
+        {"server": "example.net", "servers": ["example.net"]},
     ],
 }
 
@@ -206,11 +206,11 @@ list of {{"url" or "server", "servers", "sign_in"}}: "url" is where a bridge
 serves /widget, or "server" a server whose Matrix client well-known lists it
 (below), "servers" the homeservers whose users use it ("*" for anyone), and
 the first entry naming the user's homeserver is theirs. It signs in straight
-away unless "sign_in" is "ask": then it starts without the bridge, and the
-Sign In button suggests it. Anyone without a bridge can press Sign In and
-choose their own homeserver, the suggested bridge, or an address they type
-(a server, or a bridge's own address), remembered once signed in and
-forgotten again if the bridge gives that user no access. (A single "bridge"
+away unless "sign_in" is "ask" (kept from before there was a choice: users
+who signed in to it then still are). Anyone without a bridge can press Sign
+In and choose their own homeserver, if its well-known lists a bridge, or an
+address they type (a server, or a bridge's own address), remembered once
+signed in and forgotten again if the bridge gives that user no access. (A single "bridge"
 entry is read the same way.)
 
 A server lists its bridges in /.well-known/matrix/client, which homeservers
