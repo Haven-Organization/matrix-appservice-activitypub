@@ -12,6 +12,7 @@ Setting the bridge up, natively or in Docker. For what the bridge does, see [REA
   - [Bot encryption](#bot-encryption)
 - [4. Run the bridge](#4-run-the-bridge)
 - [5. Verify](#5-verify)
+- [Letting apps find the bridge](#letting-apps-find-the-bridge)
 
 ## Requirements
 
@@ -169,3 +170,20 @@ To build from your own checkout instead of pulling the published image (e.g. to 
 ```sh
 .venv/bin/python scripts/simulate_remote_follow.py --username <a-linked-profile>
 ```
+
+## Letting apps find the bridge
+
+An app that ships this bridge's widget (see `python -m bridge.widget_export`) lets someone without a bridge sign in to one: their own homeserver's, one the app suggests, or any address they type. To be found by your server's address alone, list the bridge in your homeserver's `/.well-known/matrix/client`, which homeservers already serve to apps with CORS open, under `software.haven.bridges`, keyed `activitypub`. One address then finds all three of these bridges:
+
+```json
+{
+  "m.homeserver": {"base_url": "https://matrix.example.org"},
+  "software.haven.bridges": {
+    "activitypub": "https://bridge.example.org",
+    "atproto": "https://pds.example.org",
+    "nostr": "https://nostr.example.org"
+  }
+}
+```
+
+Each value is the address the bridge serves `/widget` at: its main one, or in an additional domain's own well-known that domain's `public_base_url`. Typing the bridge's own address also works: the widget checks that `/widget/bundle/manifest.json` there names a fediverse bridge (`"bridge": "activitypub"`).

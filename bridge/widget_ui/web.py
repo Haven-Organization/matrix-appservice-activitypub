@@ -36,19 +36,21 @@ def _file_response(request: Request, files: dict[str, tuple[str, bytes, bytes]],
     return Response(content, media_type=media_type, headers=headers)
 
 
-def add_bundle_routes(router: APIRouter, page: Page) -> None:
+def add_bundle_routes(router: APIRouter, page: Page, kind: str = "") -> None:
     """Adds to ``router`` the routes a bundled copy's loader
     (``export_bundle``) gets the bridge's current page from, for its users
     of the homeservers its config.json "live" names:
     ``/widget/bundle/manifest.json``, never kept, names the script and
     styles, which are kept for good under their names. Each bridge adds
-    these to the router of its other /widget routes."""
+    these to the router of its other /widget routes. ``kind`` names the
+    bridge in the manifest ("activitypub", "atproto", "nostr"), so a widget
+    told this address can check it is a bridge of its own kind."""
 
     @router.get("/widget/bundle/manifest.json")
     async def widget_bundle_manifest() -> JSONResponse:
         js, css, _ = page.bundled
         return JSONResponse(
-            {"loader_min": LOADER_MIN, "api": API_VERSION, "api_min": API_MIN,
+            {"bridge": kind, "loader_min": LOADER_MIN, "api": API_VERSION, "api_min": API_MIN,
              "js": f"/widget/bundle/{js}", "css": f"/widget/bundle/{css}"},
             headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
         )

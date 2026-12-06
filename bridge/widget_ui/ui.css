@@ -493,6 +493,7 @@
   .cp-room-list { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; max-height: 50vh; overflow-y: auto; }
   .cp-room-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .cp-room-row:hover, .cp-room-row:focus-visible, .cp-room-row.current { background: var(--system); }
+  .cp-room-row:disabled { opacity: .55; cursor: default; background: none; }
   .cp-room-row .cp-room-avatar { width: 36px; height: 36px; font-size: 15px; flex: none; }
   .cp-room-row .meta { flex: 1; min-width: 0; }
   .cp-room-title { display: flex; align-items: center; gap: 6px; min-width: 0; }

@@ -18,8 +18,10 @@
     base: "",      // the bridge's address; "" is the page's own server
     absent: false, // no bridge for this user: the page loads everything itself
     why: "",       // why there's none, said where it matters ("none", "old", "no_access")
-    offer: "",     // a bridge the user may sign in to (config.json "sign_in": "ask")
-    asked: false,  // signed in to that offered bridge: a session without access is refused
+    offer: false,  // a bundled copy without a bridge: offers to sign in to one
+    suggest: null, // the bridge config.json suggests ("sign_in": "ask"): {label, address}
+    failed: "",    // the bridge signed in to that gave no access, as its host
+    asked: false,  // signed in to a bridge the user chose: a session without access is refused
     restart: null, // the page's start(), to sign in again
     url(path) { return this.base + path; },
   };
@@ -29,13 +31,15 @@
   // address, which a room's widget could point anywhere.
   let bundle = {};
   // A bundled copy uses a bridge only for users of the homeservers config.json
-  // names for it: "bridges", a list of {url, servers, sign_in}, the first
-  // whose servers name the user's ("*": anyone) is theirs. "sign_in": "ask"
-  // starts without it and offers to sign in, remembered once done; anything
-  // else signs in straight away. A single "bridge" is read the same way.
+  // names for it: "bridges", a list of {url or server, servers, sign_in}, the
+  // first whose servers name the user's ("*": anyone) is theirs. "server"
+  // names a server whose well-known lists the bridge (see wellKnownBridge).
+  // "sign_in": "ask" starts without it and suggests it when signing in;
+  // anything else signs in straight away. A single "bridge" is read the same
+  // way. Anyone else may sign in to a bridge they choose, remembered.
   async function findBridge(params) {
     if (!BUNDLED) return;
-    Object.assign(bridge, { base: "", absent: false, why: "", offer: "", asked: false });
+    Object.assign(bridge, { base: "", absent: false, why: "", offer: false, suggest: null, failed: "", asked: false });
     bundle = {};
     try {
       const res = await fetch("config.json", { cache: "no-store" });
@@ -49,35 +53,164 @@
       const servers = e && Array.isArray(e.servers) ? e.servers.map((s) => String(s).toLowerCase()) : [];
       return servers.includes(server) || servers.includes("*");
     }) : null;
-    let url = null;
-    try { url = new URL(entry.url); } catch (e) {}
     bridge.absent = true;
     bridge.why = "none";
-    if (!url || url.protocol !== "https:") return;
-    const base = url.origin + url.pathname.replace(/\/+$/, "");
-    if (entry.sign_in === "ask" && !signedInBefore(base, user)) {
-      bridge.offer = base;
+    if (!user.startsWith("@") || !server) return;
+    bridge.offer = true;
+    if (entry && entry.sign_in !== "ask") {
+      const base = await entryBridge(entry);
+      if (base) Object.assign(bridge, { base, absent: false, why: "", offer: false });
       return;
     }
-    Object.assign(bridge, { base, absent: false, why: "", asked: entry.sign_in === "ask" });
+    if (entry) {
+      const label = typeof entry.server === "string" && entry.server ? entry.server : hostOf(entry.url);
+      if (label) bridge.suggest = { label, address: entry.server || entry.url };
+    }
+    let chosen = chosenBridge(user);
+    // Signed in to the suggested bridge before choices were remembered.
+    const old = entry && cleanBase(entry.url);
+    if (!chosen && old && signedInBefore(old, user)) chosen = old;
+    if (chosen) Object.assign(bridge, { base: chosen, absent: false, why: "", offer: false, asked: true });
+  }
+  // An https address with no query, as a bridge's base; null if it isn't one.
+  function cleanBase(text) {
+    let url;
+    try { url = new URL(String(text)); } catch (e) { return null; }
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    return url.origin + url.pathname.replace(/\/+$/, "");
+  }
+  function hostOf(text) {
+    try { return new URL(String(text)).host; } catch (e) { return ""; }
+  }
+  async function entryBridge(entry) {
+    if (typeof entry.server === "string" && entry.server) return wellKnownBridge(entry.server);
+    return cleanBase(entry.url);
+  }
+  function fetchSoon(url) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 8000);
+    return fetch(url, { signal: stop.signal, cache: "no-store", credentials: "omit" }).finally(() => clearTimeout(timer));
+  }
+  // The bridge of this kind (BRIDGE_KIND) a server lists in its Matrix
+  // client well-known, under WELL_KNOWN_BRIDGES: {"activitypub": url,
+  // "atproto": url, "nostr": url}. One address then finds all three. null
+  // if it lists none.
+  const WELL_KNOWN_BRIDGES = "software.haven.bridges";
+  async function wellKnownBridge(server) {
+    const host = hostOf("https://" + String(server).trim().replace(/^https:\/\//i, "").replace(/\/.*$/, ""));
+    if (!host) return null;
+    try {
+      const res = await fetchSoon("https://" + host + "/.well-known/matrix/client");
+      if (!res.ok) return null;
+      const listed = ((await res.json()) || {})[WELL_KNOWN_BRIDGES];
+      return listed && typeof listed[BRIDGE_KIND] === "string" ? cleanBase(listed[BRIDGE_KIND]) : null;
+    } catch (e) { return null; }
+  }
+  // Whether base is a bridge of this kind: its manifest says so.
+  async function isBridge(base) {
+    try {
+      const res = await fetchSoon(base + "/widget/bundle/manifest.json");
+      return res.ok && ((await res.json()) || {}).bridge === BRIDGE_KIND;
+    } catch (e) { return false; }
+  }
+  // What someone typed: a server that lists a bridge of this kind
+  // ("example.org"), or a bridge's own address ("bridge.example.org").
+  async function resolveBridge(text) {
+    const typed = String(text || "").trim();
+    if (!typed) return null;
+    const base = cleanBase(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : "https://" + typed);
+    if (!base) return null;
+    if (new URL(base).pathname === "/") {
+      const listed = await wellKnownBridge(new URL(base).host);
+      if (listed) return listed;
+    }
+    return await isBridge(base) ? base : null;
+  }
+  function choiceKey(user) { return "bridge-choice:" + user; }
+  function chosenBridge(user) {
+    try { return cleanBase(localStorage.getItem(choiceKey(user)) || ""); } catch (e) { return null; }
   }
   function signInKey(base, user) { return "bridge-sign-in:" + base + " " + user; }
   function signedInBefore(base, user) {
     try { return localStorage.getItem(signInKey(base, user)) === "1"; } catch (e) { return false; }
   }
-  // The Sign In button: remembered, then the page starts again with it.
-  function signInToBridge() {
+  function forgetChoice(base, user) {
+    try { localStorage.removeItem(choiceKey(user)); localStorage.removeItem(signInKey(base, user)); } catch (e) {}
+  }
+  // The Sign In button: which bridge, then the page starts again with it.
+  function signInToBridge(network) {
     const user = new URLSearchParams(location.search).get("user") || "";
-    try { localStorage.setItem(signInKey(bridge.offer, user), "1"); } catch (e) {}
-    if (bridge.restart) bridge.restart();
+    const home = user.slice(user.indexOf(":") + 1);
+    const body = modalBody("Sign in to a bridge");
+    const error = errorBox();
+    const typed = el("input", { type: "text", placeholder: "Server or bridge address", autocomplete: "off", spellcheck: "false" });
+    const other = el("div", { class: "hidden" }, [typed]);
+    let picked = null, homeBase = undefined;
+    const rows = [];
+    function row(key, title, note) {
+      const node = el("button", { type: "button", class: "cp-room-row", onclick: () => pick(key) }, [
+        el("div", { class: "meta" }, [el("div", { class: "name", text: title }), el("div", { class: "note", text: note })]),
+      ]);
+      node.dataset.key = key;
+      rows.push(node);
+      return node;
+    }
+    function pick(key) {
+      picked = key;
+      error.hide();
+      rows.forEach((r) => {
+        const on = r.dataset.key === key;
+        r.classList.toggle("current", on);
+        const mark = r.querySelector(".icon");
+        if (mark) mark.remove();
+        if (on) r.appendChild(icon("check"));
+      });
+      other.classList.toggle("hidden", key !== "other");
+      if (key === "other") typed.focus();
+    }
+    const homeRow = row("home", "Your homeserver", home + ": looking for its " + network + " bridge…");
+    homeRow.disabled = true;
+    const list = el("div", { class: "cp-room-list" }, [homeRow]);
+    if (bridge.suggest) list.appendChild(row("suggest", bridge.suggest.label, "Suggested by this app"));
+    list.appendChild(row("other", "Another server", "Type its address, like example.org, or a bridge's own address"));
+    wellKnownBridge(home).then((base) => {
+      homeBase = base;
+      homeRow.disabled = !base;
+      homeRow.querySelector(".note").textContent = home + (base ? "" : ": doesn't list a " + network + " bridge");
+    });
+    async function submit() {
+      if (!picked) { error.show("Choose where to sign in."); return; }
+      let base = null, where = "";
+      if (picked === "home") { base = homeBase; where = home; }
+      else if (picked === "suggest") { base = await resolveBridge(bridge.suggest.address); where = bridge.suggest.label; }
+      else {
+        where = typed.value.trim();
+        if (!where) { error.show("Type a server or bridge address."); return; }
+        go.disabled = true;
+        base = await resolveBridge(where);
+        go.disabled = false;
+      }
+      if (!base) { error.show("Couldn't find a " + network + " bridge at " + where + "."); return; }
+      try { localStorage.setItem(choiceKey(user), base); } catch (e) {}
+      closeModal();
+      if (bridge.restart) bridge.restart();
+    }
+    typed.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    const go = primaryButton("Sign In", submit);
+    body.appendChild(el("div", { class: "sub", text: "Choose the server whose " + network + " bridge has given you access. Signing in tells that bridge your Matrix ID." }));
+    body.appendChild(list);
+    body.appendChild(other);
+    body.appendChild(error);
+    body.appendChild(modalActions([plainButton("Cancel", closeModal), go]));
+    openModal(body);
   }
   // A session from a bridge the user signed in to on purpose, which gives
   // them nothing (no access there): back to doing without, said so, and
   // not tried again by itself. False: don't use the session.
   function acceptSession(session) {
     if (!bridge.asked || !session.outsider) return true;
-    try { localStorage.removeItem(signInKey(bridge.base, new URLSearchParams(location.search).get("user") || "")); } catch (e) {}
-    Object.assign(bridge, { offer: bridge.base, base: "", absent: true, why: "no_access", asked: false });
+    forgetChoice(bridge.base, new URLSearchParams(location.search).get("user") || "");
+    Object.assign(bridge, { offer: true, failed: hostOf(bridge.base), base: "", absent: true, why: "no_access", asked: false });
     return false;
   }
   // A list of strings from config.json.
@@ -973,13 +1106,11 @@
         el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
       ];
       if (bridge.offer) {
-        // A bundled copy that knows a bridge this user may have access to.
-        let host = bridge.offer;
-        try { host = new URL(bridge.offer).host; } catch (e) {}
+        // A bundled copy: the user may have access to a bridge elsewhere.
         what.push(bridge.why === "no_access"
-          ? el("div", { class: "sub", text: "You signed in to the bridge at " + host + ", but it hasn't given your account access. Its admin can." })
-          : el("div", { class: "sub", text: "Given access to the bridge at " + host + "? Sign in to use it." }));
-        what.push(el("div", { class: "row" }, [primaryButton(bridge.why === "no_access" ? "Try again" : "Sign In", signInToBridge)]));
+          ? el("div", { class: "sub", text: "You signed in to the bridge at " + bridge.failed + ", but it hasn't given your account access. Its admin can, or sign in to another." })
+          : el("div", { class: "sub", text: "Have access to a " + p.network + " bridge on another server? Sign in to use it." }));
+        what.push(el("div", { class: "row" }, [primaryButton("Sign In", () => signInToBridge(p.network))]));
       }
     }
     return el("div", { class: "profile-ad" }, [

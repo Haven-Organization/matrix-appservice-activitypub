@@ -60,6 +60,9 @@ PAGE = Page(build_page(r"""<!doctype html>
   if (theme.indexOf("dark") !== -1) document.documentElement.setAttribute("data-theme", "dark");
   else if (theme.indexOf("light") !== -1) document.documentElement.setAttribute("data-theme", "light");
 
+  // Which bridge this is, as server well-knowns and manifests name it.
+  const BRIDGE_KIND = "activitypub";
+
 /*UI_JS*/
 
 /*DIRECT_JS*/

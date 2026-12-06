@@ -2475,4 +2475,4 @@ async def widget_file(request: Request, name: str) -> Response:
 
 
 # What a bundled copy's loader gets the current page from (config.json "live").
-add_bundle_routes(router, _PAGE)
+add_bundle_routes(router, _PAGE, "activitypub")

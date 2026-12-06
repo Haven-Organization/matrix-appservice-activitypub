@@ -187,7 +187,7 @@ _CONFIG_EXAMPLE = {
     "bridges": [
         {"url": "https://bridge.example.org", "servers": ["example.org"]},
         {"url": "https://bridge.example.com", "servers": ["example.com"]},
-        {"url": "https://bridge.example.com", "servers": ["*"], "sign_in": "ask"},
+        {"server": "example.com", "servers": ["*"], "sign_in": "ask"},
     ],
 }
 
@@ -202,13 +202,21 @@ read the app's storage.
 It is set up by a config.json beside index.html (see config.example.json).
 Without "bridges" there, it never contacts a bridge: it loads everything
 straight from the sources, as for anyone without a profile. "bridges" is a
-list of {{"url", "servers", "sign_in"}}: "url" is where a bridge serves /widget,
-"servers" the homeservers whose users use it ("*" for anyone), and the first
-entry naming the user's homeserver is theirs. It signs in straight away
-unless "sign_in" is "ask": then it starts without the bridge and offers a
-Sign In button, remembered once signed in, and forgotten again if the bridge
-gives that user no access. Everyone else goes without. (A single "bridge"
+list of {{"url" or "server", "servers", "sign_in"}}: "url" is where a bridge
+serves /widget, or "server" a server whose Matrix client well-known lists it
+(below), "servers" the homeservers whose users use it ("*" for anyone), and
+the first entry naming the user's homeserver is theirs. It signs in straight
+away unless "sign_in" is "ask": then it starts without the bridge, and the
+Sign In button suggests it. Anyone without a bridge can press Sign In and
+choose their own homeserver, the suggested bridge, or an address they type
+(a server, or a bridge's own address), remembered once signed in and
+forgotten again if the bridge gives that user no access. (A single "bridge"
 entry is read the same way.)
+
+A server lists its bridges in /.well-known/matrix/client, which homeservers
+already serve to apps with CORS open, so one address finds all three:
+"software.haven.bridges": {{"activitypub": "https://...", "atproto":
+"https://...", "nostr": "https://..."}}.
 
 "live" runs a bridge's current page in this copy instead of the one bundled
 here, so fixes reach users between releases of the app. It is a list of
