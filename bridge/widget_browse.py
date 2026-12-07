@@ -72,7 +72,7 @@ from bridge.activitypub.nodeinfo import remote_software_name
 from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
 from bridge.activitypub.routes import _build_profile_post_views
 from bridge.activitypub.urls import username_from_actor_url
-from bridge.activitypub.webfinger import WebfingerError, resolve_remote_actor_id
+from bridge.activitypub.webfinger import WebfingerError, WebfingerUnreachableError, resolve_remote_actor_id
 from bridge.instance_auth import InstanceAuthError
 from bridge.widget import _session_user
 from bridge.widget_limits import charge, shared_cache
@@ -856,6 +856,12 @@ async def browse_home(
     )
 
 
+def _unreachable(host: str) -> JSONResponse:
+    """No results, because ``host`` didn't answer (down, timed out, or a
+    server error) rather than because it has nobody by that name."""
+    return JSONResponse({"accounts": [], "unreachable": host.lower()}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/widget/api/browse/search")
 async def browse_search(request: Request, q: str, domain: str = "") -> JSONResponse:
     """Look up a fediverse account. An exact ``@user@host`` (or
@@ -863,7 +869,9 @@ async def browse_search(request: Request, q: str, domain: str = "") -> JSONRespo
     software at all. Anything else is treated as a fuzzy name to search
     for on ``domain`` (only if it's Mastodon-API-compatible) -- there is no
     such thing as "search the whole fediverse"; every real search API is
-    scoped to one instance's own index."""
+    scoped to one instance's own index. When the server asked doesn't
+    answer, ``unreachable`` names it, so the widget can say so instead of
+    showing no results."""
     matrix_user_id = _session_user(request)
     q = q.strip()
     if not q:
@@ -875,6 +883,8 @@ async def browse_search(request: Request, q: str, domain: str = "") -> JSONRespo
         try:
             actor_id = await resolve_remote_actor_id(http_client, handle)
             doc = await fetch_actor(request, actor_id)
+        except WebfingerUnreachableError:
+            return _unreachable(handle.split("@", 1)[1])
         except (WebfingerError, RemoteActorFetchError):
             return JSONResponse({"accounts": []}, headers={"Cache-Control": "no-store"})
         name = doc.get("name") if isinstance(doc.get("name"), str) else None
@@ -917,7 +927,9 @@ async def browse_search(request: Request, q: str, domain: str = "") -> JSONRespo
                 json={"username": q, "limit": 8},
             )
         except httpx.HTTPError:
-            return JSONResponse({"accounts": []}, headers={"Cache-Control": "no-store"})
+            return _unreachable(domain)
+        if response.status_code >= 500:
+            return _unreachable(domain)
         if response.status_code != 200:
             return JSONResponse({"accounts": []}, headers={"Cache-Control": "no-store"})
         try:
@@ -946,7 +958,9 @@ async def browse_search(request: Request, q: str, domain: str = "") -> JSONRespo
             headers=headers,
         )
     except httpx.HTTPError:
-        return JSONResponse({"accounts": []}, headers={"Cache-Control": "no-store"})
+        return _unreachable(domain)
+    if response.status_code >= 500:
+        return _unreachable(domain)
     if response.status_code != 200:
         return JSONResponse({"accounts": []}, headers={"Cache-Control": "no-store"})
     try:

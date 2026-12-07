@@ -1001,9 +1001,17 @@ PAGE = Page(build_page(r"""<!doctype html>
         openThreadView(q);
         return;
       }
+      searchResults.appendChild(el("div", { class: "muted", text: "Searching…" }));
       try {
         const data = await loadSearch(q, state.domain || (outsider ? instances.enabled()[0] : known().domain) || "");
-        if (!data.accounts.length) { searchResults.appendChild(el("div", { class: "muted", text: "No accounts found." })); return; }
+        searchResults.innerHTML = "";
+        if (!data.accounts.length) {
+          const text = data.unreachable
+            ? data.unreachable + " isn't responding right now, so it couldn't be searched. Try again later."
+            : "No accounts found.";
+          searchResults.appendChild(el("div", { class: "muted", text }));
+          return;
+        }
         data.accounts.forEach((a) => {
           searchResults.appendChild(el("div", { class: "list-item clickable", onclick: () => openAccountProfile(a.actor_id) }, [
             avatarEl(a.avatar_url, a.display_name),
@@ -1013,7 +1021,10 @@ PAGE = Page(build_page(r"""<!doctype html>
             ]),
           ]));
         });
-      } catch (err) { if (err.undecided) searchResults.appendChild(loadFailed(err, runSearchOrImport)); else toast(err.message, false); }
+      } catch (err) {
+        searchResults.innerHTML = "";
+        if (err.undecided) searchResults.appendChild(loadFailed(err, runSearchOrImport)); else toast(err.message, false);
+      }
     }
     // One box, two jobs: a handle or name looks accounts up, a pasted link
     // opens that post.
@@ -1485,7 +1496,9 @@ PAGE = Page(build_page(r"""<!doctype html>
     function resolveThenRefresh() {
       return api("/widget/api/browse/search?q=" + encodeURIComponent(view.handle)).then((data) => {
         const account = data.accounts && data.accounts[0];
-        if (!account || !account.actor_id) throw new Error("Couldn't find that account.");
+        if (!account || !account.actor_id) {
+          throw new Error(data.unreachable ? data.unreachable + " isn't responding right now. Try again later." : "Couldn't find that account.");
+        }
         actorId = account.actor_id;
         return refresh();
       });
