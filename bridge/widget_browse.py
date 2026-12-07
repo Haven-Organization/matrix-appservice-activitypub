@@ -760,7 +760,7 @@ async def browse_timeline(request: Request, domain: str, scope: str = "local", m
 
 @router.get("/widget/api/browse/home")
 async def browse_home(
-    request: Request, max_id_map: str = "", extra_domains: str = "", domains: str = ""
+    request: Request, max_id_map: str = "", extra_domains: str = "", domains: str = "", scope: str = "federated"
 ) -> JSONResponse:
     """The widget's "Whole Known Network" feed: every configured
     ``bridge.default_timeline_domains`` instance's OWN federated ("whole
@@ -786,6 +786,9 @@ async def browse_home(
 
     ``domains`` (comma-separated) asks for just those instances instead,
     for a page that loads the others itself (``widget_direct.js``).
+
+    ``scope`` "local" merges each instance's local timeline instead (only
+    posts by its own accounts), the Local tab of All Instances.
     """
     matrix_user_id = _session_user(request)
     config = request.app.state.config
@@ -808,7 +811,7 @@ async def browse_home(
                 if family is None:
                     return domain, [], None, False, False, False
                 posts, next_max_id, needs_login = await _fetch_timeline_any(
-                    request, domain=domain, family=family, local=False,
+                    request, domain=domain, family=family, local=scope == "local",
                     max_id=cursor_map.get(domain), matrix_user_id=matrix_user_id,
                 )
                 return domain, posts, next_max_id, True, needs_login, False

@@ -712,8 +712,10 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   // All Instances: what the page may load itself and what the bridge does,
-  // merged as browse_home merges.
-  async function loadHome(cursorMap) {
+  // merged as browse_home merges. scope "local": each instance's local
+  // timeline, else its federated one.
+  async function loadHome(cursorMap, scope) {
+    scope = scope === "local" ? "local" : "federated";
     await instancesKnown();
     let cursors = {};
     try { cursors = cursorMap ? JSON.parse(cursorMap) : {}; } catch (e) {}
@@ -729,7 +731,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         out.timed_out_domains.push(...domains.filter((d) => own.includes(d)));
         return;
       }
-      const data = await api("/widget/api/browse/home?domains=" + encodeURIComponent(domains.join(",")) + "&max_id_map=" + encodeURIComponent(JSON.stringify(cursors)));
+      const data = await api("/widget/api/browse/home?domains=" + encodeURIComponent(domains.join(",")) + "&max_id_map=" + encodeURIComponent(JSON.stringify(cursors)) + "&scope=" + scope);
       out.supported = out.supported || data.supported;
       out.needs_login_domains.push(...data.needs_login_domains);
       out.timed_out_domains.push(...data.timed_out_domains);
@@ -741,7 +743,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     bridged.catch(() => {});
     await Promise.all(own.filter((d) => wanted.includes(d)).map(async (d) => {
       try {
-        const page = await directTimeline(d, "federated", cursors[d] || "", 8000);
+        const page = await directTimeline(d, scope, cursors[d] || "", 8000);
         out.supported = out.supported || page.supported;
         if (page.needs_login) out.needs_login_domains.push(d);
         out.posts.push(...page.posts);
@@ -1120,7 +1122,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       try {
         let data;
         if (state.mode === "home") {
-          data = await loadPage(() => loadHome(state.homeCursorMap));
+          data = await loadPage(() => loadHome(state.homeCursorMap, state.scope));
           state.homeCursorMap = data.next_max_id_map || "";
           state.done = !data.next_max_id_map;
           state.unsupported = !data.supported;
