@@ -875,7 +875,7 @@ class SynapseClient:
             content_disposition=response.headers.get("content-disposition"),
         )
 
-    async def verify_openid_token(self, access_token: str) -> str | None:
+    async def verify_openid_token(self, access_token: str, *, host: str | None = None) -> str | None:
         """Verify a Matrix widget's OpenID token (obtained via the Widget
         API's ``get_openid_token`` action) and return the ``@user:server``
         it belongs to, or None if it's invalid/expired.
@@ -893,9 +893,15 @@ class SynapseClient:
         certificate/DNS-delegation complexity at all. This endpoint is
         deliberately unauthenticated/public per the Matrix spec (any
         relying party can verify any token), so no token/header of our own
-        is needed for the call itself."""
+        is needed for the call itself.
+
+        ``host``: the server name the token was issued for, when it is
+        another name of this homeserver than the one ``base_url`` answers
+        as. A homeserver serving several names (Synaxis does) only knows a
+        token when asked under the name it was issued for."""
         response = await self._client.get(
-            "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token}
+            "/_matrix/federation/v1/openid/userinfo", params={"access_token": access_token},
+            headers={"Host": host} if host else None,
         )
         if response.status_code >= 400:
             return None

@@ -287,7 +287,9 @@ async def widget_session(request: Request) -> JSONResponse:
     # Any of the homeserver's own server names is verified by the homeserver
     # itself, and the user it vouches for has to be one of its own.
     if is_local_homeserver(config, str(matrix_server_name)):
-        matrix_user_id = await request.app.state.synapse.verify_openid_token(access_token)
+        server = str(matrix_server_name).lower()
+        host = None if server == config.synapse.server_name.lower() else server
+        matrix_user_id = await request.app.state.synapse.verify_openid_token(access_token, host=host)
         if matrix_user_id is None or not is_local_user(config, matrix_user_id):
             raise HTTPException(403, "Could not verify your identity with the homeserver.")
     elif config.bridge.widget_other_homeservers:
