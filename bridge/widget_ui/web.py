@@ -77,15 +77,22 @@ class WidgetCors:
     its fonts (``/widget/bundle/*``, ``/widget/font/*``). Sessions are a
     bearer token the page gets with the user's OpenID token, never a
     cookie, so allowing every origin gives nothing away. Nothing else is
-    touched."""
+    touched.
+
+    Private Network Access preflights are allowed too: a browser on the
+    bridge's own network, where its address resolves to a private one,
+    asks before a page from a public origin may call it, and without the
+    answer Chromium refuses every request."""
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
         self._cors = CORSMiddleware(
             app, allow_origins=["*"], allow_methods=["GET", "POST", "PUT", "DELETE"],
-            allow_headers=["Authorization", "Content-Type"], max_age=86400,
+            allow_headers=["Authorization", "Content-Type"], max_age=86400, allow_private_network=True,
         )
-        self._files_cors = CORSMiddleware(app, allow_origins=["*"], allow_methods=["GET"], max_age=86400)
+        self._files_cors = CORSMiddleware(
+            app, allow_origins=["*"], allow_methods=["GET"], max_age=86400, allow_private_network=True,
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = str(scope.get("path", "")) if scope["type"] == "http" else ""
