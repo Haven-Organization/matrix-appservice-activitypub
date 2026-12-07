@@ -3215,7 +3215,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Couldn't connect" }),
       el("div", { class: "sub", text: connectError }),
-      el("div", { class: "row" }, [primaryButton("Retry", () => start())]),
+      el("div", { class: "row" }, [primaryButton("Retry", () => start()), connectOptions()]),
     ]));
   }
 

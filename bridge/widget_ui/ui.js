@@ -17,7 +17,7 @@
   const bridge = {
     base: "",      // the bridge's address; "" is the page's own server
     absent: false, // no bridge for this user: the page loads everything itself
-    why: "",       // why there's none, said where it matters ("none", "old", "no_access")
+    why: "",       // why there's none, said where it matters ("none", "old", "no_access", "paused")
     offer: false,  // a bundled copy without a bridge: offers to sign in to one
     failed: "",    // the bridge signed in to that gave no access, as its host
     asked: false,  // signed in to a bridge the user chose: a session without access is refused
@@ -48,6 +48,11 @@
     } catch (e) {}
     const user = params.get("user") || "";
     const server = user.slice(user.indexOf(":") + 1).toLowerCase();
+    if (user.startsWith("@") && server && withoutBridge(user)) {
+      // The user chose to go on without it, when it couldn't be reached.
+      Object.assign(bridge, { absent: true, why: "paused" });
+      return;
+    }
     const entries = Array.isArray(bundle.bridges) ? bundle.bridges : bundle.bridge ? [bundle.bridge] : [];
     const entry = user.startsWith("@") && server ? entries.find((e) => {
       const servers = e && Array.isArray(e.servers) ? e.servers.map((s) => String(s).toLowerCase()) : [];
@@ -68,6 +73,48 @@
     if (!chosen && old && signedInBefore(old, user)) chosen = old;
     if (chosen) Object.assign(bridge, { base: chosen, absent: false, why: "", offer: false, asked: true });
   }
+  // Browsing without the bridge, for the rest of the session: offered when
+  // signing in to it fails, so a bridge (or its page) being down still
+  // leaves the timelines, which the page loads itself. page/loader.js reads
+  // the same flag and starts the bundled page.
+  function withoutBridgeKey(user) { return "widget-without-bridge " + user; }
+  function withoutBridge(user) {
+    try { return sessionStorage.getItem(withoutBridgeKey(user)) === "1"; } catch (e) { return false; }
+  }
+  function setWithoutBridge(on) {
+    const user = new URLSearchParams(location.search).get("user") || "";
+    try {
+      if (on) sessionStorage.setItem(withoutBridgeKey(user), "1");
+      else sessionStorage.removeItem(withoutBridgeKey(user));
+    } catch (e) { return; }
+    location.reload();
+  }
+  // What a "Couldn't connect" screen offers besides Retry, in a copy an app
+  // bundles (only it has a page of its own to go on with), once it's known
+  // whether the bridge answers at all: if it does and this is the bridge's
+  // own page (page/loader.js sets __widgetLiveBase), the copy's page, still
+  // with the bridge, in case it's the bridge's page that is broken; if it
+  // doesn't, browsing without it.
+  function connectOptions() {
+    const holder = el("span", { class: "contents" });
+    const user = new URLSearchParams(location.search).get("user") || "";
+    if (!BUNDLED || !user.startsWith("@") || bridge.absent || !bridge.base) return holder;
+    fetchSoon(bridge.url("/widget/bundle/manifest.json"))
+      .then((res) => res.ok, () => false)
+      .then((up) => {
+        const live = typeof window.__widgetLiveBase === "string" ? window.__widgetLiveBase : "";
+        if (up && live) holder.appendChild(plainButton("Use the app's copy", () => useAppsCopy(live)));
+        else if (!up) holder.appendChild(plainButton("Browse without the bridge", () => setWithoutBridge(true)));
+      });
+    return holder;
+  }
+  // The copy's own page, with the bridge, for the rest of the session: the
+  // flag page/loader.js sets itself when the bridge's page fails to start.
+  function useAppsCopy(live) {
+    try { sessionStorage.setItem("widget-bundled-only " + live, "1"); } catch (e) { return; }
+    location.reload();
+  }
+
   // An https address with no query, as a bridge's base; null if it isn't one.
   function cleanBase(text) {
     let url;
@@ -1107,7 +1154,13 @@
         el("div", { class: "sub", text: p.pitch + " Ask the admin of your homeserver, " + p.server + ", to set one up, and you could have a profile like this." }),
         el("div", { class: "row" }, [linkButton("See it on GitHub", p.repository)]),
       ];
-      if (bridge.offer) {
+      if (bridge.why === "paused") {
+        what = [
+          el("h2", { text: "Browsing without the bridge" }),
+          el("div", { class: "sub", text: "The bridge couldn't be reached, so you chose to go on without it. Try it again to use your profile." }),
+          el("div", { class: "row" }, [primaryButton("Use the bridge", () => setWithoutBridge(false))]),
+        ];
+      } else if (bridge.offer) {
         // A bundled copy: the user may have access to a bridge elsewhere.
         what.push(bridge.why === "no_access"
           ? el("div", { class: "sub", text: "You signed in to the bridge at " + bridge.failed + ", but it hasn't given your account access. Its admin can, or sign in to another." })

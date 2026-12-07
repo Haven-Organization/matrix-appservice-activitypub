@@ -554,3 +554,6 @@
   .toast.ok { display: flex; background: var(--accent); color: var(--on-accent); }
   .toast.err { display: flex; background: var(--danger); color: #ffffff; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: 3s !important; } }
+
+/* A holder whose children sit in its parent's layout. */
+.contents { display: contents; }

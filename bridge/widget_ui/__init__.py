@@ -227,6 +227,10 @@ else gets the page bundled here, and so does everyone whenever the bridge
 doesn't answer within {manifest_s} seconds, its page can't be loaded, needs a
 newer loader than this copy's, or doesn't start within {boot_s} seconds (then
 the widget reloads once with the bundled page, for the rest of the session).
+If signing in to the bridge then fails, the page asks the bridge whether it
+is up: if so, a bridge's page offers the bundled one, still with the bridge;
+if not, it offers to go on without the bridge for the session, with the
+bundled page, browsing what it can load itself.
 Which bridge the page signs in to is still up to "bridges". Only a bridge at
 an origin given when the copy was made (--live) can be used, as the page's
 Content-Security-Policy allows nothing else: {origins}.{extra}
@@ -310,6 +314,8 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
   }
 
   function useLive(base, manifest) {
+    // Which bridge's page this is, for its "Use the app's copy".
+    window.__widgetLiveBase = base;
     timer = setTimeout(() => giveUp(base), BOOT_TIMEOUT_MS);
     const styles = addStyles(base + manifest.css, () => {
       if (fellBack) return;
@@ -366,7 +372,11 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
     .catch(() => null)
     .then((config) => {
       const base = liveBase(config, user);
-      if (!base || flagged(base)) {
+      // The user chose to go on without the bridge (the page's "Browse
+      // without the bridge"): its page may be what's down.
+      let without = false;
+      try { without = sessionStorage.getItem("widget-without-bridge " + user) === "1"; } catch (e) {}
+      if (!base || without || flagged(base)) {
         useBundled();
         return;
       }
