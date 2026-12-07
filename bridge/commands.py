@@ -6197,7 +6197,7 @@ async def _handle_repost(
     caption_html = f"<p>{html.escape(caption)}</p>"
     formatted_caption = (
         caption_html
-        + f"<p>\U0001F501 {reposter_html} reposted {original_author_html}'s {post_pill_html}</p>{quote_html}"
+        + f"<p>\U0001F501 {reposter_html} reposted {original_author_html}'s {post_pill_html}:</p>{quote_html}"
     )
     echo_content = build_preview_media_content(
         plain_body=plain_body, formatted_caption=formatted_caption,

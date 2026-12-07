@@ -451,7 +451,7 @@ async def send_repost(
 
         post_pill_html = f'<a href="{html.escape(post_link, quote=True)}">post</a>'
         formatted_caption = (
-            f"<p>\U0001F501 {reposter_html} reposted {original_author_html}'s {post_pill_html}</p>{quote_html}"
+            f"<p>\U0001F501 {reposter_html} reposted {original_author_html}'s {post_pill_html}:</p>{quote_html}"
         )
 
         # Used to deliberately never set org.matrix.msc4501.social.relates_to
@@ -825,7 +825,7 @@ async def send_cross_bridge_quote(
     caption_html = f"<p>{html.escape(caption)}</p>" if caption else ""
     formatted_caption = (
         caption_html
-        + f"<p>{emoji} {header_phrase} {html.escape(original_handle)}'s {post_pill_html}</p>{quote_html}"
+        + f"<p>{emoji} {header_phrase} {html.escape(original_handle)}'s {post_pill_html}:</p>{quote_html}"
     )
     echo_content = build_preview_media_content(
         plain_body=plain_body, formatted_caption=formatted_caption,

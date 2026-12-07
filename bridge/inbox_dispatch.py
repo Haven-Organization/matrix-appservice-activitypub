@@ -1411,7 +1411,7 @@ async def _quoted_post_render(
     plain_tail += f"\n{post_link}"
 
     post_pill_html = f'<a href="{html.escape(post_link, quote=True)}">post</a>'
-    html_tail = f"<p>\U0001F501 reposted {quoted_author_html}'s {post_pill_html}</p>{quoted_block_html}"
+    html_tail = f"<p>\U0001F501 reposted {quoted_author_html}'s {post_pill_html}:</p>{quoted_block_html}"
     return QuotedPostRender(
         plain_tail=plain_tail, html_tail=html_tail, preview_image=preview_image, preview_video=preview_video,
         quoted_ref=quoted_ref, full_content=full_content,
