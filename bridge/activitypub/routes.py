@@ -453,7 +453,7 @@ async def _build_channel_video_cards(request: Request, *, channel: PeerTubeChann
             VideoCardView(
                 video_id=local_video_id,
                 name=name,
-                watch_url=f"/actor/{channel.username}/videos/{local_video_id}",
+                watch_url=f"{actor_url(request.app.state.config.bridge.public_base_url, channel.username)}/videos/{local_video_id}",
                 thumbnail_url=thumbnail_url,
                 duration_seconds=duration_seconds,
                 views=views,
@@ -686,15 +686,19 @@ async def get_actor(request: Request, username: str) -> Response:
         # then back N times returns to exactly where you started -- a plain
         # "go to page 1" link wouldn't for anyone more than one page deep.
         newer_token = request.query_params.get("newer") or None
+        # Built with actor_url, never from the stored name: one on an
+        # additional domain (alice@example.com) lives at that domain's own
+        # /actor/alice, and "/actor/alice@example.com" would 404.
+        profile_url = actor_url(config.bridge.public_base_url, username)
         older_posts_url = (
-            f"/actor/{username}?before={quote(next_token, safe='')}"
+            f"{profile_url}?before={quote(next_token, safe='')}"
             f"&newer={quote(from_token, safe='') if from_token else ''}"
             if next_token else None
         )
         newer_posts_url = None
         if from_token:
             newer_posts_url = (
-                f"/actor/{username}?before={quote(newer_token, safe='')}" if newer_token else f"/actor/{username}"
+                f"{profile_url}?before={quote(newer_token, safe='')}" if newer_token else profile_url
             )
 
         # Same "count always real, list withheld when hidden" split as the
@@ -735,8 +739,8 @@ async def get_actor(request: Request, username: str) -> Response:
             following_count=len(following_ids),
             following_hidden=hide_following,
             following=following,
-            rss_url=f"/actor/{username}.rss",
-            profile_url=actor_url(config.bridge.public_base_url, username),
+            rss_url=f"{profile_url}.rss",
+            profile_url=profile_url,
         )
         return HTMLResponse(html_doc)
     actor = await _build_actor(request, record)
@@ -1672,7 +1676,7 @@ async def _list_channel_video_events(request: Request, *, channel) -> list[Feder
     synapse = request.app.state.synapse
     events: list[FederatedEvent] = []
     for local_video_id in await get_video_index(synapse, room_id=channel.room_id):
-        video_id = f"{request.app.state.config.bridge.public_base_url}/actor/{channel.username}/videos/{local_video_id}"
+        video_id = f"{actor_url(request.app.state.config.bridge.public_base_url, channel.username)}/videos/{local_video_id}"
         federated = await repository.get_federated_event_by_ap_object(video_id)
         if federated is not None:
             events.append(federated)
@@ -1848,8 +1852,10 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
 
         start = (page - 1) * THREAD_PAGE_SIZE
         page_posts = posts[start : start + THREAD_PAGE_SIZE]
-        prev_url = f"/actor/{username}/notes/{note_id}?page={page - 1}" if page > 1 else None
-        next_url = f"/actor/{username}/notes/{note_id}?page={page + 1}" if page < total_pages else None
+        # ap_object_id is the domain-aware URL of this very page (see
+        # actor_url), so these work for a name on an additional domain too.
+        prev_url = f"{ap_object_id}?page={page - 1}" if page > 1 else None
+        next_url = f"{ap_object_id}?page={page + 1}" if page < total_pages else None
 
         html_doc = render_thread_page(
             posts=page_posts,

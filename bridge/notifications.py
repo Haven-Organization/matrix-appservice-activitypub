@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import Request
 
 from bridge.custom_emoji import formatted_name_html
-from bridge.domain_bots import domain_bot_for_user
+from bridge.domain_bots import bot_for_user
 from bridge.identity_settings import NOTIFICATION_KEYS, get_effective_setting
 from bridge.room_widget import add_bridge_widget
 from bridge.spaces import NOTIFICATIONS_ROOM_SPACE_ORDER, add_room_to_space
@@ -175,8 +175,10 @@ async def ensure_bot_dm_room(request: Request, *, matrix_user_id: str) -> str | 
         return existing
 
     config = request.app.state.config
-    # Users of an additional domain with its own bot get theirs from that bot.
-    bot_mxid = domain_bot_for_user(config, matrix_user_id) or _bot_mxid(config)
+    # Users whose identities live on an additional domain with its own bot
+    # (its homeserver's users, and third parties whose grant names it) get
+    # theirs from that bot.
+    bot_mxid = bot_for_user(config, matrix_user_id)
     try:
         room_id = await create_notifications_room(request, matrix_user_id=matrix_user_id, bot_mxid=bot_mxid)
     except SynapseError:

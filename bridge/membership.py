@@ -93,10 +93,10 @@ from bridge.commands import (
     handle_guild_auto_join,
     is_foreign_bridge_user,
 )
-from bridge.domain_bots import domain_bot_for_user, is_domain_bot, is_own_bot, primary_bot, primary_is_joined
+from bridge.domain_bots import domain_bot_for_user, identity_bot_for_user, is_domain_bot, is_own_bot, primary_bot, primary_is_joined
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.matrix_links import matrix_to_room_link
-from bridge.shadow_identity import is_local_homeserver, resolve_third_party_tier
+from bridge.shadow_identity import homeserver_of, is_local_homeserver, resolve_third_party_tier
 from bridge.note_mirroring import (
     resolve_actor_matrix_identity,
     resolve_old_ghost_room_owner,
@@ -228,22 +228,49 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
             request, room_id, bot_mxid
         )
         inviter = event.get("sender", "")
-        if not is_encrypted and _is_fresh_dm_invite(config, content, invited_user=bot_mxid, inviter=inviter):
+        if not is_encrypted and _is_fresh_dm_invite(
+            config, content, invited_user=bot_mxid, inviter=inviter,
+            granted_full=await _third_party_tier(request, inviter) == "full",
+        ):
             await _welcome_dm_invite(request, room_id=room_id, inviter=inviter)
     return True
+
+
+async def _third_party_tier(request: Request, mxid: str) -> str | None:
+    """The tier (``"full"``/``"shadow"``) a user of ANOTHER homeserver may
+    use the bridge with right now, from their mxid or homeserver grant
+    (never a room grant, same as the command gate), or None: no grant, a
+    ban, third-party access off, or a local user (who needs no grant)."""
+    config = request.app.state.config
+    server = homeserver_of(mxid)
+    if not server or is_local_homeserver(config, server):
+        return None
+    if not getattr(config.bridge, "third_party_access", False):
+        return None
+    return await resolve_third_party_tier(request.app.state.repository, mxid=mxid, homeserver=server)
 
 
 async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot: str) -> None:
     """An additional domain's own bot (see ``bridge.domain_bots``) invited
     somewhere. It joins for its own domain's users only and declines anyone
-    else. Where the primary bot isn't also in the room, the room becomes the
-    domain bot's (everything the bridge does there as the bot, it does as
-    this one), and a fresh DM gets the same welcome the primary bot gives."""
+    else. Its users: that domain's homeserver users, and users of other
+    homeservers whose identities live on that domain (their grant names it)
+    and whose grant still lets them use the bridge. Where the primary bot
+    isn't also in the room, the room becomes the domain bot's (everything
+    the bridge does there as the bot, it does as this one), and a fresh DM
+    gets the same welcome the primary bot gives."""
     config = request.app.state.config
     synapse = request.app.state.synapse
     room_id = event.get("room_id", "")
     inviter = event.get("sender", "")
-    if domain_bot_for_user(config, inviter) != domain_bot:
+    # Its homeserver's users need no grant; anyone else's way here is their
+    # grant's domain, so that grant must still let them in (not banned).
+    tier: str | None = None
+    is_ours = domain_bot_for_user(config, inviter) == domain_bot
+    if not is_ours and identity_bot_for_user(config, inviter) == domain_bot:
+        tier = await _third_party_tier(request, inviter)
+        is_ours = tier is not None
+    if not is_ours:
         logger.info("Declining invite for %s into %s from %s, not one of its users", domain_bot, room_id, inviter)
         try:
             await synapse.leave_room(room_id, as_user_id=domain_bot)
@@ -267,12 +294,14 @@ async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot
     content = event.get("content") or {}
     if not is_encrypted and _is_fresh_dm_invite(
         config, content, invited_user=domain_bot, inviter=inviter, server_name=domain_bot.partition(":")[2],
+        granted_full=tier == "full",
     ):
         await _welcome_dm_invite(request, room_id=room_id, inviter=inviter)
 
 
 def _is_fresh_dm_invite(
     config, content: dict, *, invited_user: str, inviter: str, server_name: str | None = None,
+    granted_full: bool = False,
 ) -> bool:
     """Whether this invite for ``invited_user`` looks like a real Matrix
     user on this homeserver starting a fresh 1:1 DM directly with them --
@@ -306,6 +335,12 @@ def _is_fresh_dm_invite(
     inviter_server = inviter.split(":", 1)[1]
     # A domain bot's DM is for its own server name's users (already checked
     # by its caller); the primary bot's for users of any local server name.
+    # A user of another homeserver with a full grant (``granted_full``,
+    # worked out by the caller) is welcomed by either, like a local user:
+    # the welcome points at ";create profile", which a shadow grant can't
+    # run, so shadow-tier users get none.
+    if granted_full:
+        return True
     return inviter_server == server_name if server_name else is_local_homeserver(config, inviter_server)
 
 

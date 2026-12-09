@@ -4,9 +4,10 @@ with ``as_token``/``hs_token``).
 The homeserver gives such a domain a second appservice registration whose
 sender is the bridge's bot localpart on that domain's
 ``matrix_server_name`` (e.g. ``@fediverse:example.com``) and whose user
-namespace is only that bot. That bot greets the domain's users: it is the
-one they start a DM with, it owns their Notifications room, and it answers
-commands in the rooms it is in. Everything else (Profile Rooms, ghosts,
+namespace is only that bot. That bot greets the domain's users (that
+server's users, and users of other homeservers whose grant puts their
+identities on the domain): it is the one they start a DM with, it owns
+their Notifications room, and it answers commands in the rooms it is in. Everything else (Profile Rooms, ghosts,
 mirroring, spaces) stays with the primary bot.
 
 Which rooms belong to a domain bot is not stored in the bridge database: it
@@ -23,7 +24,8 @@ import hmac
 import logging
 from typing import Any
 
-from bridge.additional_domains import AdditionalDomain
+from bridge import domains
+from bridge.additional_domains import AdditionalDomain, is_local_server
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +57,29 @@ def domain_bot_for_user(config: Any, mxid: str) -> str | None:
     return None
 
 
+def identity_bot_for_user(config: Any, mxid: str) -> str | None:
+    """The domain bot of the additional domain ``mxid``'s identities live
+    on: their homeserver's own domain (``domain_bot_for_user``), or, for a
+    user of another homeserver, the domain their grant names
+    (``bridge.domains.grant_domain``), when that domain has a bot. Whether
+    ``mxid`` may use the bridge at all is the caller's to check."""
+    found = domain_bot_for_user(config, mxid)
+    if found is not None:
+        return found
+    if is_local_server(config, mxid.partition(":")[2]):
+        return None
+    granted = domains.grant_domain(mxid)
+    for entry in _entries(config):
+        if granted and entry.has_bot and entry.domain == granted:
+            return bot_of(config, entry)
+    return None
+
+
 def bot_for_user(config: Any, mxid: str) -> str:
-    """The bot that owns ``mxid``'s DM and Notifications rooms."""
-    return domain_bot_for_user(config, mxid) or primary_bot(config)
+    """The bot that owns ``mxid``'s DM and Notifications rooms: the bot of
+    the domain their identities live on (``identity_bot_for_user``), else
+    the primary bot."""
+    return identity_bot_for_user(config, mxid) or primary_bot(config)
 
 
 def is_domain_bot(mxid: str, config: Any) -> bool:

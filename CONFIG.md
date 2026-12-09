@@ -251,7 +251,7 @@ A list of more domains this bridge serves, each at its own address (`public_base
       same_homeserver: true
 ```
 
-`as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. A room it is invited to by one of its domain's users becomes its room unless the primary bot is in it too; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot. Notifications rooms made before the bot was set up stay the primary bot's.
+`as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. Its users are that server's users plus users of other homeservers whose grant puts their identities on this domain (while that grant is full or shadow, not banned). A room it is invited to by one of its users becomes its room unless the primary bot is in it too; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot. Notifications rooms made before the bot was set up stay the primary bot's.
 
 `same_homeserver` says `matrix_server_name` is another name of the bridge's own homeserver (one homeserver serving several server names), so its users are local users exactly like the primary server's: no grant needed, and their identities get their plain name on this domain. It defaults to true for an entry with `as_token`/`hs_token` and false otherwise; set it to false for a separate homeserver whose users should stay third parties.
 
@@ -581,7 +581,7 @@ Per-user cap on how many ActivityPub identities they may create once [`bridge.cu
 
 Usernames (matched case-insensitively) nobody may claim for a new identity's custom id, a PeerTube channel, or a Lemmy community -- they share one global username namespace, served at the same `/actor/{username}` URL shape. Guards against a fediverse handle like `admin@yourdomain` reading as this instance's own staff, regardless of whether anyone has actually registered a same-named Matrix account. Set to `[]` to disable this list entirely.
 
-This is separate from, and in addition to, an always-on check (not configurable) blocking a username that already belongs to a real Matrix user's own localpart on this homeserver -- the one exception being a user claiming their own localpart as their own identity's username, which is always allowed.
+This is separate from, and in addition to, an always-on check (not configurable) blocking a username that already belongs to a real Matrix user's own localpart on this homeserver. The one exception is a user claiming their own localpart as their own identity's username, which is always allowed. On an additional domain the check is against that domain's `matrix_server_name`, and the exception only covers that server's own user of that name, never a same-named user of another homeserver.
 
 ---
 

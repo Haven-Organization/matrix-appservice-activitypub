@@ -6328,8 +6328,9 @@ async def _check_reserved_or_colliding_username(
        not impersonating a specific real person, not a style preference.
        ``allow_own_localpart_for``, when given the caller's own mxid,
        exempts the one case where "collides with a real Matrix user" is
-       actually fine: that user claiming their OWN localpart as their own
-       identity's username (``_handle_create_profile``'s bare form always
+       actually fine: that user claiming their OWN localpart (on the
+       homeserver checked, so never a same-named user of another one) as
+       their own identity's username (``_handle_create_profile``'s bare form always
        does exactly this, which is why IT never calls this function at
        all -- this exemption only matters for the custom-id form, where
        picking your own localpart on purpose is still valid)."""
@@ -6343,8 +6344,12 @@ async def _check_reserved_or_colliding_username(
     if lowered in config.bridge.reserved_usernames:
         return f'"{username}" is reserved and can\'t be used.'
     if allow_own_localpart_for is not None:
-        own_localpart = sanitize_localpart_component(allow_own_localpart_for[1:].split(":", 1)[0])
-        if lowered == own_localpart.lower():
+        # Only that very Matrix user: the same localpart on ANOTHER
+        # homeserver (a third party whose identities live on this domain)
+        # is exactly the impersonation this check is for.
+        own_local, _, own_server = allow_own_localpart_for[1:].partition(":")
+        own_localpart = sanitize_localpart_component(own_local)
+        if lowered == own_localpart.lower() and own_server.lower() == server_name.lower():
             return None
     synapse = request.app.state.synapse
     candidate_mxid = f"@{username}:{server_name}"
