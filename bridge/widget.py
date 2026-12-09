@@ -112,7 +112,7 @@ from bridge.identity_settings import known_settings as known_identity_settings
 from bridge.notifications import notification_preference
 from bridge.shadow_identity import (
     counts_as_third_party, default_actor_username, effective_identity_tier, homeserver_of, is_local_homeserver, is_local_user,
-    resolve_third_party_tier,
+    MATRIX_ONLY, MATRIX_ONLY_NOTICE, resolve_third_party_tier,
 )
 from bridge.spaces import get_guild_invite_code, replace_user_space
 from bridge.peertube import (
@@ -175,6 +175,9 @@ async def require_grant(request: Request) -> None:
     tier = await _tier(request, user)
     if tier is None:
         raise HTTPException(403, f"This is only for users of {config.synapse.server_name}.")
+    # Matrix-only: reading and browsing (above) only, no action at all.
+    if tier == MATRIX_ONLY:
+        raise HTTPException(403, MATRIX_ONLY_NOTICE)
     if tier != "full" and path not in _SHADOW_TIER:
         raise HTTPException(403, "Your access to this bridge doesn't include that.")
 
@@ -309,18 +312,19 @@ async def widget_session(request: Request) -> JSONResponse:
 async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     """What ``;create profile`` would give the user, and whether they may:
     ``access`` is "eligible", "shadow" (a third party whose grant doesn't
-    include a profile) or "none"."""
+    include a profile), "matrix-only" (a third party who may only read and
+    browse: no identity, no actions) or "none"."""
     config = request.app.state.config
     server = homeserver_of(user)
     third_party = not is_local_homeserver(config, server)
     access = "eligible"
     if third_party:
         tier = await _tier(request, user)
-        access = {"full": "eligible", "shadow": "shadow"}.get(tier or "", "none")
+        access = {"full": "eligible", "shadow": "shadow", MATRIX_ONLY: MATRIX_ONLY}.get(tier or "", "none")
     localpart = user.lstrip("@").split(":", 1)[0]
     # Someone who can't have one here would have one on their own server.
     handle = (
-        f"@{localpart}@{server}" if access == "none"
+        f"@{localpart}@{server}" if access in ("none", MATRIX_ONLY)
         else domains.handle(default_actor_username(user, is_third_party=third_party))
     )
     name = None
@@ -332,6 +336,7 @@ async def _default_profile(request: Request, user: str) -> dict[str, Any]:
     return {
         "access": access, "handle": handle, "display_name": name or localpart,
         "custom": access == "eligible" and config.bridge.custom_identities_enabled,
+        **({"problem": MATRIX_ONLY_NOTICE} if access == MATRIX_ONLY else {}),
     }
 
 
@@ -935,6 +940,15 @@ async def widget_admin_revoke(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
+async def _identity_tier(request: Request, record) -> str:
+    """``effective_identity_tier``, or "matrix-only" for a third party's
+    identity left unused by a matrix-only grant."""
+    config = request.app.state.config
+    if counts_as_third_party(config, record) and await _tier(request, record.matrix_user_id) == MATRIX_ONLY:
+        return MATRIX_ONLY
+    return await effective_identity_tier(request, record)
+
+
 @router.get("/widget/api/admin/identities")
 async def widget_admin_identities(request: Request) -> JSONResponse:
     """Every ActivityPub identity this bridge hosts -- Profiles (full or
@@ -967,7 +981,7 @@ async def widget_admin_identities(request: Request) -> JSONResponse:
             "handle": domains.handle(a.username, at=False),
             "owner_matrix_id": a.matrix_user_id,
             "room_id": a.room_id,
-            "tier": await effective_identity_tier(request, a),
+            "tier": await _identity_tier(request, a),
             "is_third_party": counts_as_third_party(request.app.state.config, a),
         })
     for kind, records in (("channel", channels), ("community", communities), ("group", groups)):

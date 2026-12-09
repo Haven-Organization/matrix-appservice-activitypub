@@ -97,7 +97,7 @@ from bridge.domain_bots import domain_bot_for_user, identity_bot_for_user, is_do
 from bridge.identity_resolution import resolve_acting_identity
 from bridge.inviting import invite_into_bridge_room
 from bridge.matrix_links import matrix_to_room_link
-from bridge.shadow_identity import homeserver_of, is_local_homeserver, resolve_third_party_tier
+from bridge.shadow_identity import homeserver_of, is_local_homeserver, is_matrix_only, resolve_third_party_tier
 from bridge.note_mirroring import (
     resolve_actor_matrix_identity,
     resolve_old_ghost_room_owner,
@@ -205,7 +205,9 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
         if not already_known:
             inviter = event.get("sender", "")
             actor_record = await resolve_acting_identity(request, sender=inviter, room_id=room_id)
-            if actor_record is None:
+            # A matrix-only inviter's identity from an earlier tier is
+            # unused: no new Chat under it.
+            if actor_record is None or await is_matrix_only(config, repository, inviter):
                 logger.info(
                     "Ignoring invite for ghost %s into %s from %s -- no linked profile",
                     invited_user, room_id, inviter,
@@ -238,7 +240,7 @@ async def maybe_accept_invite(request: Request, event: dict) -> bool:
 
 
 async def _third_party_tier(request: Request, mxid: str) -> str | None:
-    """The tier (``"full"``/``"shadow"``) a user of ANOTHER homeserver may
+    """The tier (``"full"``/``"shadow"``/``"matrix-only"``) a user of ANOTHER homeserver may
     use the bridge with right now, from their mxid or homeserver grant
     (never a room grant, same as the command gate), or None: no grant, a
     ban, third-party access off, or a local user (who needs no grant)."""
@@ -532,6 +534,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
         # matching the command-dispatch gate's own reasoning: a room grant
         # covers passive content FROM that room, not an action (like this)
         # that hands them membership they could use anywhere.
+        # Any tier counts, matrix-only included: it is room access.
         tier = await resolve_third_party_tier(repository, mxid=knocker, homeserver=knocker_server, room_id="")
         if tier is None:
             return False
@@ -704,7 +707,10 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     auto_join_guild_actor_id = (
         channel_room.guild_actor_id if channel_room is not None else guild_space_actor_id
     )
-    if auto_join_guild_actor_id is not None:
+    # A matrix-only user is in the room, nothing more: no guild join under
+    # an identity from an earlier tier, no "you aren't following" nudge.
+    matrix_only = await is_matrix_only(request.app.state.config, repository, joined_user)
+    if auto_join_guild_actor_id is not None and not matrix_only:
         task = asyncio.get_running_loop().create_task(
             handle_guild_auto_join(request, guild_actor_id=auto_join_guild_actor_id, matrix_user_id=joined_user)
         )
@@ -712,7 +718,8 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
         task.add_done_callback(_RUNNING_GUILD_AUTO_JOINS.discard)
 
     if remote_room is not None:
-        await _notify_if_not_following(request, room_id=room_id, joined_user=joined_user, remote_room=remote_room)
+        if not matrix_only:
+            await _notify_if_not_following(request, room_id=room_id, joined_user=joined_user, remote_room=remote_room)
         if remote_room.pending_backfill:
             # Only ever True for the room's first-ever join, and only when
             # that room was created because nobody on the server had
@@ -989,6 +996,8 @@ async def maybe_handle_leave(request: Request, event: dict) -> bool:
     actor_record = await repository.get_local_actor_by_matrix_id(left_user)
     if actor_record is None:
         return True  # no linked profile of their own -- never an independent follower
+    if await is_matrix_only(config, repository, left_user):
+        return True  # an identity from an earlier tier stays as it is: no Undo goes out
 
     if await repository.is_following(actor_record.username, remote_room.actor_id):
         await unfollow_remote_actor(request, actor_record, remote_room)

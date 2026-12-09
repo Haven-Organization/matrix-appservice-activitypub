@@ -273,6 +273,9 @@ from bridge.shadow_identity import (
     is_local_homeserver,
     is_local_user,
     is_third_party_still_allowed,
+    GRANT_TIERS,
+    MATRIX_ONLY,
+    MATRIX_ONLY_NOTICE,
     shadow_created_notice,
 )
 from bridge.identity_settings import (
@@ -890,6 +893,11 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
                     request, room_id, f"Commands are only available to users on {config.synapse.server_name}."
                 )
                 return True
+            # Matrix-only: room access without a bridge identity, so no
+            # command but ;help and ;delete profile (both handled above).
+            if third_party_tier == MATRIX_ONLY:
+                await _notice(request, room_id, MATRIX_ONLY_NOTICE)
+                return True
 
         # A THIRD-PARTY sender currently at shadow tier (full tier already
         # ruled out above by third_party_tier staying None for a local
@@ -1494,11 +1502,12 @@ def _help_sections(
             "Bridge-wide access control and maintenance, gated to a Matrix server admin.",
             [
                 (
-                    f"{_COMMAND_PREFIX}allow mxid|homeserver|room <value> [full|shadow] [domain <domain>]",
+                    f"{_COMMAND_PREFIX}allow mxid|homeserver|room <value> [full|shadow|matrix-only] [domain <domain>]",
                     "Let a third party use this bridge: an exact MXID or a whole homeserver's users, at "
-                    '"full" access (self-service profile/DM/Chat) or "shadow" (auto-minted identity that '
+                    '"full" access (self-service profile/DM/Chat), "shadow" (auto-minted identity that '
                     "mirrors their Matrix profile, no self-service commands -- the default if you don't "
-                    'say); or any third party\'s passive content (posts/reactions/replies) in one specific '
+                    'say) or "matrix-only" (they can join the bridge\'s rooms, but get no identity and '
+                    "nothing they do is bridged); or any third party's passive content (posts/reactions/replies) in one specific "
                     'already-bridged room, always "shadow", never covering commands even there -- takes a '
                     "room ID or #alias, or no room at all to default to wherever you run it (if that room "
                     "is already bridged as something). Whitelisting a homeserver asks for confirmation first. "
@@ -1609,7 +1618,7 @@ def _help_row_visible(config: BridgeConfig, section: str, cmd: str, *, third_par
     """Whether a NON-admin should see this help row. ``third_party_tier``
     is ``_help_viewer``'s value: None for a local user, "full"/"shadow" for
     a granted third party, "none" for one who may run nothing but ``;help``
-    and ``;delete profile``. Uses the same gates as the real dispatch
+    and ``;delete profile``, "matrix-only" for one who may run only ``;help``. Uses the same gates as the real dispatch
     (``_is_delete_profile_command``, ``_shadow_tier_block_notice``) plus the
     config flags the handlers themselves check."""
     subcommand, argument = _help_row_invocation(cmd)
@@ -1624,6 +1633,8 @@ def _help_row_visible(config: BridgeConfig, section: str, cmd: str, *, third_par
         return False
     if third_party_tier == "none":
         return subcommand == "help" or _is_delete_profile_command(subcommand, argument)
+    if third_party_tier == MATRIX_ONLY:
+        return subcommand == "help"
     if third_party_tier == "shadow":
         return _shadow_tier_block_notice(subcommand, argument) is None
     return True
@@ -1633,7 +1644,9 @@ async def _help_viewer(request: Request, sender: str) -> tuple[bool, str | None]
     """``(is_admin, third_party_tier)`` for filtering ``;help``. The tier is
     None for a local user, else resolved exactly as ``maybe_handle_command``
     does (no room grant consulted), with "none" standing in for a third
-    party that dispatch would refuse (access off, banned or ungranted)."""
+    party that dispatch would refuse (access off, banned or ungranted). A
+    matrix-only third party with an identity from an earlier tier gets
+    "none" too: ``;delete profile`` is theirs to run, which help shows."""
     config = request.app.state.config
     sender_server = homeserver_of(sender)
     is_local = is_local_homeserver(config, sender_server)
@@ -1645,9 +1658,10 @@ async def _help_viewer(request: Request, sender: str) -> tuple[bool, str | None]
         return False, None
     if not config.bridge.third_party_access:
         return False, "none"
-    tier = await request.app.state.repository.resolve_third_party_tier(
-        mxid=sender, homeserver=sender_server, room_id="",
-    )
+    repository = request.app.state.repository
+    tier = await repository.resolve_third_party_tier(mxid=sender, homeserver=sender_server, room_id="")
+    if tier == MATRIX_ONLY and await repository.list_local_actors_by_matrix_id(sender):
+        return False, "none"
     return False, tier or "none"
 
 
@@ -11319,13 +11333,14 @@ async def _handle_rejoin(request: Request, *, sender: str, room_id: str, argumen
 _HOMESERVER_DOMAIN_RE = re.compile(r"^[A-Za-z0-9.\-]+(?::\d+)?$")
 
 _ALLOW_RULE_TYPES = ("mxid", "homeserver", "room")
-_ALLOW_TIERS = ("full", "shadow")
+_ALLOW_TIERS = GRANT_TIERS
 
 _ALLOW_USAGE = (
-    f"Usage: {_COMMAND_PREFIX}allow mxid @user:example.org [full|shadow] [domain <domain>] | "
-    f"{_COMMAND_PREFIX}allow homeserver example.org [full|shadow] [domain <domain>] (tier defaults to "
-    "shadow if omitted; domain picks which of this bridge's domains their new identities go on, and "
-    "keeps the stored one if omitted) | "
+    f"Usage: {_COMMAND_PREFIX}allow mxid @user:example.org [full|shadow|matrix-only] [domain <domain>] | "
+    f"{_COMMAND_PREFIX}allow homeserver example.org [full|shadow|matrix-only] [domain <domain>] (tier "
+    "defaults to shadow if omitted; matrix-only lets them into the bridge's rooms with no bridge identity, "
+    "nothing they do is bridged; domain picks which of this bridge's domains their new identities go on "
+    "(and whose bot invites them), and keeps the stored one if omitted) | "
     f"{_COMMAND_PREFIX}allow room [!roomid:example.org|#alias:example.org] (always shadow -- passive "
     "content only, doesn't cover commands; room is optional if the CURRENT room is already bridged "
     "as something)"
@@ -11367,8 +11382,28 @@ async def _resolve_room_id_or_alias(request: Request, value: str) -> tuple[str |
 _ALLOW_HOMESERVER_WARNING_MARKER = "This will let EVERY user on"
 _ALLOW_HOMESERVER_DOMAIN_FROM_MARKER_RE = re.compile(
     re.escape(_ALLOW_HOMESERVER_WARNING_MARKER)
-    + r" (\S+) use this bridge at (full|shadow) tier(?:, with new identities on (\S+))?"
+    + r" (\S+) use this bridge at (full|shadow|matrix-only) tier(?:, with new identities on (\S+))?"
 )
+
+
+def _own_homeserver_refusal(config, server: str) -> str | None:
+    """The refusal for a homeserver grant naming this bridge's own homeserver
+    (its server name, or an additional domain that is another name of it):
+    its users are local already. None for any other server."""
+    lowered = server.lower()
+    if lowered == config.synapse.server_name.lower() or is_local_homeserver(config, lowered):
+        return f"{server} is this bridge's own homeserver: its users are local and need no grant."
+    return None
+
+
+def _grant_domain_note(tier: str, domain: str | None) -> str:
+    """The end of ``;allow``'s reply about the grant's tier and domain."""
+    if tier == MATRIX_ONLY:
+        note = " They can join the bridge's rooms, but get no bridge identity and nothing they do is bridged."
+        if domain is not None:
+            note += f" Their grant is on {domain or domains.primary()} (that domain's own bot, if it has one, invites them)."
+        return note
+    return "" if domain is None else f" Their new identities go on {domain or domains.primary()}."
 
 
 def _split_allow_domain(parts: list[str]) -> tuple[list[str], str | None, str | None]:
@@ -11472,7 +11507,7 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
     value = parts[1].strip()
     tier = parts[2].lower() if len(parts) == 3 else "shadow"
     if tier not in _ALLOW_TIERS:
-        await _notice(request, room_id, f'"{parts[2]}" must be "full" or "shadow".')
+        await _notice(request, room_id, f'"{parts[2]}" must be "full", "shadow" or "matrix-only".')
         return
 
     if rule_type == "mxid":
@@ -11485,13 +11520,17 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
 
         accepted = await accept_pending_knocks_for_allow_grant(request, mxid=value)
         note = f" Accepted {accepted} already-pending knock(s) of theirs on ghost profiles." if accepted else ""
-        on = "" if domain is None else f" Their new identities go on {domain or domains.primary()}."
+        on = _grant_domain_note(tier, domain)
         await _notice(request, room_id, f"Allowed {value} to use this bridge at {tier} tier.{on}{note}")
         return
 
     # homeserver -- confirmation-gated, see _ALLOW_HOMESERVER_WARNING_MARKER.
     if not _HOMESERVER_DOMAIN_RE.match(value):
         await _notice(request, room_id, f"{value} doesn't look like a valid homeserver domain.")
+        return
+    refusal = _own_homeserver_refusal(request.app.state.config, value)
+    if refusal is not None:
+        await _notice(request, room_id, refusal)
         return
     if not room_id:  # the widget
         room_id = await request.app.state.repository.get_bot_dm_room(sender) or ""
@@ -11579,6 +11618,10 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
         if not await _is_matrix_admin(request, sender):
             await _notice(request, room_id, "Only a Matrix server admin can confirm this.")
             return True
+        refusal = _own_homeserver_refusal(config, homeserver)
+        if refusal is not None:
+            await _notice(request, room_id, refusal)
+            return True
         if domain is not None:
             domain = domain.lower()
             if not domains.is_ours(domain):
@@ -11594,7 +11637,7 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
 
         accepted = await accept_pending_knocks_for_allow_grant(request, homeserver=homeserver)
         note = f" Accepted {accepted} already-pending knock(s) on ghost profiles from that homeserver." if accepted else ""
-        on = "" if domain is None else f" Their new identities go on {domain or domains.primary()}."
+        on = _grant_domain_note(tier, domain)
         await _notice(
             request, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{on}{note}"
         )
@@ -11665,7 +11708,7 @@ async def _handle_disallow(request: Request, *, sender: str, room_id: str, argum
         await _notice(
             request, room_id,
             f"Banned {value} from this bridge. This overrides any homeserver- or room-level grant for "
-            f'them specifically -- to lift it, run "{_COMMAND_PREFIX}allow mxid {value} full|shadow" again.',
+            f'them specifically, to lift it, run "{_COMMAND_PREFIX}allow mxid {value} full|shadow|matrix-only" again.',
         )
         return
     await repository.remove_third_party_allow(rule_type, value)

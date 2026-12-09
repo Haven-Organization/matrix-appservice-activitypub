@@ -98,6 +98,7 @@ from bridge.media import ENCRYPTED_ATTACHMENT_WARNING_MARKER, decrypt_and_reuplo
 from bridge.converted_video import after_dispatch as after_converted_video_dispatch
 from bridge.converted_video import maybe_handle_announcement as maybe_handle_converted_video
 from bridge.shared_encrypted_media import maybe_handle_shared_encrypted_media
+from bridge.shadow_identity import is_matrix_only
 from bridge import invite_levels, profile_sync
 from bridge.membership import maybe_accept_invite, maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.poll_bridge import maybe_distribute_profile_poll, maybe_federate_poll_close, maybe_federate_poll_vote
@@ -178,7 +179,10 @@ async def _dispatch_outbound_send(request: Request, event: dict) -> None:
     duplicating this exact chain a second time. Each handler independently
     decides whether ``event`` is even relevant to it (room type, sender,
     ...), so replaying the whole chain against an arbitrary historical
-    event is always safe: at most one of them will actually do anything."""
+    event is always safe: at most one of them will actually do anything.
+    Nothing a matrix-only sender sends goes out (see ``_is_matrix_only_sender``)."""
+    if await _is_matrix_only_sender(request, event):
+        return
     handled_as_edit = await maybe_federate_edit(request, event)
     if not handled_as_edit:
         handled_as_chat = await maybe_federate_chat_message(request, event)
@@ -384,6 +388,14 @@ async def send_decrypted_attachment(
         logger.warning("Failed to send sent-confirmation notice to %s", room_id, exc_info=True)
 
 
+async def _is_matrix_only_sender(request: Request, event: dict) -> bool:
+    """Whether ``event``'s sender is a user of another homeserver whose
+    grant is matrix-only (``bridge.shadow_identity.MATRIX_ONLY``): they get
+    into the bridge's rooms like any granted user, but nothing they do is
+    bridged out. No lookup at all for a local sender."""
+    return await is_matrix_only(request.app.state.config, request.app.state.repository, event.get("sender") or "")
+
+
 async def _dispatch_single_event(request: Request, event: dict) -> None:
     """Runs the full handler chain for one event, returning as soon as
     something claims it.
@@ -437,6 +449,16 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
         return
     handled_as_leave = await maybe_handle_leave(request, event)
     if handled_as_leave:
+        return
+    # A matrix-only sender got this far with invites, knocks and leaves
+    # (Matrix-side room access). Of the rest, only their joins, redactions
+    # (maybe_federate_delete lets through only a takedown of their own
+    # identity's post) and what is addressed to the bot run (commands refuse
+    # all but ;help and ;delete profile): no ban, room change, reaction,
+    # vote, edit or message of theirs is bridged out, whatever room it is in.
+    if await _is_matrix_only_sender(request, event):
+        if not await maybe_handle_join(request, event) and not await maybe_federate_delete(request, event):
+            await _dispatch_addressed_to_bot(request, event)
         return
     handled_as_community_ban = await maybe_handle_community_ban(request, event)
     if handled_as_community_ban:
@@ -571,6 +593,13 @@ async def _dispatch_decrypted_event(request: Request, event: dict) -> None:
     "confirm" replies to its own warnings, then commands. Nothing from an
     encrypted room is ever federated, so the outbound chain, reactions,
     votes, redactions and encrypted-attachment confirmations are skipped."""
+    await _dispatch_addressed_to_bot(request, event)
+
+
+async def _dispatch_addressed_to_bot(request: Request, event: dict) -> None:
+    """"confirm" replies to the bot's own warnings, then commands. All of
+    an encrypted message that runs (``_dispatch_decrypted_event``), and all
+    of a matrix-only sender's messages that does."""
     for handler in (
         maybe_handle_delete_confirmation,
         maybe_handle_delete_channel_confirmation,

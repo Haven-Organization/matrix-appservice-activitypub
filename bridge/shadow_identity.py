@@ -58,6 +58,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The most limited mxid/homeserver grant: the user may get into the bridge's
+# rooms (knocks, invites) like any granted user, but has no bridge identity
+# at all, so nothing they do is bridged out. Grant tiers, least to most:
+# (no grant or banned) < "matrix-only" < "shadow" < "full". Every "may
+# enter rooms" check passes for all three; every "has or gets a bridge
+# identity" check passes only for "shadow" and "full" (``tier_has_identity``).
+MATRIX_ONLY = "matrix-only"
+GRANT_TIERS = (MATRIX_ONLY, "shadow", "full")
+MATRIX_ONLY_NOTICE = (
+    "Your access to this bridge is Matrix-only: you can join its rooms, but nothing you do is bridged."
+)
+
+
+def tier_has_identity(tier: str | None) -> bool:
+    """Whether a resolved grant tier lets its user have (and act through)
+    a bridge identity: "shadow" or "full", never "matrix-only" or None."""
+    return tier in ("shadow", "full")
+
 
 def homeserver_of(mxid: str) -> str:
     """The domain half of a Matrix user ID (``@user:example.org`` ->
@@ -134,6 +152,19 @@ async def resolve_third_party_tier(repository, *, mxid: str, homeserver: str, ro
     return await repository.resolve_third_party_tier(mxid=mxid, homeserver=homeserver, room_id=room_id)
 
 
+async def is_matrix_only(config, repository, mxid: str) -> bool:
+    """Whether ``mxid`` is a user of another homeserver whose effective
+    grant is ``MATRIX_ONLY`` right now (third-party access on). Room-blind
+    on purpose: a room grant is lower precedence than the mxid/homeserver
+    grant that makes someone matrix-only, so it never changes the answer."""
+    server = homeserver_of(mxid)
+    if not server or is_local_homeserver(config, server):
+        return False
+    if not getattr(config.bridge, "third_party_access", False):
+        return False
+    return await repository.resolve_third_party_tier(mxid=mxid, homeserver=server, room_id="") == MATRIX_ONLY
+
+
 async def effective_identity_tier(request: "Request", record: ActorRecord) -> Literal["full", "shadow"]:
     """The CURRENT tier ``record`` behaves as, right now -- live, never
     cached (see ``ActorRecord.is_third_party``'s docstring for why).
@@ -206,7 +237,9 @@ async def is_third_party_still_allowed(request: "Request", record: ActorRecord, 
     tier = await repository.resolve_third_party_tier(
         mxid=record.matrix_user_id, homeserver=homeserver_of(record.matrix_user_id), room_id=room_id,
     )
-    return tier is not None
+    # A matrix-only grant keeps an identity from an earlier tier in place
+    # but unused: nothing federates under it.
+    return tier_has_identity(tier)
 
 
 async def has_full_profile(request: "Request", mxid: str) -> bool:
@@ -276,7 +309,8 @@ async def ensure_shadow_actor(request: "Request", *, sender: str, room_id: str) 
         if not config.bridge.third_party_access:
             return ShadowResolution(None, False)
         tier = await repository.resolve_third_party_tier(mxid=sender, homeserver=homeserver, room_id=room_id)
-        if tier is None:
+        # None (no grant, banned) or matrix-only: never mint an identity.
+        if not tier_has_identity(tier):
             return ShadowResolution(None, False)
 
     # Collision-proof username pick -- register_local_actor is a pure

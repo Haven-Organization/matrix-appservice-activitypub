@@ -1338,6 +1338,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     return myBanner;
   }
+  // No actions at all, only reading: a user of another homeserver without
+  // a grant here ("none"), or with a matrix-only one.
+  function browseOnly() {
+    return ctx.profile.access === "none" || ctx.profile.access === "matrix-only";
+  }
   function renderNoProfile(app, options) {
     const p = ctx.profile;
     app.appendChild(profileAd(Object.assign({
@@ -1459,7 +1464,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       content.innerHTML = "";
       content.appendChild(profileHeader({
         banner: p.banner_url, avatar: p.avatar_url, name: p.display_name, nameHtml: p.display_name_html, handle: p.handle, bio: p.bio_html,
-        top: ctx.profile.access === "none" ? [] : [
+        top: browseOnly() ? [] : [
           small(plainButton("DM", (e) => profileAction("/widget/api/dm", p, e.currentTarget))),
           small(plainButton("Chat", (e) => profileAction("/widget/api/chat", p, e.currentTarget))),
           small(p.is_following
@@ -1467,7 +1472,7 @@ PAGE = Page(build_page(r"""<!doctype html>
             : primaryButton("Follow", (e) => profileAction("/widget/api/follow", p, e.currentTarget))),
           p.room_id && ctx.is_admin ? moreMenu([{ label: "Replace room", confirm: REPLACE_ROOM, run: (btn) => roomAction("/widget/api/replace_room", p.room_id, null, btn) }], "More") : null,
         ].filter(Boolean),
-        extra: (ctx.profile.access === "none" ? [] : [
+        extra: (browseOnly() ? [] : [
           toggleRow("Mute", "", p.is_muted, (on, input) => profileAction(on ? "/widget/api/mute" : "/widget/api/unmute", p, input)),
           el("div", { class: "row" }, [
             small(p.is_blocked
@@ -2765,7 +2770,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   function renderAdminAccessSubTab(app) {
     const RULE_TYPES = ["mxid", "homeserver", "room"];
     const typeSelect = dropdown(RULE_TYPES, "mxid", () => syncTierVisibility(), "Rule type");
-    const tierSelect = dropdown(["shadow", "full"], "shadow", null, "Tier");
+    const tierSelect = dropdown(["shadow", "full", "matrix-only"], "shadow", null, "Tier");
     // Which domain a grant puts new identities on: only shown when the
     // bridge has more than one; "" keeps a grant's stored domain.
     const domainSelect = dropdown([{ value: "", label: "Domain: keep" }], "", null, "Domain");
@@ -2812,7 +2817,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
     app.appendChild(el("div", { class: "section" }, [
       el("h2", { text: "Third-party access" }),
-      el("div", { class: "sub", text: "Let a user, homeserver, or a single already-bridged room's passive content use this bridge." }),
+      el("div", { class: "sub", text: "Let a user, homeserver, or a single already-bridged room's passive content use this bridge. Tiers: full (may create a profile), shadow (an identity that mirrors their Matrix profile), matrix-only (they can join the bridge's rooms, but nothing they do is bridged)." }),
       statusLine,
       el("div", { class: "row" }, [typeSelect, tierSelect, domainSelect]),
       el("div", { class: "row" }, [
@@ -2868,7 +2873,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       }
       filtered.forEach((it) => {
         const badges = [badge(it.kind, true)];
-        if (it.tier) badges.push(badge(it.tier, it.tier !== "shadow"));
+        if (it.tier) badges.push(badge(it.tier, it.tier === "full"));
         if (it.is_third_party) badges.push(badge("third-party"));
         list.appendChild(el("div", { class: "list-item" }, [
           el("div", { class: "meta" }, [

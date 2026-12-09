@@ -192,7 +192,9 @@ class ThirdPartyAllowRecord:
     and continue into a brand new Remote User Room this one room's grant
     was never meant to cover.
 
-    ``tier`` is ``"full"`` or ``"shadow"`` for ``mxid``/``homeserver`` rows,
+    ``tier`` is ``"full"``, ``"shadow"`` or ``"matrix-only"`` (room access
+    only, no bridge identity, nothing bridged out: see
+    ``bridge.shadow_identity.MATRIX_ONLY``) for ``mxid``/``homeserver`` rows,
     or ``"banned"`` -- ``mxid`` rows only -- an explicit, persisted override
     that blocks this one user outright regardless of what their homeserver
     OR the current room is granted. A ``room`` row is always ``"shadow"``
@@ -866,7 +868,7 @@ class ActorRepository(Protocol):
     ) -> None:
         """Grant third-party access to ``value`` (an MXID, homeserver
         domain, or room ID depending on ``rule_type``) at ``tier``
-        (``"full"`` or ``"shadow"`` for ``mxid``/``homeserver``; always
+        (``"full"``, ``"shadow"`` or ``"matrix-only"`` for ``mxid``/``homeserver``; always
         ``"shadow"`` for ``room"``, there's nothing else a room grant could
         mean). Idempotent -- granting the same ``(rule_type, value)`` again
         just overwrites ``tier`` and refreshes ``granted_by``/``granted_at``
@@ -909,7 +911,7 @@ class ActorRepository(Protocol):
         ...
 
     async def resolve_third_party_tier(self, *, mxid: str, homeserver: str, room_id: str) -> str | None:
-        """``"full"``, ``"shadow"``, or ``None`` (no access at all) for this
+        """``"full"``, ``"shadow"``, ``"matrix-only"``, or ``None`` (no access at all) for this
         mxid right now. Precedence, most to least specific: a ``mxid`` row
         (ANY tier, including ``"banned"``) always wins outright -- so
         ``"banned"`` itself is never returned to a caller, it resolves to

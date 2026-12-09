@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS active_identity (
 -- Admin-granted third-party access (see ActorRecord.is_third_party and the
 -- ";allow"/";disallow"/";allowed" commands). rule_type is 'mxid' or
 -- 'homeserver'; value is the corresponding exact MXID/domain. tier is
--- 'full'/'shadow' for either rule_type, or 'banned' -- 'mxid' rows only.
+-- 'full'/'shadow'/'matrix-only' for either rule_type, or 'banned' ('mxid' rows only).
 CREATE TABLE IF NOT EXISTS third_party_allowlist (
     rule_type TEXT NOT NULL,
     value TEXT NOT NULL,

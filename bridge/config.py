@@ -260,7 +260,8 @@ class BridgeSection:
     # allowed, and whether they get "full" (self-service `;create
     # profile`/`;link profile`, their own Profile Room, DM, Chat) or
     # "shadow" (auto-minted AP identity that always mirrors their live
-    # Matrix display name/avatar, no self-service profile commands) access
+    # Matrix display name/avatar, no self-service profile commands) or
+    # "matrix-only" (room access only, no identity, nothing bridged) access
     # is now a per-user/per-homeserver grant via `;allow`/`;disallow`/
     # `;allowed`, not a deployment-wide mode.
     third_party_access: bool = True

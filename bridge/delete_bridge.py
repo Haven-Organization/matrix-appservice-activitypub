@@ -41,6 +41,7 @@ from bridge.activitypub.urls import actor_url, main_key_id, username_from_actor_
 from bridge.allowed_posters import poster_identity
 from bridge.note_mirroring import _DELIVERY_SEMAPHORE
 from bridge.repository import FederatedEvent
+from bridge.shadow_identity import is_matrix_only
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -63,17 +64,24 @@ async def maybe_federate_delete(request: Request, event: dict) -> bool:
     config = request.app.state.config
     base = config.bridge.public_base_url
     username = username_from_actor_url(base, federated.author_actor_id)
+    # A matrix-only sender (bridge.shadow_identity.MATRIX_ONLY) may only take
+    # down a post of their own identity, from an earlier tier: nothing else.
+    redaction_sender = event.get("sender", "")
+    matrix_only = await is_matrix_only(config, repository, redaction_sender)
     if username is None:
+        if matrix_only:
+            return True
         await _maybe_federate_community_mod_delete(request, event=event, federated=federated)
         return True  # a mirrored REMOTE account's post -- not ours to delete via AP (unless handled just above)
 
     actor_record = await repository.get_local_actor(username)
     if actor_record is None:
         return True  # the actor has since been unlinked -- nothing to sign a Delete with
+    if matrix_only and actor_record.matrix_user_id != redaction_sender:
+        return True
 
     # An allowed poster (";posters") deletes only a post they sent
     # themselves; the owner (and anyone else Matrix lets redact) any.
-    redaction_sender = event.get("sender", "")
     poster = await poster_identity(request, sender=redaction_sender, room_id=federated.room_id)
     if poster is not None and poster.record.username == username:
         try:

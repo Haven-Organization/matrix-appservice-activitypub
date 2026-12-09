@@ -1607,10 +1607,19 @@ async def push_profile_update(request: Request, actor_record: ActorRecord) -> No
     keeps showing the old cached copy until some later Update gets through.
 
     Called by ``bridge.profile_posts`` (Profile Room topic/name/avatar
-    changes) and ``bridge.commands`` (the ``banner`` command)."""
+    changes) and ``bridge.commands`` (the ``banner`` command).
+
+    Never for a third party's identity while their grant is matrix-only:
+    it stays as it was, unused."""
     config = request.app.state.config
     base = config.bridge.public_base_url
     repository = request.app.state.repository
+    from bridge.shadow_identity import counts_as_third_party, is_matrix_only  # local: keeps the import graph as it was
+
+    if counts_as_third_party(config, actor_record) and await is_matrix_only(
+        config, repository, actor_record.matrix_user_id
+    ):
+        return
 
     actor = Actor(
         id=actor_url(base, actor_record.username),
