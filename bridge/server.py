@@ -219,6 +219,8 @@ def create_app(
             # actor, the same identity used for every other fetch_actor call.
             signing_key_id=main_key_id(config.bridge.public_base_url, app.state.service_actor.username),
             signing_private_key_pem=app.state.service_actor.private_key_pem,
+            # Unverifiable senders and admin-pinned keys (bridge.activitypub.pinned_keys).
+            repository=app.state.repository,
         )
         app.state.synapse = SynapseClient(
             config.synapse.base_url,

@@ -1338,6 +1338,29 @@ class ActorRepository(Protocol):
         nameless-but-known row did exactly that."""
         ...
 
+    # Plain key-value access to the same table the two methods above use
+    # (custom_emoji: key = source_url, value = mxc_url). Other features keep
+    # prefixed keys there ("converted_video:<mxc>", "pinned_actor_key:<keyId>"),
+    # so no feature needs a table of its own for a handful of small records.
+    # Unlike record_custom_emoji_mxc, set_kv_value overwrites.
+
+    async def get_kv_value(self, key: str) -> str | None:
+        """The value stored under ``key``, or None."""
+        ...
+
+    async def set_kv_value(self, key: str, value: str) -> None:
+        """Store ``value`` under ``key``, replacing any existing value."""
+        ...
+
+    async def delete_kv_value(self, key: str) -> bool:
+        """Remove ``key``. True if it existed."""
+        ...
+
+    async def list_kv_values(self, prefix: str, limit: int = 1000) -> dict[str, str]:
+        """Every ``key -> value`` whose key starts with ``prefix`` (exact
+        prefix match, no wildcards), at most ``limit`` of them."""
+        ...
+
     async def get_custom_emoji_mxc_by_source_prefix_and_name(self, source_prefix: str, name: str) -> str | None:
         """The ``mxc_url`` already recorded under AP shortcode ``name``,
         restricted to rows whose ``source_url`` starts with
@@ -2364,6 +2387,19 @@ class InMemoryActorRepository:
 
     async def get_custom_emoji_source(self, mxc_url: str) -> tuple[str, str | None] | None:
         return self._custom_emoji_source.get(mxc_url)
+
+    async def get_kv_value(self, key: str) -> str | None:
+        return self._custom_emoji.get(key)
+
+    async def set_kv_value(self, key: str, value: str) -> None:
+        self._custom_emoji[key] = value
+
+    async def delete_kv_value(self, key: str) -> bool:
+        return self._custom_emoji.pop(key, None) is not None
+
+    async def list_kv_values(self, prefix: str, limit: int = 1000) -> dict[str, str]:
+        found = {k: v for k, v in sorted(self._custom_emoji.items()) if k.startswith(prefix)}
+        return dict(list(found.items())[:limit])
 
     async def get_custom_emoji_mxc_by_source_prefix_and_name(self, source_prefix: str, name: str) -> str | None:
         for mxc_url, (source_url, stored_name) in self._custom_emoji_source.items():

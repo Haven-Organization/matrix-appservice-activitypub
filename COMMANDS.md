@@ -62,6 +62,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
   - [`;allow`](#allow-mxidhomeserverroom-value-fullshadow)
   - [`;disallow`](#disallow-mxidhomeserverroom-value)
   - [`;allowed`](#allowed)
+  - [`;keys`](#keys-unfetchedpinned--keys-unpin-keyid)
   - [`;refresh`](#refresh-userinstanceorg)
 - [Widget vs. commands](#widget-vs-commands)
 - [Danger Zone](#danger-zone)
@@ -151,7 +152,7 @@ Following, messaging, and everyday day-to-day commands.
 
 ### `;help` / `;help <section>`
 
-**Syntax:** `;help`, or tag the bot with nothing else recognizable, shows a table of every section (this document's own breakdown: Profile, General, Advanced/Maintenance, Guild, PeerTube, Admin, Danger Zone) with a one-line blurb each. Run `;help <section>` (e.g. `;help profile`, `;help guild`, `;help danger`) to see that section's own commands, in the same rich format `;help all` used to show everything in. `;help all` still works as a shortcut showing every section's commands in one combined table (except Admin -- see below). `;help admin` shows the commands actually gated to a Matrix server admin (`;allow`/`;disallow`/`;allowed`/`;refresh`) -- now just this same `;help <section>` form, "admin" being a section like any other.
+**Syntax:** `;help`, or tag the bot with nothing else recognizable, shows a table of every section (this document's own breakdown: Profile, General, Advanced/Maintenance, Guild, PeerTube, Admin, Danger Zone) with a one-line blurb each. Run `;help <section>` (e.g. `;help profile`, `;help guild`, `;help danger`) to see that section's own commands, in the same rich format `;help all` used to show everything in. `;help all` still works as a shortcut showing every section's commands in one combined table (except Admin, see below). `;help admin` shows the commands actually gated to a Matrix server admin (`;allow`/`;disallow`/`;allowed`/`;keys`/`;refresh`). It now uses this same `;help <section>` form, "admin" being a section like any other.
 
 **What it does:** Sends a table as a rich `m.text` message (not a notice, so it isn't visually suppressed by "hide notices" client settings). Each command's own invocation is bolded, set apart from its description below it. `;help all` deliberately never includes the Admin section's commands -- those list real capabilities a non-admin literally cannot use, not just "advanced"/inconvenient ones, so they're always their own separate, admin-gated view.
 
@@ -596,6 +597,18 @@ Either way, never tears down any identity already provisioned under the grant --
 **What it does:** Lists every current third-party access grant, grouped by kind, with each one's tier (including a banned mxid) and domain (when it has one), plus whether `bridge.third_party_access` is currently on or off.
 
 **Who can run it:** Matrix server admins only.
+
+---
+
+### `;keys unfetched|pinned` / `;keys unpin <keyId>`
+
+**Syntax:** `;keys unfetched`, `;keys pinned`, or `;keys unpin https://remote.example.com/users/alice#main-key`.
+
+**What it does:** Manages the fallback for senders whose actor document this bridge can't fetch (for example a server whose anti-bot page answers every request with HTML), so their signed deliveries can't be verified and are refused. `;keys unfetched` lists those senders by key ID, with how often and when they were last seen and the last error. `;keys pinned` lists the keys pinned for such senders. `;keys unpin <keyId>` removes a pin, so that sender needs a live key fetch again.
+
+**Who can run it:** Matrix server admins only.
+
+**Notes:** Pinning takes the sender's whole actor document, so it isn't a command: an admin posts it to the widget's admin API (`POST /widget/api/admin/actor_keys/pin`), which checks it first. See [FEATURES.md](FEATURES.md#discovery-and-federation-plumbing).
 
 ---
 

@@ -1810,6 +1810,30 @@ class PostgresActorRepository:
         )
         return (row["source_url"], row["name"]) if row else None
 
+    async def get_kv_value(self, key: str) -> str | None:
+        return await self.get_custom_emoji_mxc(key)
+
+    async def set_kv_value(self, key: str, value: str) -> None:
+        await self._pool.execute(
+            """
+            INSERT INTO custom_emoji (source_url, mxc_url) VALUES ($1, $2)
+            ON CONFLICT (source_url) DO UPDATE SET mxc_url = EXCLUDED.mxc_url
+            """,
+            key, value,
+        )
+
+    async def delete_kv_value(self, key: str) -> bool:
+        result = await self._pool.execute("DELETE FROM custom_emoji WHERE source_url = $1", key)
+        return not result.endswith(" 0")
+
+    async def list_kv_values(self, prefix: str, limit: int = 1000) -> dict[str, str]:
+        rows = await self._pool.fetch(
+            "SELECT source_url, mxc_url FROM custom_emoji WHERE left(source_url, $1) = $2 "
+            "ORDER BY source_url LIMIT $3",
+            len(prefix), prefix, limit,
+        )
+        return {row["source_url"]: row["mxc_url"] for row in rows}
+
     async def get_custom_emoji_mxc_by_source_prefix_and_name(self, source_prefix: str, name: str) -> str | None:
         row = await self._pool.fetchrow(
             "SELECT mxc_url FROM custom_emoji WHERE source_url LIKE $1 AND name = $2 LIMIT 1",

@@ -2329,6 +2329,44 @@ class SqliteActorRepository:
     async def get_custom_emoji_source(self, mxc_url: str) -> tuple[str, str | None] | None:
         return await self._run(self._get_custom_emoji_source, mxc_url)
 
+    def _get_kv_value(self, key: str) -> str | None:
+        return self._get_custom_emoji_mxc(key)
+
+    async def get_kv_value(self, key: str) -> str | None:
+        return await self._run(self._get_kv_value, key)
+
+    def _set_kv_value(self, key: str, value: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO custom_emoji (source_url, mxc_url) VALUES (?, ?)
+            ON CONFLICT(source_url) DO UPDATE SET mxc_url = excluded.mxc_url
+            """,
+            (key, value),
+        )
+        self._conn.commit()
+
+    async def set_kv_value(self, key: str, value: str) -> None:
+        await self._run(self._set_kv_value, key, value)
+
+    def _delete_kv_value(self, key: str) -> bool:
+        cursor = self._conn.execute("DELETE FROM custom_emoji WHERE source_url = ?", (key,))
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    async def delete_kv_value(self, key: str) -> bool:
+        return await self._run(self._delete_kv_value, key)
+
+    def _list_kv_values(self, prefix: str, limit: int) -> dict[str, str]:
+        rows = self._conn.execute(
+            "SELECT source_url, mxc_url FROM custom_emoji WHERE substr(source_url, 1, ?) = ? "
+            "ORDER BY source_url LIMIT ?",
+            (len(prefix), prefix, limit),
+        ).fetchall()
+        return {row["source_url"]: row["mxc_url"] for row in rows}
+
+    async def list_kv_values(self, prefix: str, limit: int = 1000) -> dict[str, str]:
+        return await self._run(self._list_kv_values, prefix, limit)
+
     def _get_custom_emoji_mxc_by_source_prefix_and_name(self, source_prefix: str, name: str) -> str | None:
         row = self._conn.execute(
             "SELECT mxc_url FROM custom_emoji WHERE source_url LIKE ? AND name = ? LIMIT 1",

@@ -198,6 +198,10 @@ Supported commands (sent as a plain Matrix message, tagging the bot):
                                   Profile Room's name, avatar and banner
                                   follow its owner's global Matrix profile
                                   (bridge.profile_sync). Owner or admin.
+    <tag> keys unfetched|pinned|unpin <keyId>
+                                  Admin: senders whose actor key couldn't
+                                  be fetched, keys pinned for them, and
+                                  removing a pin (bridge.activitypub.pinned_keys).
     <tag> help                  List these commands.
 """
 
@@ -219,6 +223,7 @@ import httpx
 from fastapi import Request
 
 from bridge import domains
+from bridge.activitypub import pinned_keys
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, VIDEO_JSON_LD_CONTEXT, Activity, Note, Video, VideoIdentifier
 from bridge.activitypub.remote_actor import (
@@ -415,7 +420,7 @@ _COMMAND_PREFIX = ";"
 _COMMAND_KEYWORDS = (
     r"unlink|unfollow|following|import|follow|link|delete|create|replace|rejoin|banner|"
     r"dm|chat|boost|repost|set|unblock|block|unmute|mute|backfill|widget|leave|help|"
-    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters|sync"
+    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters|sync|keys"
 )
 
 
@@ -1029,6 +1034,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await _handle_disallow(request, sender=sender, room_id=room_id, argument=argument)
         elif subcommand == "allowed":
             await _handle_allowed(request, sender=sender, room_id=room_id)
+        elif subcommand == "keys":
+            await _handle_keys(request, sender=sender, room_id=room_id, argument=argument)
         elif subcommand == "refresh" and argument.strip().lower() == "poll":
             await _handle_poll_refresh(request, room_id=room_id, content=content)
         elif subcommand == "refresh":
@@ -1500,6 +1507,15 @@ def _help_sections(
                     "removes that grant (room also defaults to the current room the same way).",
                 ),
                 (f"{_COMMAND_PREFIX}allowed", "List every current third-party access grant."),
+                (
+                    f"{_COMMAND_PREFIX}keys unfetched|pinned",
+                    "List senders whose actor key couldn't be fetched (so their deliveries fail to "
+                    "verify), or the keys pinned for such senders through the widget's admin API.",
+                ),
+                (
+                    f"{_COMMAND_PREFIX}keys unpin <keyId>",
+                    "Remove a pinned actor key; that sender's deliveries need a live key fetch again.",
+                ),
                 (
                     f"{_COMMAND_PREFIX}refresh [@user@instance.org]",
                     "Re-fetch a ghost's live profile right now and bring their display name/avatar, their "
@@ -11636,6 +11652,61 @@ async def _handle_disallow(request: Request, *, sender: str, room_id: str, argum
         f"Removed the {rule_type} grant for {value}. Any identity already provisioned under it stays "
         f'around until deleted (see "{_COMMAND_PREFIX}allowed" to see current grants).',
     )
+
+
+async def _handle_keys(request: Request, *, sender: str, room_id: str, argument: str) -> None:
+    """Admin-only: ``;keys unfetched``, ``;keys pinned``, ``;keys unpin <keyId>``
+    (see ``bridge.activitypub.pinned_keys``). Pinning takes a whole actor
+    document, so it is only in the widget's admin API."""
+    if not await _is_matrix_admin(request, sender):
+        await _notice(request, room_id, "Only a Matrix server admin can manage actor keys.")
+        return
+    repository = request.app.state.repository
+    words = argument.split()
+    action = words[0].lower() if words else ""
+
+    def when(ts: object) -> str:
+        if not isinstance(ts, (int, float)):
+            return "?"
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    if action == "unfetched":
+        entries = await pinned_keys.list_unfetched(repository)
+        if not entries:
+            await _notice(request, room_id, "No senders with an unfetchable actor key are recorded.")
+            return
+        lines = [f"Senders whose actor key couldn't be fetched ({len(entries)}, most recent first):", ""]
+        for entry in entries[:50]:
+            lines.append(
+                f"- {entry['key_id']}: {entry['count']}x, last {when(entry['last_seen'])}"
+                f" ({entry['last_error'] or 'no detail'})"
+            )
+        if len(entries) > 50:
+            lines.append(f"...and {len(entries) - 50} more (the widget's admin API lists them all).")
+        await _notice(request, room_id, "\n".join(lines))
+    elif action == "pinned":
+        pins = await pinned_keys.list_pins(repository)
+        if not pins:
+            await _notice(request, room_id, "No actor keys are pinned.")
+            return
+        lines = [f"Pinned actor keys ({len(pins)}):", ""]
+        lines.extend(f"- {pin['key_id']} (actor {pin['actor']}, pinned {when(pin['pinned_at'])})" for pin in pins)
+        await _notice(request, room_id, "\n".join(lines))
+    elif action == "unpin" and len(words) == 2:
+        key_id = words[1]
+        removed = await pinned_keys.delete_pin(repository, key_id)
+        request.app.state.key_cache.invalidate(key_id)
+        if removed:
+            logger.info("Actor key %s unpinned by %s.", key_id, sender)
+            await _notice(request, room_id, f"Unpinned {key_id}.")
+        else:
+            await _notice(request, room_id, f"No pinned key for {key_id}.")
+    else:
+        await _notice(
+            request, room_id,
+            f'Usage: "{_COMMAND_PREFIX}keys unfetched", "{_COMMAND_PREFIX}keys pinned" or '
+            f'"{_COMMAND_PREFIX}keys unpin <keyId>".',
+        )
 
 
 async def _handle_allowed(request: Request, *, sender: str, room_id: str) -> None:

@@ -40,6 +40,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from bridge import domains
+from bridge.activitypub import pinned_keys
 from bridge.activitypub.sanitize import plain_text_to_note_html
 from bridge.activitypub.urls import actor_url, media_url
 from bridge.backstage_space import ensure_backstage_space
@@ -1189,6 +1190,65 @@ async def widget_admin_reset_setting(request: Request, key: str) -> JSONResponse
     logger.info("Bridge setting %r reset to its config.yaml value by %s.", key, matrix_user_id)
     definition = next(d for d in known_settings() if d.key == key)
     return JSONResponse({"key": key, "value": value_of(request.app.state.config, definition), "source": "config"})
+
+
+async def _require_key_admin(request: Request) -> str:
+    """The admin behind an actor-key route, or 403. Same gating as
+    ``widget_admin_grants``, and never a user of another homeserver."""
+    matrix_user_id = _session_user(request)
+    if _bearer(request) in _outsiders or not await _is_matrix_admin(request, matrix_user_id):
+        raise HTTPException(403, "Only a Matrix server admin can manage actor keys.")
+    return matrix_user_id
+
+
+@router.get("/widget/api/admin/actor_keys")
+async def widget_admin_actor_keys(request: Request) -> JSONResponse:
+    """Senders whose actor key couldn't be fetched, and the keys admins
+    pinned for them (see ``bridge.activitypub.pinned_keys``)."""
+    await _require_key_admin(request)
+    repository = request.app.state.repository
+    return JSONResponse(
+        {
+            "unfetched": await pinned_keys.list_unfetched(repository),
+            "pinned": await pinned_keys.list_pins(repository),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/widget/api/admin/actor_keys/pin")
+async def widget_admin_pin_actor_key(request: Request) -> JSONResponse:
+    """Pin ``{"key_id", "actor_document"}``: the sender's actor document
+    (JSON text or object), as an admin got it some other way."""
+    matrix_user_id = await _require_key_admin(request)
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "The body must be JSON.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "The body must be a JSON object.")
+    key_id = body.get("key_id")
+    try:
+        pin = await pinned_keys.pin_from_document(request.app.state.repository, key_id, body.get("actor_document"))
+    except pinned_keys.PinError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    request.app.state.key_cache.invalidate(key_id)
+    logger.info("Actor key %s pinned by %s.", key_id, matrix_user_id)
+    return JSONResponse(
+        {"ok": True, "key_id": key_id, "actor": pin["actor"], "pinned_at": pin["pinned_at"]},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/widget/api/admin/actor_keys/pin")
+async def widget_admin_unpin_actor_key(request: Request, key_id: str) -> JSONResponse:
+    """Drop the pin for ``?key_id=``."""
+    matrix_user_id = await _require_key_admin(request)
+    removed = await pinned_keys.delete_pin(request.app.state.repository, key_id)
+    request.app.state.key_cache.invalidate(key_id)
+    if removed:
+        logger.info("Actor key %s unpinned by %s.", key_id, matrix_user_id)
+    return JSONResponse({"ok": True, "key_id": key_id, "removed": removed}, headers={"Cache-Control": "no-store"})
 
 
 # -- actions -------------------------------------------------------------------
