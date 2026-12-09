@@ -2801,8 +2801,10 @@ PAGE = Page(build_page(r"""<!doctype html>
               el("div", { class: "name", text: g.rule_type + ": " + g.value }),
               el("div", { class: "note", text: "tier: " + g.tier + (g.domain ? " · on " + g.domain : "") + " · granted by " + g.granted_by }),
             ]),
-            small(dangerButton("Revoke", (e) =>
-              doAction("/widget/api/admin/disallow", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
+            // Removes this row outright, whatever its tier. On a banned
+            // row that lifts the ban, hence the "Unban" label.
+            small(dangerButton(g.tier === "banned" ? "Unban" : "Revoke", (e) =>
+              doAction("/widget/api/admin/revoke", { rule_type: g.rule_type, value: g.value }, e.currentTarget).then(loadGrants))),
           ]));
         });
       }).catch(() => { list.innerHTML = ""; list.appendChild(el("div", { class: "muted", text: "Couldn't load." })); });
@@ -2823,14 +2825,14 @@ PAGE = Page(build_page(r"""<!doctype html>
           doAction("/widget/api/admin/allow", body, e.target)
             .then(() => { valueInput.value = ""; loadGrants(); });
         }),
-        // Free-form, unlike "Revoke" above -- that one only ever acts on an
-        // EXISTING grant row. This acts directly on whatever's typed into
-        // the same type/value inputs the Grant button uses, so an mxid can
-        // be banned (overriding a wider homeserver/room grant --
-        // more-specific-wins) before it ever has a grant row of its own.
-        // Same /widget/api/admin/disallow endpoint and _handle_disallow
-        // logic "Revoke" already uses (mxid -> persisted ban, homeserver/
-        // room -> plain removal), just reachable without a row to click.
+        // Free-form, unlike the per-row Revoke/Unban buttons above, which
+        // only delete an EXISTING row via /widget/api/admin/revoke. This
+        // acts on whatever's typed into the same type/value inputs the
+        // Grant button uses, through /widget/api/admin/disallow and the
+        // same _handle_disallow logic as ";disallow": an mxid gets a
+        // persisted ban (overriding a wider homeserver/room grant, since
+        // more-specific wins), even before it has a grant row of its own;
+        // a homeserver or room grant is simply removed.
         dangerButton("Disallow", (e) => {
           if (!valueInput.value.trim()) return;
           const body = { rule_type: typeSelect.value, value: valueInput.value.trim() };

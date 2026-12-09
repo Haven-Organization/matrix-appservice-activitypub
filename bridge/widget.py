@@ -908,6 +908,33 @@ async def widget_admin_disallow(request: Request) -> JSONResponse:
     return await _dispatch(request, "", _handle_disallow, argument=f"{rule_type} {value.strip()}")
 
 
+@router.post("/widget/api/admin/revoke")
+async def widget_admin_revoke(request: Request) -> JSONResponse:
+    """Delete one existing grant row outright, whatever its rule type and
+    tier (a banned mxid row included, which un-bans that user back to
+    inheriting any homeserver or room grant). This is what the Access
+    list's per-row Revoke/Unban button uses. Unlike ``disallow`` it never
+    writes a ban: an admin clearing a row from the list wants it gone."""
+    matrix_user_id = _session_user(request)
+    if not await _is_matrix_admin(request, matrix_user_id):
+        raise HTTPException(403, "Only a Matrix server admin can manage third-party access.")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    rule_type = body.get("rule_type", "")
+    value = body.get("value", "")
+    if rule_type not in _ALLOW_RULE_TYPES or not isinstance(value, str) or not value.strip():
+        raise HTTPException(400, f"rule_type must be one of {_ALLOW_RULE_TYPES} and value is required")
+    value = value.strip()
+    repository = request.app.state.repository
+    rows = await repository.list_third_party_allows(rule_type)
+    if not any(r.value == value for r in rows):
+        raise HTTPException(404, f"No {rule_type} grant for {value}.")
+    await repository.remove_third_party_allow(rule_type, value)
+    await domains.refresh_grant_domains(repository)
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/widget/api/admin/identities")
 async def widget_admin_identities(request: Request) -> JSONResponse:
     """Every ActivityPub identity this bridge hosts -- Profiles (full or

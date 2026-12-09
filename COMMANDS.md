@@ -584,6 +584,8 @@ Precedence, most to least specific: an `mxid` grant (including a ban, see `;disa
 
 **What it does:** For `homeserver`/`room`, removes that grant outright, immediately, no confirmation needed -- neither has a "banned" state, absence from the allowlist already means not allowed. For `mxid`, this is NOT a removal -- it stores an explicit ban for that one user, which overrides any homeserver- or room-level grant they'd otherwise inherit (so you can block one bad actor on an otherwise-allowed homeserver or room). To lift an mxid ban, just `;allow` them again at `full` or `shadow`.
 
+In the widget, Admin > Access lists every grant. Each row's Revoke button deletes that row outright, whatever its kind or tier; on a banned row it is labelled Unban, and removing the ban row puts that user back on whatever homeserver or room grant applies to them, if any. The free-form Disallow button next to Grant works like this command, so an mxid typed there gets banned.
+
 Either way, never tears down any identity already provisioned under the grant -- everything (keys, followers, following, any Profile Room from a past full period) stays exactly as-is, just no longer reachable/authoritative. Use [`;delete profile`](#delete-profile--delete-channel--delete-community--delete-group) (still available to anyone who's ever linked one, allowlisted or not) to actually remove an identity.
 
 **Who can run it:** Matrix server admins only.

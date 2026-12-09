@@ -883,7 +883,9 @@ class ActorRepository(Protocol):
         path for ``rule_type="homeserver"``/``"room"`` (neither has a
         "banned" tier; removal from the list IS the disallow). For
         ``rule_type="mxid"``, ``;disallow`` calls ``set_third_party_ban``
-        instead, not this method -- see its docstring for why. Never tears
+        instead, not this method (see its docstring for why). The widget's
+        per-row Revoke/Unban (``/widget/api/admin/revoke``) calls this for
+        any row, a banned mxid row included. Never tears
         down any ``ActorRecord`` already provisioned under this grant --
         see this feature's design note in ``bridge.shadow_identity`` for why
         revocation is deliberately non-destructive."""
@@ -896,8 +898,9 @@ class ActorRepository(Protocol):
         persist and outrank any ``homeserver``-level grant for that same
         user (more-specific-wins), including one added or widened later.
         To un-ban, grant them ``full``/``shadow`` again via
-        ``add_third_party_allow`` -- there's no separate "clear the
-        override, go back to inheriting" operation; granting always wins."""
+        ``add_third_party_allow``, or delete the row with
+        ``remove_third_party_allow`` (the widget's Unban button) so they go
+        back to inheriting whatever homeserver or room grant applies."""
         ...
 
     async def list_third_party_allows(self, rule_type: str | None = None) -> list[ThirdPartyAllowRecord]:
