@@ -155,7 +155,7 @@ Following, messaging, and everyday day-to-day commands.
 
 **What it does:** Sends a table as a rich `m.text` message (not a notice, so it isn't visually suppressed by "hide notices" client settings). Each command's own invocation is bolded, set apart from its description below it. `;help all` deliberately never includes the Admin section's commands -- those list real capabilities a non-admin literally cannot use, not just "advanced"/inconvenient ones, so they're always their own separate, admin-gated view.
 
-**Who can run it:** Anyone, including users on other Matrix homeservers. This is the one exception to the local-users-only rule. `;help admin` (or any section named `admin`) is refused outright, with nothing listed, for anyone who isn't actually a Matrix server admin.
+**Who can run it:** Anyone, including users on other Matrix homeservers. This is the one exception to the local-users-only rule. What it lists depends on who asks. Only a Matrix server admin sees the Admin section, the admin-only guild commands (`;refresh guild`, `;refresh guild invite`) and admin-only arguments (`;backfill [N]`, `;rejoin ... [@other:matrix.id]`). A third party at shadow tier doesn't see the commands blocked for that tier, and a third party with no usable grant (banned, ungranted, or third-party access switched off) only sees `;help` and `;delete profile`. Lemmy commands whose feature is switched off are left out too. A section with nothing left to show is dropped, and asking for a hidden section by name (e.g. `;help admin` as a non-admin) shows the section overview, same as an unknown section.
 
 **Notes:** Read-only, no side effects. An unrecognized section name falls back to the section-overview table.
 

@@ -691,6 +691,57 @@ _SHADOW_TIER_BLOCKED_EXACT = {
 }
 
 
+def _shadow_tier_block_notice(subcommand: str, normalized_argument: str) -> str | None:
+    """The refusal a THIRD-PARTY sender at shadow tier gets for
+    ``subcommand``/``normalized_argument`` (already stripped and
+    lowercased), or None if they may run it. Shared by
+    ``maybe_handle_command``'s own gate and ``;help``'s per-user filtering
+    (``_help_row_visible``), so the two can never disagree."""
+    if subcommand in _SHADOW_TIER_BLOCKED_ANY_ARG:
+        if subcommand == "chat":
+            return "Chat is disabled for third-party accounts at shadow tier."
+        return f'"{_COMMAND_PREFIX}{subcommand}" is disabled for third-party accounts at shadow tier.'
+    if (subcommand, normalized_argument) in _SHADOW_TIER_BLOCKED_EXACT:
+        return (
+            f'"{_COMMAND_PREFIX}{subcommand} {normalized_argument}" is disabled for '
+            "third-party accounts at shadow tier."
+        )
+    # Same self-service-provisioning concern as ";create profile"
+    # above (mints a brand new federating identity), but can't
+    # join _SHADOW_TIER_BLOCKED_EXACT: unlike "create profile",
+    # "create channel" always carries a variable <id> argument,
+    # never that one exact literal string.
+    if subcommand == "create" and normalized_argument.startswith("channel"):
+        return f'"{_COMMAND_PREFIX}create channel" is disabled for third-party accounts at shadow tier.'
+    # Same reasoning, for "replace video" specifically. "Replace
+    # room" (the other "replace" subcommand) is unaffected, it's
+    # already covered by its own _SHADOW_TIER_BLOCKED_EXACT entry.
+    if subcommand == "replace" and normalized_argument.startswith("video"):
+        return f'"{_COMMAND_PREFIX}replace video" is disabled for third-party accounts at shadow tier.'
+    # Same reasoning: "dm"/"chat" are already blocked outright
+    # (_SHADOW_TIER_BLOCKED_ANY_ARG), so replacing one from
+    # outside it shouldn't be a back door to the same capability.
+    # Word-boundary checked the same way maybe_handle_command's
+    # dispatch matches these, so a nonsense argument like "dmitri"
+    # isn't mistaken for one of these two subcommands.
+    if subcommand == "replace" and (
+        normalized_argument in ("dm", "chat")
+        or normalized_argument.startswith("dm ")
+        or normalized_argument.startswith("chat ")
+    ):
+        return (
+            f'"{_COMMAND_PREFIX}replace {normalized_argument.split()[0]}" is disabled for '
+            "third-party accounts at shadow tier."
+        )
+    return None
+
+
+def _is_delete_profile_command(subcommand: str, argument: str) -> bool:
+    """``;delete profile [...]``: the one command besides ``;help`` that
+    any third party may run, granted or not (see ``maybe_handle_command``)."""
+    return subcommand == "delete" and (argument.lower() == "profile" or argument.lower().startswith("profile "))
+
+
 async def maybe_handle_command(request: Request, event: dict) -> bool:
     """Handle a bot-tagged command event.
 
@@ -803,9 +854,7 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         repository = request.app.state.repository
         sender_server = homeserver_of(sender)
         is_third_party_sender = not is_local_homeserver(config, sender_server)
-        is_delete_profile_command = subcommand == "delete" and (
-            argument.lower() == "profile" or argument.lower().startswith("profile ")
-        )
+        is_delete_profile_command = _is_delete_profile_command(subcommand, argument)
         # ";delete profile" is exempt from the allowlist check itself (not
         # just the shadow-tier block below) -- it's their own identity to
         # walk away from, and revoking a grant deliberately never tears one
@@ -845,59 +894,9 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
         # NEVER restricted here, shadow tier or not -- this is precisely
         # how they're expected to reach ";create profile" and graduate.
         if third_party_tier == "shadow":
-            normalized_argument = argument.strip().lower()
-            if subcommand in _SHADOW_TIER_BLOCKED_ANY_ARG:
-                if subcommand == "chat":
-                    await _notice(request, room_id, "Chat is disabled for third-party accounts at shadow tier.")
-                else:
-                    await _notice(
-                        request, room_id,
-                        f'"{_COMMAND_PREFIX}{subcommand}" is disabled for third-party accounts at shadow tier.',
-                    )
-                return True
-            if (subcommand, normalized_argument) in _SHADOW_TIER_BLOCKED_EXACT:
-                await _notice(
-                    request, room_id,
-                    f'"{_COMMAND_PREFIX}{subcommand} {normalized_argument}" is disabled for '
-                    "third-party accounts at shadow tier.",
-                )
-                return True
-            # Same self-service-provisioning concern as ";create profile"
-            # above (mints a brand new federating identity), but can't
-            # join _SHADOW_TIER_BLOCKED_EXACT -- unlike "create profile",
-            # "create channel" always carries a variable <id> argument,
-            # never that one exact literal string.
-            if subcommand == "create" and normalized_argument.startswith("channel"):
-                await _notice(
-                    request, room_id,
-                    f'"{_COMMAND_PREFIX}create channel" is disabled for third-party accounts at shadow tier.',
-                )
-                return True
-            # Same reasoning, for "replace video" specifically. "Replace
-            # room" (the other "replace" subcommand) is unaffected, it's
-            # already covered by its own _SHADOW_TIER_BLOCKED_EXACT entry.
-            if subcommand == "replace" and normalized_argument.startswith("video"):
-                await _notice(
-                    request, room_id,
-                    f'"{_COMMAND_PREFIX}replace video" is disabled for third-party accounts at shadow tier.',
-                )
-                return True
-            # Same reasoning -- "dm"/"chat" are already blocked outright
-            # (_SHADOW_TIER_BLOCKED_ANY_ARG), so replacing one from
-            # outside it shouldn't be a back door to the same capability.
-            # Word-boundary checked the same way the actual dispatch
-            # below matches these, so a nonsense argument like "dmitri"
-            # isn't mistaken for one of these two subcommands.
-            if subcommand == "replace" and (
-                normalized_argument in ("dm", "chat")
-                or normalized_argument.startswith("dm ")
-                or normalized_argument.startswith("chat ")
-            ):
-                await _notice(
-                    request, room_id,
-                    f'"{_COMMAND_PREFIX}replace {normalized_argument.split()[0]}" is disabled for '
-                    "third-party accounts at shadow tier.",
-                )
+            blocked_notice = _shadow_tier_block_notice(subcommand, argument.strip().lower())
+            if blocked_notice is not None:
+                await _notice(request, room_id, blocked_notice)
                 return True
 
         if subcommand == "follow":
@@ -1246,14 +1245,22 @@ async def _mark_room_replaced(request: Request, *, old_room_id: str, as_user_id:
         logger.info("Could not rename replaced room %s", old_room_id, exc_info=True)
 
 
-def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple[str, str]]]]:
+def _help_sections(
+    config: BridgeConfig, *, is_admin: bool = True, third_party_tier: str | None = None,
+) -> dict[str, tuple[str, str, list[tuple[str, str]]]]:
     """Every ``;help`` section, keyed by the word that selects it
     (``;help <key>``) -- ``(display name, one-line blurb, [(command, description), ...])``.
     Built fresh per-request since a couple of descriptions embed live config
     (``bridge.domain``, ``bridge.backfill_default_count``) and the PeerTube
     section only exists at all when ``bridge.peertube_channels_enabled`` is
     on. Matches COMMANDS.md's own section breakdown 1:1 -- keep both in
-    sync when adding/moving a command."""
+    sync when adding/moving a command.
+
+    Filtered for whoever asked: ``is_admin`` False drops the Admin section,
+    admin-only rows elsewhere and admin-only arguments/mentions;
+    ``third_party_tier`` (see ``_help_viewer``) drops every row
+    ``_help_row_visible`` says that sender can't run. A section left with
+    no rows is dropped entirely."""
     sections: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
         "profile": (
             "Profile",
@@ -1328,7 +1335,7 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
             "One-off account/room-recovery operations and other things almost nobody needs day to day.",
             [
                 (
-                    f"{_COMMAND_PREFIX}rejoin <room_id>|profile|space [@other:matrix.id]",
+                    f"{_COMMAND_PREFIX}rejoin <room_id>|profile|space" + (" [@other:matrix.id]" if is_admin else ""),
                     "Force an invite into a room the bridge manages, e.g. to recover from a lockout. "
                     "\"profile\"/\"space\" invite you back into your own without needing to know its room ID.",
                 ),
@@ -1341,8 +1348,12 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                     f"{_COMMAND_PREFIX}refresh poll",
                     "Reply to a poll (or anything in its thread) to actively re-fetch its current "
                     "tallies/closed state right now, rather than waiting for the remote server to push an "
-                    "update (some, like Pleroma/Akkoma, never do). Any local user -- unlike the admin-only "
-                    f'"{_COMMAND_PREFIX}refresh" in the Admin section.',
+                    "update (some, like Pleroma/Akkoma, never do)."
+                    + (
+                        " Any local user -- unlike the admin-only "
+                        f'"{_COMMAND_PREFIX}refresh" in the Admin section.'
+                        if is_admin else ""
+                    ),
                 ),
                 (
                     f"{_COMMAND_PREFIX}set",
@@ -1366,11 +1377,11 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                     f'"{_COMMAND_PREFIX}unmute" undoes it.',
                 ),
                 (
-                    f"{_COMMAND_PREFIX}backfill [N]",
+                    f"{_COMMAND_PREFIX}backfill" + (" [N]" if is_admin else ""),
                     f"Pull that account's latest {config.bridge.backfill_default_count} posts into this "
                     "room (already-mirrored ones are skipped). Run as a reply inside a Matrix thread "
-                    "mirroring a fediverse conversation to backfill that thread's replies instead. Only a "
-                    "Matrix server admin can pass a custom N.",
+                    "mirroring a fediverse conversation to backfill that thread's replies instead."
+                    + (" Only a Matrix server admin can pass a custom N." if is_admin else ""),
                 ),
                 (
                     f"{_COMMAND_PREFIX}widget",
@@ -1454,7 +1465,7 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
                     "community link (.../c/name) works too, not just the handle.",
                 ),
                 (
-                    f"{_COMMAND_PREFIX}backfill [N]",
+                    f"{_COMMAND_PREFIX}backfill" + (" [N]" if is_admin else ""),
                     "Run inside a mirrored community room to pull its latest posts, or as a reply inside "
                     "a mirrored post/comment's own thread to pull that thread's replies.",
                 ),
@@ -1540,7 +1551,86 @@ def _help_sections(config: BridgeConfig) -> dict[str, tuple[str, str, list[tuple
         del sections["peertube"]
     if not config.bridge.lemmy_communities_enabled and not config.bridge.lemmy_community_hosting_enabled:
         del sections["lemmy"]
-    return sections
+    if is_admin:
+        return sections
+    del sections["admin"]
+    filtered: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    for key, (name, blurb, commands) in sections.items():
+        rows = [
+            (cmd, desc) for cmd, desc in commands
+            if _help_row_visible(config, key, cmd, third_party_tier=third_party_tier)
+        ]
+        if rows:
+            filtered[key] = (name, blurb, rows)
+    return filtered
+
+
+# Help rows (subcommand, literal argument) that only a Matrix server admin
+# can run, living outside the Admin section. Each handler does its own
+# _is_matrix_admin check; this only keeps ;help from listing them.
+_HELP_ADMIN_ONLY_ROWS = {("refresh", "guild"), ("refresh", "guild invite")}
+
+
+def _help_row_invocation(cmd: str) -> tuple[str, str]:
+    """``(subcommand, literal argument)`` for a help row's command column,
+    e.g. ``";create profile [<id>]"`` gives ``("create", "profile")``: the
+    leading literal words only, stopping at the first placeholder
+    (``[...]``, ``<...>``, a handle/URL or an ``a|b`` choice)."""
+    words = cmd.removeprefix(_COMMAND_PREFIX).split()
+    if not words:
+        return "", ""
+    literal: list[str] = []
+    for word in words[1:]:
+        if word[0] in "[<" or any(ch in word for ch in "@:|"):
+            break
+        literal.append(word.lower())
+    return words[0].lower(), " ".join(literal)
+
+
+def _help_row_visible(config: BridgeConfig, section: str, cmd: str, *, third_party_tier: str | None) -> bool:
+    """Whether a NON-admin should see this help row. ``third_party_tier``
+    is ``_help_viewer``'s value: None for a local user, "full"/"shadow" for
+    a granted third party, "none" for one who may run nothing but ``;help``
+    and ``;delete profile``. Uses the same gates as the real dispatch
+    (``_is_delete_profile_command``, ``_shadow_tier_block_notice``) plus the
+    config flags the handlers themselves check."""
+    subcommand, argument = _help_row_invocation(cmd)
+    if (subcommand, argument) in _HELP_ADMIN_ONLY_ROWS:
+        return False
+    if section == "lemmy":
+        if subcommand in ("follow", "backfill") and not config.bridge.lemmy_communities_enabled:
+            return False
+        if argument.startswith("community") and not config.bridge.lemmy_community_hosting_enabled:
+            return False
+    if section == "danger" and argument.startswith("community") and not config.bridge.lemmy_community_hosting_enabled:
+        return False
+    if third_party_tier == "none":
+        return subcommand == "help" or _is_delete_profile_command(subcommand, argument)
+    if third_party_tier == "shadow":
+        return _shadow_tier_block_notice(subcommand, argument) is None
+    return True
+
+
+async def _help_viewer(request: Request, sender: str) -> tuple[bool, str | None]:
+    """``(is_admin, third_party_tier)`` for filtering ``;help``. The tier is
+    None for a local user, else resolved exactly as ``maybe_handle_command``
+    does (no room grant consulted), with "none" standing in for a third
+    party that dispatch would refuse (access off, banned or ungranted)."""
+    config = request.app.state.config
+    sender_server = homeserver_of(sender)
+    is_local = is_local_homeserver(config, sender_server)
+    # A third party can only be an admin via bridge.admins; skipping the
+    # Synapse lookup for them avoids a failing admin API call per ;help.
+    if (is_local or sender in config.bridge.admins) and await _is_matrix_admin(request, sender):
+        return True, None
+    if is_local:
+        return False, None
+    if not config.bridge.third_party_access:
+        return False, "none"
+    tier = await request.app.state.repository.resolve_third_party_tier(
+        mxid=sender, homeserver=sender_server, room_id="",
+    )
+    return False, tier or "none"
 
 
 def _render_help_table(intro: str, intro_html: str, commands: list[tuple[str, str]]) -> tuple[str, str]:
@@ -1578,14 +1668,17 @@ async def _handle_help(request: Request, *, room_id: str, sender: str, argument:
     one table (unchanged from before: deliberately never combined with the
     admin tier, which lists real capabilities a non-admin literally cannot
     use, not just "advanced"/inconvenient ones -- exposing it to anyone
-    else is a real, if minor, information leak). ``;help admin`` -- now
-    just this model's normal ``<section>`` argument, "admin" being a
-    section like any other -- keeps its own separate admin check: refused
-    outright (with its own notice, nothing listed) for anyone
-    ``_is_matrix_admin`` doesn't recognize."""
+    else is a real, if minor, information leak). ``;help admin`` is just
+    this model's normal ``<section>`` argument.
+
+    Everything is filtered for the sender (see ``_help_sections``): a
+    non-admin never sees the Admin section or admin-only rows, and a third
+    party only sees what dispatch would let them run. A hidden section
+    asked for by name gets the overview, same as an unknown one."""
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
-    sections = _help_sections(config)
+    is_admin, third_party_tier = await _help_viewer(request, sender)
+    sections = _help_sections(config, is_admin=is_admin, third_party_tier=third_party_tier)
     key = argument.strip().lower()
 
     intro = (
@@ -1598,19 +1691,13 @@ async def _handle_help(request: Request, *, room_id: str, sender: str, argument:
         f"<code>{html.escape(_COMMAND_PREFIX)}</code>:"
     )
 
-    if key == "admin":
-        if not await _is_matrix_admin(request, sender):
-            await _notice(request, room_id, "Only a Matrix server admin can use this.")
-            return
-        _name, _blurb, commands = sections["admin"]
-        body, formatted_body = _render_help_table(intro, intro_html, commands)
-    elif key == "all":
+    if key == "all":
         combined: list[tuple[str, str]] = []
         for section_key, (_name, _blurb, commands) in sections.items():
             if section_key != "admin":
                 combined.extend(commands)
         body, formatted_body = _render_help_table(intro, intro_html, combined)
-    elif key in sections and key != "admin":
+    elif key in sections:
         _name, _blurb, commands = sections[key]
         body, formatted_body = _render_help_table(intro, intro_html, commands)
     else:
