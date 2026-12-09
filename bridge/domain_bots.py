@@ -8,7 +8,9 @@ namespace is only that bot. That bot greets the domain's users (that
 server's users, and users of other homeservers whose grant puts their
 identities on the domain): it is the one they start a DM with, it owns
 their Notifications room, and it answers commands in the rooms it is in. Everything else (Profile Rooms, ghosts,
-mirroring, spaces) stays with the primary bot.
+mirroring, spaces) stays with the primary bot. The domain bot only joins
+those rooms as a helper to invite its own users there (``bridge.inviting``),
+and they are never recorded as its rooms.
 
 Which rooms belong to a domain bot is not stored in the bridge database: it
 is read back from the homeserver (the bot's joined rooms) at startup,

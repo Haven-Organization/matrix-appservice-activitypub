@@ -102,13 +102,15 @@ def _bool_field(
 
 def _int_field(
     key: str, section: str, field_name: str, label: str, description: str,
-    *, editable: bool = True, sensitive: bool = False, minimum: int | None = None,
+    *, editable: bool = True, sensitive: bool = False, minimum: int | None = None, maximum: int | None = None,
 ) -> BridgeSettingDefinition:
     def _parse(value: Any) -> int:
         if isinstance(value, bool) or not isinstance(value, int):
             raise SettingError(f'"{key}" must be an integer.')
         if minimum is not None and value < minimum:
             raise SettingError(f'"{key}" must be at least {minimum}.')
+        if maximum is not None and value > maximum:
+            raise SettingError(f'"{key}" must be at most {maximum}.')
         return value
 
     return BridgeSettingDefinition(
@@ -241,6 +243,8 @@ _REGISTRY: dict[str, BridgeSettingDefinition] = {
         _bool_field("bridge.third_party_access", "bridge", "third_party_access", "Third-party access", "Master on/off switch for letting any user on a different Matrix homeserver interact with this bridge at all. Who specifically is allowed is still governed by ;allow/;disallow grants."),
         _int_field("bridge.poll_default_duration_days", "bridge", "poll_default_duration_days", "Poll duration", "Days after creation used as a Matrix poll's synthesized endTime, since Mastodon-family servers refuse a poll with none.", minimum=1),
         _float_field("bridge.video_conversion_max_mb", "bridge", "video_conversion_max_mb", "Video conversion max size (MB)", "The largest video converted to MP4 before it's published, when the fediverse can't play its format. 0: no conversion.", minimum=0),
+        _int_field("bridge.profile_room_invite_level", "bridge", "profile_room_invite_level", "Profile Room invite level", "The power level needed to invite people into a Profile Room the bridge creates. 10 matches Haven's Trusted members; existing rooms follow when someone joins or leaves them.", minimum=0, maximum=100),
+        _int_field("bridge.ghost_room_invite_level", "bridge", "ghost_room_invite_level", "Remote User Room invite level", "The power level needed to invite people into a Remote User Room (not DM or Chat rooms). Existing rooms follow when someone joins or leaves them.", minimum=0, maximum=100),
         _int_field("bridge.profile_sync_interval_minutes", "bridge", "profile_sync_interval_minutes", "Profile sync interval (minutes)", "How often Profile Rooms with profile sync on are checked against their owner's global Matrix profile, which also catches banner changes. 0: no poll.", minimum=0),
         # -- bridge: security-sensitive, deliberately config.yaml-only --
         _list_str_field("bridge.admins", "bridge", "admins", "Admins", "Matrix user IDs always treated as bridge admins, regardless of real Synapse server-admin status. Config.yaml only: editing the admin list through the very feature it gates would be a privilege-escalation path.", editable=False),

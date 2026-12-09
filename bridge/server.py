@@ -24,6 +24,7 @@ from bridge.activitypub.routes import router as activitypub_router
 from bridge.activitypub.signatures import ActorKeyCache
 from bridge.activitypub.urls import main_key_id
 from bridge.appservice_routes import router as appservice_router
+from bridge.backstage_space import join_domain_bots_to_backstage_space
 from bridge.bridge_settings import apply_runtime_settings, effective_config
 from bridge.commands import configure_command_prefix
 from bridge.config import BridgeConfig, ConfigError
@@ -239,6 +240,11 @@ def create_app(
         # config.yaml; apply any stored overrides to them now.
         apply_runtime_settings(app.state, app.state.config)
         app.state.e2ee = await _start_e2ee(app, config)
+        # Domain bots join the backstage space, to join rooms they invite their users into.
+        try:
+            await join_domain_bots_to_backstage_space(app.state.synapse, app.state.repository, app.state.config)
+        except Exception:
+            logger.warning("Could not join the domain bots to the backstage space", exc_info=True)
 
         # app.state.config here, not the raw config object -- so a stored
         # bridge_settings override for either field (see

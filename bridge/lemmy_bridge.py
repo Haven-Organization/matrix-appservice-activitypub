@@ -102,6 +102,7 @@ from bridge.note_mirroring import (
     source_post_url,
 )
 from bridge.repository import ActorRecord, FederatedEvent, LemmyCommunityRecord, LemmyCommunityRoom
+from bridge.inviting import invite_into_bridge_room
 from bridge.synapse_client import SynapseError
 from bridge.domain_bots import is_own_bot
 
@@ -158,7 +159,6 @@ async def establish_lemmy_community_follow(
     room exists but the Follow delivery failed, or ``(None, reason)`` if
     nothing could be established at all."""
     repository = request.app.state.repository
-    synapse = request.app.state.synapse
     config = request.app.state.config
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
@@ -171,7 +171,7 @@ async def establish_lemmy_community_follow(
         return None, "could not create a room for this community"
 
     try:
-        await synapse.invite_user(community_room.room_id, sender, as_user_id=bot_mxid)
+        await invite_into_bridge_room(request.app, community_room.room_id, sender, bot_mxid)
     except SynapseError as exc:
         if exc.errcode != "M_FORBIDDEN":
             logger.warning("Could not invite %s into community room %s: %s", sender, community_room.room_id, exc)

@@ -288,6 +288,12 @@ class BridgeSection:
     # are checked against their owner's global Matrix profile, which also
     # catches banner changes. 0 turns the poll off.
     profile_sync_interval_minutes: int = 20
+    # The m.room.power_levels "invite" level of new Profile Rooms the bridge
+    # creates, and of new Remote User Rooms (0-100). 10 matches Haven's
+    # "Trusted" members. Existing rooms are brought in line when a person's
+    # membership changes there (see bridge.invite_levels).
+    profile_room_invite_level: int = 10
+    ghost_room_invite_level: int = 10
     # MXIDs treated as bridge admins regardless of their actual Synapse
     # server-admin status (gates the same commands _is_matrix_admin always
     # has -- custom ;backfill counts, managing a Remote User Room that
@@ -692,6 +698,15 @@ def _video_conversion_max_mb(raw) -> float:
         raise ConfigError("bridge.video_conversion_max_mb can't be negative")
     return value
 
+def _invite_level(bridge_raw: dict[str, Any], key: str) -> int:
+    """``bridge.profile_room_invite_level``/``bridge.ghost_room_invite_level``:
+    a power level from 0 to 100, default 10."""
+    raw = bridge_raw.get(key, 10)
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= 100:
+        raise ConfigError(f"bridge.{key} must be a whole number from 0 to 100, got {raw!r}")
+    return raw
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -799,6 +814,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         poll_default_duration_days=int(bridge_raw.get("poll_default_duration_days", 7)),
         video_conversion_max_mb=_video_conversion_max_mb(bridge_raw.get("video_conversion_max_mb", 10)),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
+        profile_room_invite_level=_invite_level(bridge_raw, "profile_room_invite_level"),
+        ghost_room_invite_level=_invite_level(bridge_raw, "ghost_room_invite_level"),
         admins=list(bridge_raw.get("admins", []) or []),
         use_synapse_admin_api=bool(bridge_raw.get("use_synapse_admin_api", True)),
         peertube_channels_enabled=bool(bridge_raw.get("peertube_channels_enabled", False)),

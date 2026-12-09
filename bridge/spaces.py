@@ -23,6 +23,7 @@ import logging
 
 from fastapi import Request
 
+from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -60,11 +61,13 @@ async def ensure_user_space(request: Request, *, matrix_user_id: str) -> str | N
 
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
+    # A person a domain bot invites (bridge.inviting) is invited once the space exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [matrix_user_id])
     try:
         space_room_id = await request.app.state.synapse.create_room(
             as_user_id=bot_mxid,
             name=SPACE_NAME,
-            invite=[matrix_user_id],
+            invite=invite_now,
             avatar_mxc=config.appservice.bot_avatar_mxc,
             room_type=_SPACE_ROOM_TYPE,
             # bot_mxid (the creator, as_user_id above) deliberately omitted
@@ -80,6 +83,7 @@ async def ensure_user_space(request: Request, *, matrix_user_id: str) -> str | N
         return None
 
     await repository.register_user_space(matrix_user_id, space_room_id)
+    await invite_after_creation(request.app, space_room_id, invite_later, bot_mxid)
     return space_room_id
 
 
@@ -210,10 +214,11 @@ async def replace_user_space(request: Request, *, matrix_user_id: str) -> str:
             predecessor["event_id"] = last[0]["event_id"]
     except SynapseError:
         pass
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [matrix_user_id])
     new_space = await synapse.create_room(
         as_user_id=bot_mxid,
         name=SPACE_NAME,
-        invite=[matrix_user_id],
+        invite=invite_now,
         avatar_mxc=config.appservice.bot_avatar_mxc,
         room_type=_SPACE_ROOM_TYPE,
         predecessor=predecessor,
@@ -221,6 +226,7 @@ async def replace_user_space(request: Request, *, matrix_user_id: str) -> str:
         power_level_content_override={"users": {matrix_user_id: 99}},
     )
     await repository.register_user_space(matrix_user_id, new_space)
+    await invite_after_creation(request.app, new_space, invite_later, bot_mxid)
     for child, content in children.items():
         await _set_space_child(request, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
         await _set_space_child(request, space_room_id=old_space, child_room_id=child, add=False)
@@ -259,7 +265,7 @@ async def ensure_guild_space(
     existing = await repository.get_guild_space(guild_actor_id)
     if existing is not None:
         try:
-            await request.app.state.synapse.invite_user(existing, invite_matrix_user_id, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, existing, invite_matrix_user_id, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning(
@@ -267,11 +273,12 @@ async def ensure_guild_space(
                 )
         return existing
 
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [invite_matrix_user_id])
     try:
         space_room_id = await request.app.state.synapse.create_room(
             as_user_id=bot_mxid,
             name=guild_name,
-            invite=[invite_matrix_user_id],
+            invite=invite_now,
             room_type=_SPACE_ROOM_TYPE,
         )
     except SynapseError:
@@ -279,6 +286,7 @@ async def ensure_guild_space(
         return None
 
     await repository.set_guild_space(guild_actor_id, space_room_id)
+    await invite_after_creation(request.app, space_room_id, invite_later, bot_mxid)
     return space_room_id
 
 

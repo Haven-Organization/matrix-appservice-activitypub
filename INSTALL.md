@@ -92,6 +92,8 @@ synaxis_server_name: example.com
 
 With one of these in place, the main registration's user regexes must be pinned to the primary server name (for example `'@ap_.*:example\.org'` and `'@bridgebot:example\.org'` for a primary server name of example.org), so the two registrations never claim the same users. Add the file to the homeserver's registration list next to the main one and restart it.
 
+The domain bot also invites its users into the bridge's rooms (Remote User Rooms, Profile Rooms, spaces). For that it joins those rooms as a helper and is raised to their invite level; with [`bridge.backstage_space_enabled`](CONFIG.md#bridge-backstage_space_enabled) on it joins the backstage space at startup, so it can join them without an invite. Nothing else to set up.
+
 <a id="bot-encryption"></a>
 
 ### Bot encryption

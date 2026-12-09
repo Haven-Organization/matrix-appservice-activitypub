@@ -98,7 +98,7 @@ from bridge.media import ENCRYPTED_ATTACHMENT_WARNING_MARKER, decrypt_and_reuplo
 from bridge.converted_video import after_dispatch as after_converted_video_dispatch
 from bridge.converted_video import maybe_handle_announcement as maybe_handle_converted_video
 from bridge.shared_encrypted_media import maybe_handle_shared_encrypted_media
-from bridge import profile_sync
+from bridge import invite_levels, profile_sync
 from bridge.membership import maybe_accept_invite, maybe_handle_join, maybe_handle_knock, maybe_handle_leave
 from bridge.poll_bridge import maybe_distribute_profile_poll, maybe_federate_poll_close, maybe_federate_poll_vote
 from bridge.peertube import (
@@ -417,6 +417,9 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
         await profile_sync.maybe_grant_sibling_power(request, event)
     except Exception:
         logger.warning("Profile sync handling failed for %s", event.get("event_id"), exc_info=True)
+    # Never claims the event: a person's membership change in a Profile Room
+    # or Remote User Room starts a background check of its invite level.
+    await invite_levels.maybe_resync_invite_level(request.app, event)
     handled_as_invite = await maybe_accept_invite(request, event)
     if handled_as_invite:
         return

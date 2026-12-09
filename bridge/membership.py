@@ -95,6 +95,7 @@ from bridge.commands import (
 )
 from bridge.domain_bots import domain_bot_for_user, identity_bot_for_user, is_domain_bot, is_own_bot, primary_bot, primary_is_joined
 from bridge.identity_resolution import resolve_acting_identity
+from bridge.inviting import invite_into_bridge_room
 from bridge.matrix_links import matrix_to_room_link
 from bridge.shadow_identity import homeserver_of, is_local_homeserver, resolve_third_party_tier
 from bridge.note_mirroring import (
@@ -258,11 +259,22 @@ async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot
     and whose grant still lets them use the bridge. Where the primary bot
     isn't also in the room, the room becomes the domain bot's (everything
     the bridge does there as the bot, it does as this one), and a fresh DM
-    gets the same welcome the primary bot gives."""
+    gets the same welcome the primary bot gives.
+
+    An invite from the bridge itself (the primary bot, another of its bots,
+    or one of its ghosts) is ``bridge.inviting`` bringing the domain bot in
+    to invite its users: joined silently, never recorded as its room and
+    never welcomed. A room it is already joined to is never left."""
     config = request.app.state.config
     synapse = request.app.state.synapse
     room_id = event.get("room_id", "")
     inviter = event.get("sender", "")
+    if _is_bridge_sender(config, inviter):
+        try:
+            await synapse.join_room(room_id, as_user_id=domain_bot)
+        except SynapseError:
+            logger.info("Could not join %s into %s on the bridge's invite", domain_bot, room_id, exc_info=True)
+        return
     # Its homeserver's users need no grant; anyone else's way here is their
     # grant's domain, so that grant must still let them in (not banned).
     tier: str | None = None
@@ -271,6 +283,8 @@ async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot
         tier = await _third_party_tier(request, inviter)
         is_ours = tier is not None
     if not is_ours:
+        if await _is_joined(synapse, room_id, domain_bot):
+            return  # already joined (the bridge brought it in): never leave
         logger.info("Declining invite for %s into %s from %s, not one of its users", domain_bot, room_id, inviter)
         try:
             await synapse.leave_room(room_id, as_user_id=domain_bot)
@@ -297,6 +311,21 @@ async def _accept_domain_bot_invite(request: Request, event: dict, *, domain_bot
         granted_full=tier == "full",
     ):
         await _welcome_dm_invite(request, room_id=room_id, inviter=inviter)
+
+
+def _is_bridge_sender(config, mxid: str) -> bool:
+    """The primary bot, another of this bridge's bots, or one of its ghosts."""
+    return is_own_bot(mxid, config) or (
+        mxid.startswith(f"@{config.appservice.user_prefix}") and mxid.endswith(f":{config.synapse.server_name}")
+    )
+
+
+async def _is_joined(synapse, room_id: str, user: str) -> bool:
+    try:
+        member = await synapse.get_room_state(room_id, "m.room.member", user, as_user_id=user)
+    except SynapseError:
+        return False
+    return (member or {}).get("membership") == "join"
 
 
 def _is_fresh_dm_invite(
@@ -508,6 +537,7 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
             return False
 
     remote_room = await resolve_old_remote_actor_room(request, room_id)
+    direct = False
     if remote_room is not None:
         as_user_id = remote_room.ghost_user_id
     elif await repository.get_profile_room_owner(room_id) == knocker:
@@ -516,9 +546,13 @@ async def maybe_handle_knock(request: Request, event: dict) -> bool:
         as_user_id = await _resolve_ghost_room_inviter(request, room_id, knocker=knocker)
         if as_user_id is None:
             return False  # not a room the bridge manages for this specific knocker
+        direct = True  # a DM/Chat room: its ghost always invites
 
     try:
-        await request.app.state.synapse.invite_user(room_id, knocker, as_user_id=as_user_id)
+        if direct:
+            await request.app.state.synapse.invite_user(room_id, knocker, as_user_id=as_user_id)
+        else:
+            await invite_into_bridge_room(request.app, room_id, knocker, as_user_id)
     except SynapseError:
         logger.warning("Could not invite knocking user %s into %s", knocker, room_id, exc_info=True)
     return True
@@ -565,7 +599,7 @@ async def accept_pending_knocks_for_allow_grant(
             if remote_room is None:
                 continue
             try:
-                await synapse.invite_user(room_id, knocker, as_user_id=remote_room.ghost_user_id)
+                await invite_into_bridge_room(request.app, room_id, knocker, remote_room.ghost_user_id)
                 accepted += 1
             except SynapseError:
                 logger.warning(

@@ -9,7 +9,8 @@ does the same work up front in one pass, for every Remote User Room, local
 Profile Room, hosted PeerTube Channel room, and hosted+mirrored Lemmy
 Community/Group room that already exists: joins every ghost currently in
 each one to the backstage space, then upgrades the room's own
-``m.room.join_rules`` to reference it.
+``m.room.join_rules`` to reference it. Each additional domain's own bot
+joins the space too, as the bridge does at startup.
 
 DM, Chat, and Notification rooms are never touched, out of scope for this
 feature entirely, same as everywhere else in ``bridge.backstage_space``.
@@ -44,12 +45,14 @@ import sys
 from bridge.backstage_space import (
     close_backstage_space,
     ensure_backstage_space,
+    join_domain_bots_to_backstage_space,
     join_ghost_to_backstage_space,
     maybe_upgrade_join_rule,
     open_backstage_space_publicly,
 )
 from bridge.bridge_settings import effective_config
 from bridge.config import ConfigError, load_config
+from bridge.domain_bots import configure_client
 from bridge.server import _create_repository
 from bridge.synapse_client import SynapseClient, SynapseError
 
@@ -122,6 +125,8 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
         admin_token=config.synapse.admin_token,
         timeout=config.federation.request_timeout,
     )
+    # Additional domains' own bots act with their own tokens.
+    configure_client(synapse, config)
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
     space_room_id = await ensure_backstage_space(synapse, repository, config)
@@ -129,6 +134,10 @@ async def run(config_path: str | None, *, public_join: bool = False) -> int:
         print("Could not create/find the backstage space, aborting.", file=sys.stderr)
         return 1
     print(f"Backstage space: {space_room_id}")
+
+    domain_bots_joined = await join_domain_bots_to_backstage_space(synapse, repository, config)
+    if domain_bots_joined:
+        print(f"Domain bot(s) in the backstage space: {', '.join(domain_bots_joined)}")
 
     rooms = await _in_scope_room_ids(repository)
     print(f"Found {len(rooms)} in-scope room(s).")

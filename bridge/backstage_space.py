@@ -49,6 +49,11 @@ Entry points, used from different places:
   caller's ordinary invite flow is the correct, unchanged fallback then,
   exactly as it is today.
 
+Each additional domain's own bot (``bridge.domain_bots``) is a member too
+(``join_domain_bots_to_backstage_space``, at startup and when the feature
+is switched on), so it can join a room with a plain join when it invites
+its own users there (``bridge.inviting``).
+
 A ghost becomes a backstage-space member for the first time in
 ``ensure_ghost_user``/``sync_ghost_profile`` (``bridge/ghosts.py``), well
 before its first room-join attempt, ``ensure_ghost_access``'s own
@@ -60,6 +65,7 @@ from __future__ import annotations
 
 import logging
 
+from bridge.domain_bots import domain_bots
 from bridge.repository import ActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
 
@@ -152,10 +158,15 @@ async def join_ghost_to_backstage_space(
     space_room_id = await ensure_backstage_space(synapse, repository, config)
     if space_room_id is None:
         return False
+    return await _join_to_space(synapse, config, space_room_id, ghost_mxid)
 
+
+async def _join_to_space(synapse: SynapseClient, config, space_room_id: str, mxid: str) -> bool:
+    """The primary bot invites ``mxid`` into the backstage space and it
+    joins, unless it already has. Whether it is a member afterwards."""
     bot = _bot_mxid(config)
     try:
-        member = await synapse.get_room_state(space_room_id, "m.room.member", ghost_mxid, as_user_id=bot)
+        member = await synapse.get_room_state(space_room_id, "m.room.member", mxid, as_user_id=bot)
     except SynapseError:
         member = {}  # never a member
     membership = member.get("membership")
@@ -163,12 +174,28 @@ async def join_ghost_to_backstage_space(
         return True
     try:
         if membership != "invite":
-            await synapse.invite_user(space_room_id, ghost_mxid, as_user_id=bot)
-        await synapse.join_room(space_room_id, as_user_id=ghost_mxid)
+            await synapse.invite_user(space_room_id, mxid, as_user_id=bot)
+        await synapse.join_room(space_room_id, as_user_id=mxid)
     except SynapseError:
-        logger.warning("Could not join ghost %s to backstage space", ghost_mxid, exc_info=True)
+        logger.warning("Could not join %s to backstage space", mxid, exc_info=True)
         return False
     return True
+
+
+async def join_domain_bots_to_backstage_space(synapse: SynapseClient, repository: ActorRepository, config) -> list[str]:
+    """Make each additional domain's own bot (``bridge.domain_bots``) a
+    member of the backstage space, the same way as a ghost, so it can join
+    the rooms it invites its users into (``bridge.inviting``) with a plain
+    join. Run at startup and when the feature is switched on. Returns the
+    bots that are members afterwards; none when the feature is off. Safe
+    to repeat."""
+    bots = list(domain_bots(config))
+    if not bots or not config.bridge.backstage_space_enabled:
+        return []
+    space_room_id = await ensure_backstage_space(synapse, repository, config)
+    if space_room_id is None:
+        return []
+    return [mxid for mxid in bots if await _join_to_space(synapse, config, space_room_id, mxid)]
 
 
 async def maybe_fast_join_ghost(synapse: SynapseClient, config, *, room_id: str, ghost_mxid: str) -> bool:

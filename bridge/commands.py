@@ -248,6 +248,8 @@ from bridge.backstage_space import maybe_upgrade_join_rule, room_creation_join_k
 from bridge.config import BridgeConfig
 from bridge.crypto import generate_keypair
 from bridge.domain_bots import bot_for_user, is_own_bot, own_bots
+from bridge.invite_levels import creation_power_override
+from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
     extract_outbound_emoji_tags,
@@ -1942,7 +1944,6 @@ async def _handle_follow(request: Request, *, sender: str, room_id: str, handle:
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
     http_client = request.app.state.http_client
-    synapse = request.app.state.synapse
     repository = request.app.state.repository
 
     tagged_ghost = await _resolve_tagged_ghost(request, content)
@@ -2083,7 +2084,7 @@ async def _handle_follow(request: Request, *, sender: str, room_id: str, handle:
         remote_room = await repository.get_remote_actor_room(remote_actor_id)
         if remote_room is not None:
             try:
-                await synapse.invite_user(remote_room.room_id, sender, as_user_id=remote_room.ghost_user_id)
+                await invite_into_bridge_room(request.app, remote_room.room_id, sender, remote_room.ghost_user_id)
             except SynapseError as exc:
                 if exc.errcode != "M_FORBIDDEN":
                     logger.warning("Could not invite %s to %s: %s", sender, remote_room.room_id, exc)
@@ -2093,7 +2094,7 @@ async def _handle_follow(request: Request, *, sender: str, room_id: str, handle:
             target_room = community_room or group_room
             if target_room is not None:
                 try:
-                    await synapse.invite_user(target_room.room_id, sender, as_user_id=bot_mxid)
+                    await invite_into_bridge_room(request.app, target_room.room_id, sender, bot_mxid)
                 except SynapseError as exc:
                     if exc.errcode != "M_FORBIDDEN":
                         logger.warning("Could not invite %s to %s: %s", sender, target_room.room_id, exc)
@@ -2229,6 +2230,8 @@ async def _establish_remote_follow(
                 mxid=mxid, handle=f"@{username}@{domain}",
             )
         )
+        # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+        invite_now, invite_later = await creation_invites(request.app, mxid, [sender])
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
@@ -2238,7 +2241,7 @@ async def _establish_remote_follow(
             # needing the bot to already be a member for some other reason
             # -- and made admin there too (not just the ghost), so it can
             # always assist with re-inviting people later.
-            invite=[sender, bot_mxid],
+            invite=[*invite_now, bot_mxid],
             avatar_mxc=avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
@@ -2252,9 +2255,9 @@ async def _establish_remote_follow(
             # for a client checking the state event itself rather than
             # falling back to m.room.create.
             additional_creators=[bot_mxid],
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.ghost_room_invite_level, {
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
         remote_room = RemoteActorRoom(
             actor_id=remote_actor_id,
@@ -2285,9 +2288,10 @@ async def _establish_remote_follow(
         await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
             await _set_ghost_room_banner(request, room_id=new_room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
+        await invite_after_creation(request.app, new_room_id, invite_later, mxid)
     else:
         try:
-            await synapse.invite_user(remote_room.room_id, sender, as_user_id=remote_room.ghost_user_id)
+            await invite_into_bridge_room(request.app, remote_room.room_id, sender, remote_room.ghost_user_id)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, remote_room.room_id, exc)
@@ -2350,7 +2354,7 @@ async def _follow_local_actor(
         # else's Profile Room you merely follow).
         if target.room_id:
             try:
-                await request.app.state.synapse.invite_user(target.room_id, sender, as_user_id=bot_mxid)
+                await invite_into_bridge_room(request.app, target.room_id, sender, bot_mxid)
             except SynapseError as exc:
                 if exc.errcode != "M_FORBIDDEN":
                     logger.warning("Could not invite %s to %s: %s", sender, target.room_id, exc)
@@ -2364,7 +2368,7 @@ async def _follow_local_actor(
         return "they don't currently have a linked room"
 
     try:
-        await request.app.state.synapse.invite_user(target.room_id, sender, as_user_id=bot_mxid)
+        await invite_into_bridge_room(request.app, target.room_id, sender, bot_mxid)
     except SynapseError as exc:
         if exc.errcode != "M_FORBIDDEN":
             logger.warning("Could not invite %s to %s: %s", sender, target.room_id, exc)
@@ -2644,7 +2648,6 @@ async def _reinvite_to_guild_space(request: Request, *, guild_actor_id: str, mat
     in the Space."""
     repository = request.app.state.repository
     config = request.app.state.config
-    synapse = request.app.state.synapse
 
     space_room_id = await repository.get_guild_space(guild_actor_id)
     if space_room_id is None:
@@ -2656,7 +2659,7 @@ async def _reinvite_to_guild_space(request: Request, *, guild_actor_id: str, mat
         return
 
     try:
-        await synapse.invite_user(space_room_id, matrix_user_id, as_user_id=_bot_mxid(config))
+        await invite_into_bridge_room(request.app, space_room_id, matrix_user_id, _bot_mxid(config))
     except SynapseError as exc:
         await _notice(
             request, room_id, f"You're already a member of that guild, but couldn't re-invite you to its Space: {exc}",
@@ -3643,7 +3646,7 @@ async def _handle_posters(request: Request, *, sender: str, room_id: str, argume
     invited = ""
     if membership not in ("join", "invite"):
         try:
-            await synapse.invite_user(room_id, mxid, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, room_id, mxid, bot_mxid)
             invited = " I've invited them to this room."
         except SynapseError as exc:
             logger.warning("Could not invite poster %s to %s: %s", mxid, room_id, exc)
@@ -5127,7 +5130,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"{url} looks like a local post, but that profile no longer exists.")
             return
         try:
-            await synapse.invite_user(local_author.room_id, sender, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, local_author.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, local_author.room_id, exc)
@@ -5145,7 +5148,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
     existing = await repository.get_federated_event_by_ap_object(ap_object_id) if ap_object_id else None
     if existing is not None:
         try:
-            await synapse.invite_user(existing.room_id, sender, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, existing.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, existing.room_id, exc)
@@ -5247,7 +5250,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Fetched {url}, but failed to post it into Matrix.")
             return
         try:
-            await synapse.invite_user(community_room.room_id, sender, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, community_room.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, community_room.room_id, exc)
@@ -5300,7 +5303,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Fetched {url}, but failed to post it into Matrix.")
             return
         try:
-            await synapse.invite_user(new_federated_event.room_id, sender, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, new_federated_event.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, new_federated_event.room_id, exc)
@@ -5351,6 +5354,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
                 mxid=mxid, handle=f"@{username}@{domain}",
             )
         )
+        # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+        invite_now, invite_later = await creation_invites(request.app, mxid, [sender])
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
@@ -5358,7 +5363,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             # See _handle_follow's identical reasoning: the bot is invited
             # into every Remote User Room, not just its own ghost -- and
             # made admin there too.
-            invite=[sender, bot_mxid],
+            invite=[*invite_now, bot_mxid],
             avatar_mxc=avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
@@ -5367,9 +5372,9 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             # SOCIAL_PROFILE_USER_ID_STATE_TYPE override matches that same
             # function's identical reasoning too.
             additional_creators=[bot_mxid],
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.ghost_room_invite_level, {
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
         remote_room = RemoteActorRoom(
             actor_id=author_actor_id,
@@ -5393,9 +5398,10 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
         await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
             await _set_ghost_room_banner(request, room_id=new_room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
+        await invite_after_creation(request.app, new_room_id, invite_later, mxid)
     else:
         try:
-            await synapse.invite_user(remote_room.room_id, sender, as_user_id=remote_room.ghost_user_id)
+            await invite_into_bridge_room(request.app, remote_room.room_id, sender, remote_room.ghost_user_id)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, remote_room.room_id, exc)
@@ -6372,11 +6378,10 @@ async def _reinvite_to_profile_and_space(
     a no-op 403 (``M_FORBIDDEN``), swallowed the same way every other
     re-invite path in this codebase already does."""
     config = request.app.state.config
-    synapse = request.app.state.synapse
     bot_mxid = _bot_mxid(config)
 
     try:
-        await synapse.invite_user(actor_record.room_id, sender, as_user_id=bot_mxid)
+        await invite_into_bridge_room(request.app, actor_record.room_id, sender, bot_mxid)
     except SynapseError as exc:
         if exc.errcode != "M_FORBIDDEN":
             logger.warning("Could not re-invite %s to their profile room %s: %s", sender, actor_record.room_id, exc)
@@ -6384,7 +6389,7 @@ async def _reinvite_to_profile_and_space(
     space_room_id = await ensure_user_space(request, matrix_user_id=sender)
     if space_room_id is not None:
         try:
-            await synapse.invite_user(space_room_id, sender, as_user_id=bot_mxid)
+            await invite_into_bridge_room(request.app, space_room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not re-invite %s to their Fediverse space %s: %s", sender, space_room_id, exc)
@@ -6643,6 +6648,8 @@ async def _handle_create_profile(
         else:
             await repository.mark_media_published(matrix_avatar_mxc)
 
+    # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=bot_mxid,
@@ -6654,7 +6661,7 @@ async def _handle_create_profile(
             topic=(topic_override or None) if topic_override is not None else (
                 existing.summary if existing is not None and existing.summary else None
             ),
-            invite=[sender],
+            invite=invite_now,
             avatar_mxc=matrix_avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
@@ -6670,10 +6677,10 @@ async def _handle_create_profile(
             # MSC4501's own explicit guidance -- without it, any Moderator
             # (not just this room's actual owner) could reassign the
             # profile out from under sender.
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.profile_room_invite_level, {
                 "users": {sender: 99},
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
     except SynapseError as exc:
         logger.warning("Could not create profile room for %s: %s", sender, exc)
@@ -6703,6 +6710,7 @@ async def _handle_create_profile(
             is_third_party=is_third_party_sender,
         )
     await repository.register_local_actor(record)
+    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
     if existing is None:
         await welcome_new_user(request, matrix_user_id=sender)
     else:
@@ -6873,11 +6881,13 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
         return
 
     bot_mxid = _bot_mxid(config)
+    # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=bot_mxid,
             name=display_name,
-            invite=[sender],
+            invite=invite_now,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
             # sender is 99, not 100 -- same reasoning as _handle_create_profile's
@@ -6901,6 +6911,7 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
         display_name=display_name,
     )
     await repository.register_peertube_channel(record)
+    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
 
     base = config.bridge.public_base_url
     await _send_bridge_info(
@@ -6988,11 +6999,13 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         return
 
     bot_mxid = _bot_mxid(config)
+    # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=bot_mxid,
             name=display_name,
-            invite=[sender],
+            invite=invite_now,
             room_type=_SOCIAL_GROUP_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
             # The creator becomes the community's first MODERATOR (power
@@ -7010,6 +7023,7 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         request, owner=owner, community_id=community_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
+    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
@@ -7311,11 +7325,13 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         return
 
     bot_mxid = _bot_mxid(config)
+    # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=bot_mxid,
             name=display_name,
-            invite=[sender],
+            invite=invite_now,
             # No room_type at all -- NOT _SOCIAL_GROUP_ROOM_TYPE, which
             # specifically denotes a Lemmy-style forum-of-posts shape (see
             # bridge.group_bridge's own module docstring). A plain room,
@@ -7335,6 +7351,7 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         request, owner=owner, group_id=group_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
+    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
@@ -10644,6 +10661,8 @@ async def _replace_profile_room(
         already_invited={owner, bot_mxid}, exclude_ghosts=True,
     )
 
+    # People a domain bot invites (bridge.inviting) are invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [owner, *extra_invitees])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=bot_mxid,
@@ -10652,7 +10671,7 @@ async def _replace_profile_room(
             # instead (see maybe_handle_topic_change), same reasoning as
             # _handle_create_profile.
             topic=actor_record.summary or None,
-            invite=[owner, *extra_invitees],
+            invite=invite_now,
             avatar_mxc=matrix_avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             room_version=_REPLACE_ROOM_VERSION,
@@ -10661,10 +10680,10 @@ async def _replace_profile_room(
             # owner is 99, not 100, and bot_mxid (the creator) is omitted
             # entirely -- see _handle_create_profile's identical reasoning,
             # including for the events override below.
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.profile_room_invite_level, {
                 "users": {owner: 99},
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
     except SynapseError as exc:
         logger.warning("Could not create replacement profile room for %s: %s", actor_record.username, exc)
@@ -10674,6 +10693,7 @@ async def _replace_profile_room(
     await repository.register_local_actor(
         dataclasses.replace(actor_record, room_id=new_room_id, display_name=display_name, icon_url=icon_url)
     )
+    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
 
     base = config.bridge.public_base_url
     await _send_bridge_info(
@@ -10765,12 +10785,14 @@ async def _replace_remote_actor_room(
         already_invited={sender, bot_mxid, mxid}, exclude_ghosts=True,
     )
 
+    # People a domain bot invites (bridge.inviting) are invited once the room exists.
+    invite_now, invite_later = await creation_invites(request.app, mxid, [sender, *extra_invitees])
     try:
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
             topic=html_to_plain_text(actor_doc.get("summary")) or f"Fediverse posts from {username}@{domain}",
-            invite=[sender, bot_mxid, *extra_invitees],
+            invite=[*invite_now, bot_mxid],
             avatar_mxc=avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
             room_version=_REPLACE_ROOM_VERSION,
@@ -10791,9 +10813,9 @@ async def _replace_remote_actor_room(
             # every other Remote User Room creation path's identical
             # reasoning -- independent of additional_creators above, which
             # only handles bot/ghost power parity, not this.
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.ghost_room_invite_level, {
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
     except SynapseError as exc:
         logger.warning("Could not create replacement room for %s: %s", remote_room.actor_id, exc)
@@ -10810,6 +10832,7 @@ async def _replace_remote_actor_room(
         banner_url=banner_url,
     )
     await repository.register_remote_actor_room(new_remote_room)
+    await invite_after_creation(request.app, new_room_id, invite_later, mxid)
     await _send_bridge_info(
         request, room_id=new_room_id, actor_id=remote_room.actor_id,
         as_user_id=mxid,
@@ -11135,7 +11158,7 @@ async def _rejoin_invite(
     linked "you're already there" notice instead of the bare Synapse
     error text."""
     try:
-        await request.app.state.synapse.invite_user(target_room_id, target_mxid, as_user_id=as_user_id)
+        await invite_into_bridge_room(request.app, target_room_id, target_mxid, as_user_id)
     except SynapseError as exc:
         if exc.errcode == "M_FORBIDDEN" and exc.error and "already in the room" in exc.error.lower():
             await _notice(

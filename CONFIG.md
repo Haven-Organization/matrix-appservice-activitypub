@@ -23,6 +23,8 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
   - [Rooms and knocking](#rooms-and-knocking)
     - [Remote User Room join rule (`bridge.ghost_room_join_rule`)](#bridge-ghost_room_join_rule)
     - [Profile Room join rule (`bridge.local_profile_room_join_rule`)](#bridge-local_profile_room_join_rule)
+    - [Remote User Room invite level (`bridge.ghost_room_invite_level`)](#bridge-ghost_room_invite_level)
+    - [Profile Room invite level (`bridge.profile_room_invite_level`)](#bridge-profile_room_invite_level)
     - [World-readable remote rooms (`bridge.world_readable_remote_rooms`)](#bridge-world_readable_remote_rooms)
     - [Accept federated knocks (`bridge.accept_federated_knocks`)](#bridge-accept_federated_knocks)
     - [Notifications room as DM (`bridge.notifications_room_as_dm`)](#bridge-notifications_room_as_dm)
@@ -160,6 +162,24 @@ Join rule for a new Remote User Room (a ghost's mirror of a remote fediverse acc
 
 ---
 
+<a id="bridge-ghost_room_invite_level"></a>
+
+#### Remote User Room invite level (`bridge.ghost_room_invite_level`)
+
+**Default:** `10`. A power level from `0` to `100`.
+
+The power level a member needs to invite people into a Remote User Room (the room's `m.room.power_levels` `invite` level). `10` is what Haven shows as Trusted. New rooms (replacements included) get it at creation. An existing room the bridge made is brought in line in the background when someone's membership changes there, at most once every 6 hours per room; other levels in the room stay as they are. DM and Chat rooms are never changed.
+
+---
+
+<a id="bridge-profile_room_invite_level"></a>
+
+#### Profile Room invite level (`bridge.profile_room_invite_level`)
+
+**Default:** `10`. Same values and behaviour as above, for the Profile Rooms the bridge creates (`;create profile`, `;replace room`). The owner keeps their own level (99).
+
+---
+
 <a id="bridge-world_readable_remote_rooms"></a>
 
 #### World-readable remote rooms (`bridge.world_readable_remote_rooms`)
@@ -208,7 +228,7 @@ How many posts `;backfill` pulls with no explicit count given. A Matrix server a
 
 **Default:** `false`
 
-Whether the bridge maintains a single shared "backstage" Matrix space that every ghost joins once, then points Remote User Room/Profile Room/Group room/Lemmy community room join rules at (`restricted`/`knock_restricted`) so ghosts can self-join those rooms instead of needing an invite every time. Rooms already created before this is turned on, and rooms the bridge doesn't fully control (e.g. linked in via `;link profile`/`;link community`/`;link group`), get upgraded lazily the first time a ghost would otherwise have been invited into them, in place of that invite, `adhoc_backfill_backstage_space.py` can also convert everything up front instead of waiting for that. DM, Chat, and Notification rooms are never touched by this, regardless of this setting.
+Whether the bridge maintains a single shared "backstage" Matrix space that every ghost joins once, then points Remote User Room/Profile Room/Group room/Lemmy community room join rules at (`restricted`/`knock_restricted`) so ghosts can self-join those rooms instead of needing an invite every time. Rooms already created before this is turned on, and rooms the bridge doesn't fully control (e.g. linked in via `;link profile`/`;link community`/`;link group`), get upgraded lazily the first time a ghost would otherwise have been invited into them, in place of that invite, `adhoc_backfill_backstage_space.py` can also convert everything up front instead of waiting for that. DM, Chat, and Notification rooms are never touched by this, regardless of this setting. Each additional domain's own bot joins the space too (at startup, and when this is switched on), so it can join a room with a plain join when it invites its users there.
 
 ---
 
@@ -251,7 +271,7 @@ A list of more domains this bridge serves, each at its own address (`public_base
       same_homeserver: true
 ```
 
-`as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. Its users are that server's users plus users of other homeservers whose grant puts their identities on this domain (while that grant is full or shadow, not banned). A room it is invited to by one of its users becomes its room unless the primary bot is in it too; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot. Notifications rooms made before the bot was set up stay the primary bot's.
+`as_token` and `hs_token` (both or neither) give the domain a bot of its own: the bridge's bot localpart on `matrix_server_name` (e.g. `@bridgebot:example.com`), from a second appservice registration (see [INSTALL.md](INSTALL.md#additional-domain-bots)). That bot is the one the domain's users start a DM with and get their welcome from, it owns their Notifications room, and it answers commands in the rooms it is in. Its users are that server's users plus users of other homeservers whose grant puts their identities on this domain (while that grant is full or shadow, not banned). A room it is invited to by one of its users becomes its room unless the primary bot is in it too; an invite from the bridge itself (the primary bot or a ghost) is joined quietly; invites from anyone else are declined. Profile Rooms, ghosts, mirroring and spaces stay with the primary bot, but the domain bot is the one that invites its users into them: it joins such a room (through the backstage space when it can, see [`bridge.backstage_space_enabled`](#bridge-backstage_space_enabled)), gets the room's invite level if it has less, invites, and stays in the room as a helper only. Ghost DM and Chat rooms are still invited to by their ghost. Notifications rooms made before the bot was set up stay the primary bot's.
 
 `same_homeserver` says `matrix_server_name` is another name of the bridge's own homeserver (one homeserver serving several server names), so its users are local users exactly like the primary server's: no grant needed, and their identities get their plain name on this domain. It defaults to true for an entry with `as_token`/`hs_token` and false otherwise; set it to false for a separate homeserver whose users should stay third parties.
 

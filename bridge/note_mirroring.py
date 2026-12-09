@@ -73,6 +73,8 @@ from bridge.repository import ActorRecord, ActorRepository, FederatedEvent, Ghos
 from bridge.synapse_client import SynapseError
 from bridge.video_thumbnails import cached_source_thumbnail, remember_source_thumbnail, video_info_fields
 from bridge.domain_bots import is_own_bot
+from bridge.invite_levels import creation_power_override
+from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
 
 logger = logging.getLogger(__name__)
 
@@ -2110,7 +2112,6 @@ async def notify_mentioned_locals(
     if not mentioned:
         return
     repository = request.app.state.repository
-    synapse = request.app.state.synapse
     as_user_id = await _inviter_for_room(request, room_id)
     link = matrix_to_link(room_id, event_id)
     author_profile = await repository.get_ghost_profile(author_actor_id)
@@ -2140,7 +2141,7 @@ async def notify_mentioned_locals(
             continue
 
         try:
-            await synapse.invite_user(room_id, actor_record.matrix_user_id, as_user_id=as_user_id)
+            await invite_into_bridge_room(request.app, room_id, actor_record.matrix_user_id, as_user_id)
         except SynapseError as exc:
             logger.info("Could not invite mentioned user %s to %s: %s", actor_record.matrix_user_id, room_id, exc)
 
@@ -3141,6 +3142,8 @@ async def ensure_remote_actor_room(
                 mxid=mxid, handle=f"@{username}@{domain}",
             )
         )
+        # A person a domain bot invites (bridge.inviting) is invited once the room exists.
+        invite_now, invite_later = await creation_invites(request.app, mxid, [inviter] if inviter else [])
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
@@ -3149,7 +3152,7 @@ async def ensure_remote_actor_room(
             # into every Remote User Room, not just its own ghost -- and
             # made admin there too (not just the ghost that created it), so
             # it can always assist with re-inviting people later.
-            invite=[inviter, bot_mxid] if inviter else [bot_mxid],
+            invite=[*invite_now, bot_mxid],
             avatar_mxc=avatar_mxc,
             room_type=SOCIAL_PROFILE_ROOM_TYPE,
             **await room_creation_join_kwargs(
@@ -3160,9 +3163,9 @@ async def ensure_remote_actor_room(
             # SOCIAL_PROFILE_USER_ID_STATE_TYPE override matches every
             # other Remote User Room creation path's identical reasoning.
             additional_creators=[bot_mxid],
-            power_level_content_override={
+            power_level_content_override=creation_power_override(config.bridge.ghost_room_invite_level, {
                 "events": {SOCIAL_PROFILE_USER_ID_STATE_TYPE: SOCIAL_PROFILE_USER_ID_POWER_LEVEL},
-            },
+            }),
         )
         remote_room = RemoteActorRoom(
             actor_id=author_actor_id,
@@ -3186,9 +3189,10 @@ async def ensure_remote_actor_room(
         await set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
             await set_ghost_room_banner(request, room_id=new_room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
+        await invite_after_creation(request.app, new_room_id, invite_later, mxid)
     elif inviter:
         try:
-            await synapse.invite_user(remote_room.room_id, inviter, as_user_id=remote_room.ghost_user_id)
+            await invite_into_bridge_room(request.app, remote_room.room_id, inviter, remote_room.ghost_user_id)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", inviter, remote_room.room_id, exc)
@@ -3215,7 +3219,7 @@ async def _import_note_locked(
     if existing is not None:
         if inviter:
             try:
-                await synapse.invite_user(existing.room_id, inviter, as_user_id=bot_mxid)
+                await invite_into_bridge_room(request.app, existing.room_id, inviter, bot_mxid)
             except SynapseError as exc:
                 if exc.errcode != "M_FORBIDDEN":
                     logger.warning("Could not invite %s to %s: %s", inviter, existing.room_id, exc)
@@ -3457,7 +3461,7 @@ async def _import_question_locked(
     if existing is not None:
         if inviter:
             try:
-                await synapse.invite_user(existing.room_id, inviter, as_user_id=bot_mxid)
+                await invite_into_bridge_room(request.app, existing.room_id, inviter, bot_mxid)
             except SynapseError as exc:
                 if exc.errcode != "M_FORBIDDEN":
                     logger.warning("Could not invite %s to %s: %s", inviter, existing.room_id, exc)

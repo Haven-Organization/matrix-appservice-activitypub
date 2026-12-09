@@ -95,6 +95,7 @@ from bridge.note_mirroring import (
     set_ghost_room_banner,
 )
 from bridge.repository import ActorRecord, FederatedEvent, GroupRecord, GroupRoom
+from bridge.inviting import invite_into_bridge_room
 from bridge.synapse_client import SynapseError
 from bridge.domain_bots import is_own_bot
 
@@ -141,7 +142,6 @@ async def establish_group_follow(
     exists but the Follow delivery failed, or ``(None, reason)`` if
     nothing could be established at all."""
     repository = request.app.state.repository
-    synapse = request.app.state.synapse
     config = request.app.state.config
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
 
@@ -154,7 +154,7 @@ async def establish_group_follow(
         return None, "could not create a room for this Group"
 
     try:
-        await synapse.invite_user(group_room.room_id, sender, as_user_id=bot_mxid)
+        await invite_into_bridge_room(request.app, group_room.room_id, sender, bot_mxid)
     except SynapseError as exc:
         if exc.errcode != "M_FORBIDDEN":
             logger.warning("Could not invite %s into Group room %s: %s", sender, group_room.room_id, exc)

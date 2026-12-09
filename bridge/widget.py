@@ -43,7 +43,7 @@ from bridge import domains
 from bridge.activitypub import pinned_keys
 from bridge.activitypub.sanitize import plain_text_to_note_html
 from bridge.activitypub.urls import actor_url, media_url
-from bridge.backstage_space import ensure_backstage_space
+from bridge.backstage_space import ensure_backstage_space, join_domain_bots_to_backstage_space
 from bridge.bridge_settings import (
     SettingError,
     apply_override,
@@ -1110,8 +1110,15 @@ async def _refresh_effective_config(request: Request) -> None:
     (``appservice.bot_display_name``/``bot_avatar_mxc``, see
     ``bridge.ghosts.sync_bot_profile`` -- same call ``bridge.server``'s
     own startup makes, safe to repeat any time either field changes)."""
+    backstage_was_on = request.app.state.config.bridge.backstage_space_enabled
     config = request.app.state.config = await effective_config(request.app.state.base_config, request.app.state.repository)
     configure_command_prefix(config.bridge.command_prefix)
+    if config.bridge.backstage_space_enabled and not backstage_was_on:
+        # Switched on live: the domain bots join it, as at startup.
+        try:
+            await join_domain_bots_to_backstage_space(request.app.state.synapse, request.app.state.repository, config)
+        except Exception:
+            logger.warning("Could not join the domain bots to the backstage space", exc_info=True)
     apply_runtime_settings(request.app.state, config)
     await sync_bot_profile(
         request.app.state.synapse,
