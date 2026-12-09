@@ -29,6 +29,7 @@ from fastapi import Request
 from PIL import Image, UnidentifiedImageError
 
 from bridge.activitypub.urls import media_url, resolve_own_media_proxy_mxc
+from bridge.converted_video import prepare as prepare_video, use_known_copy
 from bridge.repository import ActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.shared_encrypted_media import ALWAYS_REACTION, PROMPT_FIELD, announce_if_needed, ask_in_turn
@@ -724,17 +725,18 @@ async def resolve_reconstructed_attachment(request: Request, content: dict) -> d
     already does for any other unrecognized message -- there's truly
     nothing servable to show for that case either."""
     base_url = request.app.state.config.bridge.public_base_url
-    attachment = build_ap_attachment(base_url, content)
-    if attachment is not None:
-        return attachment
-    encrypted_mxc = unresolvable_encrypted_attachment_mxc(content)
-    if encrypted_mxc is None:
-        return None
     repository: ActorRepository = request.app.state.repository
-    decrypted_mxc = await repository.get_custom_emoji_mxc(encrypted_mxc)
-    if not decrypted_mxc:
-        return None
-    return build_ap_attachment(base_url, {**content, "url": decrypted_mxc})
+    encrypted_mxc = unresolvable_encrypted_attachment_mxc(content)
+    if encrypted_mxc is not None:
+        decrypted_mxc = await repository.get_custom_emoji_mxc(encrypted_mxc)
+        if not decrypted_mxc:
+            return None
+        content = {**content, "url": decrypted_mxc}
+    # A video that went out as its MP4 copy is served as that copy too.
+    converted = dict(content)
+    if await use_known_copy(repository, converted):
+        return build_ap_attachment(base_url, converted)
+    return build_ap_attachment(base_url, content)
 
 
 # Encrypted attachments (content.file, not a plain content.url).
@@ -922,6 +924,7 @@ async def _send_encrypted_attachment_confirmation_request(
 
 async def resolve_attachment_or_request_confirmation(
     request: Request, *, content: dict, room_id: str, sender: str, trigger_event_id: str,
+    edit: bool = False, convert_video: bool = True,
 ) -> bool:
     """Call this right before building/sending an outbound post/reply/DM/
     edit/chat message whose attachment comes from ``content``. Every one
@@ -939,10 +942,15 @@ async def resolve_attachment_or_request_confirmation(
     ``trigger_event_id`` (tagging ``sender``); the caller must send
     NOTHING for this event. See
     ``bridge.appservice_routes.maybe_handle_encrypted_attachment_confirmation``
-    for how a later "confirm" reply resumes it."""
+    for how a later "confirm" reply resumes it.
+
+    A video the fediverse can't play is then held the same way (False)
+    while an MP4 copy is made, see ``bridge.converted_video``: ``edit``
+    only uses a known copy, ``convert_video=False`` leaves it as it is."""
     encrypted_mxc = unresolvable_encrypted_attachment_mxc(content)
     if encrypted_mxc is None:
-        return True  # nothing encrypted here at all, ordinary path, proceed as normal
+        # nothing encrypted here at all, ordinary path, proceed as normal
+        return await _video_ready(request, content, room_id, trigger_event_id, edit=edit, convert=convert_video)
 
     repository = request.app.state.repository
     cached = await repository.get_custom_emoji_mxc(encrypted_mxc)
@@ -951,8 +959,15 @@ async def resolve_attachment_or_request_confirmation(
         announce_if_needed(request, room_id=room_id, post_event_id=trigger_event_id, content=dict(content),
                            plaintext_mxc=cached)
         content["url"] = cached
-        return True  # already confirmed and resolved earlier, apply it and proceed transparently
+        # already confirmed and resolved earlier, apply it and proceed transparently
+        return await _video_ready(request, content, room_id, trigger_event_id, edit=edit, convert=convert_video)
 
     # Asked now, or after the sibling bridges before this one had their turn.
     await ask_in_turn(request, room_id=room_id, sender=sender, trigger_event_id=trigger_event_id)
     return False
+
+
+async def _video_ready(request: Request, content: dict, room_id: str, post_event_id: str, *, edit: bool, convert: bool) -> bool:
+    if not convert:
+        return True
+    return await prepare_video(request, content=content, room_id=room_id, post_event_id=post_event_id, edit=edit)

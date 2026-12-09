@@ -95,6 +95,8 @@ from bridge.lemmy_bridge import (
     maybe_handle_owned_community_topic_change,
 )
 from bridge.media import ENCRYPTED_ATTACHMENT_WARNING_MARKER, decrypt_and_reupload_encrypted_attachment
+from bridge.converted_video import after_dispatch as after_converted_video_dispatch
+from bridge.converted_video import maybe_handle_announcement as maybe_handle_converted_video
 from bridge.shared_encrypted_media import maybe_handle_shared_encrypted_media
 from bridge import profile_sync
 from bridge.membership import maybe_accept_invite, maybe_handle_join, maybe_handle_knock, maybe_handle_leave
@@ -202,6 +204,8 @@ async def _dispatch_outbound_send(request: Request, event: dict) -> None:
                                     )
                                     if not handled_as_owned_group_message:
                                         await maybe_distribute_profile_post(request, event)
+    # A video that went out unconverted gets its notice now it's out.
+    await after_converted_video_dispatch(request, event)
 
 
 async def maybe_handle_encrypted_attachment_confirmation(request: Request, event: dict) -> bool:
@@ -420,6 +424,10 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
     # question, or a sibling bridge's announced decrypted copy.
     handled_as_shared_encrypted_media = await maybe_handle_shared_encrypted_media(request, event)
     if handled_as_shared_encrypted_media:
+        return
+    # A sibling bridge's converted video (see bridge.converted_video).
+    handled_as_converted_video = await maybe_handle_converted_video(request, event)
+    if handled_as_converted_video:
         return
     handled_as_knock = await maybe_handle_knock(request, event)
     if handled_as_knock:

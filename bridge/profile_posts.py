@@ -54,6 +54,7 @@ from bridge.commands import (
 from bridge.shadow_identity import effective_identity_tier, ensure_shadow_actor, shadow_created_notice
 from bridge.allowed_posters import poster_identity
 from bridge.custom_emoji import extract_outbound_emoji_tags
+from bridge.converted_video import prepare as prepare_video
 from bridge.media import (
     OUTBOUND_EVENT_TYPES,
     build_ap_attachment,
@@ -281,6 +282,10 @@ async def _maybe_handle_msc4501_quote_post(
     own_actor_id = actor_url(base, actor_record.username)
 
     note_repost_act(reposter_matrix_user_id, reposted_event_id, ACT_QUOTE)
+    if record.own_media and not await prepare_video(
+        request, content=content, room_id=room_id, post_event_id=matrix_event_id,
+    ):
+        return True  # held while its video is converted, see bridge.converted_video
     caption_content = msc4501_render_content(content, relates_to)
     caption = record.caption
     mention_tags: list[dict] = []
@@ -639,6 +644,10 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         if is_foreign_bridge_user(reply_sender, config):
             if not claim_reply_copy(reposter, original_event_id or "", record.caption, "copy"):
                 return True
+            if record.own_media and not await prepare_video(
+                request, content=content, room_id=room_id, post_event_id=matrix_event_id,
+            ):
+                return True  # held while its video is converted
             if await _maybe_handle_sibling_bridge_reply(
                 request, relates_to=relates_to, record=record, content=content,
                 actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
@@ -655,12 +664,17 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
             if record.kind == RECORD_PLAIN and repost_already_published(reposter, original_event_id or ""):
                 return True  # the paired 🔁 already published this boost
             note_repost_act(reposter, original_event_id or "", ACT_QUOTE if record.kind == RECORD_QUOTE else ACT_BOOST)
+            own_media = record.own_media and not is_foreign_bridge_user(sender, config)
+            if own_media and not await prepare_video(
+                request, content=content, room_id=room_id, post_event_id=matrix_event_id,
+            ):
+                return True  # held while its video is converted
             if await _maybe_handle_sibling_bridge_repost(
                 request, relates_to=relates_to, record=record, content=content,
                 actor_record=actor_record, room_id=room_id, matrix_event_id=matrix_event_id,
                 # A sibling bridge's own card (sibling_repost_for_owner) carries
                 # a preview of the original's media, never media of its own.
-                own_media=record.own_media and not is_foreign_bridge_user(sender, config),
+                own_media=own_media,
             ):
                 return True
             # Couldn't fetch the reposted event at all -- nothing coherent

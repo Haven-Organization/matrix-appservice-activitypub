@@ -280,6 +280,10 @@ class BridgeSection:
     # one at creation time (poll's own published time + this many days)
     # rather than omit the field outright.
     poll_default_duration_days: int = 7
+    # The largest video (MB) converted to MP4 before it's published when the
+    # fediverse can't play its format (see bridge.converted_video). 0 turns
+    # conversion off.
+    video_conversion_max_mb: float = 10.0
     # How often (minutes) Profile Rooms with profile sync on (";sync profile")
     # are checked against their owner's global Matrix profile, which also
     # catches banner changes. 0 turns the poll off.
@@ -675,6 +679,19 @@ def _encryption_section(bridge_raw: dict[str, Any]) -> EncryptionSection:
     )
 
 
+
+def _video_conversion_max_mb(raw) -> float:
+    """``bridge.video_conversion_max_mb``: null or blank turns it off, like 0."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return 0.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("bridge.video_conversion_max_mb must be a number of MB (0 turns it off)") from exc
+    if value < 0:
+        raise ConfigError("bridge.video_conversion_max_mb can't be negative")
+    return value
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
     """Load and validate ``config.yaml``.
 
@@ -780,6 +797,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         third_party_access=bool(bridge_raw.get("third_party_access", True)),
         legacy_third_party_access_mode=bridge_raw.get("third_party_access_mode"),
         poll_default_duration_days=int(bridge_raw.get("poll_default_duration_days", 7)),
+        video_conversion_max_mb=_video_conversion_max_mb(bridge_raw.get("video_conversion_max_mb", 10)),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         admins=list(bridge_raw.get("admins", []) or []),
         use_synapse_admin_api=bool(bridge_raw.get("use_synapse_admin_api", True)),

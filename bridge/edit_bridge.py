@@ -43,6 +43,7 @@ from bridge.activitypub.sanitize import matrix_body_to_note_html, strip_reply_fa
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id
 from bridge.allowed_posters import poster_identity
 from bridge.custom_emoji import extract_outbound_emoji_tags
+from bridge.converted_video import use_known_copy
 from bridge.media import build_ap_attachment, media_caption, resolve_attachment_or_request_confirmation
 from bridge.mentions import (
     collect_reply_participants,
@@ -181,7 +182,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
 
     if not await resolve_attachment_or_request_confirmation(
         request, content=new_content, room_id=federated.room_id, sender=sender,
-        trigger_event_id=event.get("event_id") or federated.event_id,
+        trigger_event_id=event.get("event_id") or federated.event_id, edit=True,
     ):
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 
@@ -342,6 +343,8 @@ async def _federate_quote_edit(
         mention_cc += mxid_cc
     mention_links = {tag["name"]: tag["href"] for tag in mention_tags if tag.get("name") and tag.get("href")}
     emoji_tags = await extract_outbound_emoji_tags(repository, base, record.caption_html)
+    if record.own_media:
+        await use_known_copy(repository, new_content)  # a video's MP4 copy, if one was made
     attachment = (
         build_ap_attachment(domains.base_of(actor_record.username, base), new_content) if record.own_media else None
     )

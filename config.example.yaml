@@ -39,6 +39,10 @@ bridge:
   # or quote record an MSC4501 client sends with it, so it goes out once.
   # repost_reaction_grace_seconds: 3
 
+  # A video in a format the fediverse can't play is converted to MP4 (needs
+  # ffmpeg) when it's no larger than this many MB. 0 turns conversion off.
+  # video_conversion_max_mb: 10
+
   # Create each user's Fediverse Notifications room as a direct message with
   # the bot (true) or as an ordinary room (false). Applies to new rooms only.
   # notifications_room_as_dm: true

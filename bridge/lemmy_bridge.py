@@ -1698,7 +1698,7 @@ async def maybe_federate_owned_community_edit(
 
     if not await resolve_attachment_or_request_confirmation(
         request, content=new_content, room_id=federated.room_id, sender=actor_record.matrix_user_id,
-        trigger_event_id=matrix_event_id,
+        trigger_event_id=matrix_event_id, edit=True,
     ):
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 

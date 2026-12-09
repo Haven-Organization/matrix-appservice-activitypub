@@ -36,6 +36,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Reply cross-posting (`bridge.reply_cross_post_mode`)](#bridge-reply_cross_post_mode)
   - [Posts and polls](#posts-and-polls)
     - [Poll duration (`bridge.poll_default_duration_days`)](#bridge-poll_default_duration_days)
+    - [Video conversion max size (`bridge.video_conversion_max_mb`)](#bridge-video_conversion_max_mb)
   - [Profile sync](#profile-sync)
     - [Profile sync interval (`bridge.profile_sync_interval_minutes`)](#bridge-profile_sync_interval_minutes)
   - [Third-party access](#third-party-access)
@@ -293,6 +294,14 @@ A reply whose conversation root had to be freshly imported here for the first ti
 **Default:** `7`
 
 Matrix polls have no expiry; Mastodon-family servers refuse a poll with none. This many days after creation is sent as the poll's `endTime` instead.
+
+<a id="bridge-video_conversion_max_mb"></a>
+
+#### Video conversion max size (`bridge.video_conversion_max_mb`)
+
+**Default:** `10`
+
+A video posted in a format fediverse servers can't play (anything but MP4 and WebM, such as a QuickTime `.mov`) is converted to MP4 with ffmpeg before it's published, when it's no larger than this many MB. A larger one, or one that can't be converted, goes out as it is, and the bot says in the post's thread that people there may not be able to watch it. `0` (or empty) turns conversion off. With [`encrypted_media.bridges`](#encrypted_media) set, the listed bridges share one converted copy, taking turns in the same order.
 
 ---
 
@@ -792,6 +801,8 @@ An image or video forwarded out of an end-to-end encrypted room keeps its file e
 |---|---|---|
 | `bridges` | `[]` | The bot MXIDs of this server's bridges that share one decrypted copy, this one included, in the order they ask. The first asks straight away; each later one waits its turn and asks only if no bridge before it did. The bridge that asked announces its copy in the room (a hidden `software.haven.decrypted_media` event), and the others check it is exactly the sender's file before using it. Empty: this bridge asks on its own, as before. Give every listed bridge the same list. |
 | `wait_seconds` | `5` | How long each bridge waits after the one before it, before asking itself. |
+
+The same list and wait also share converted videos ([`bridge.video_conversion_max_mb`](#bridge-video_conversion_max_mb)): the first bridge that needs a video converted says so with a hidden `software.haven.converted_video` event, converts it, and announces the MP4; the others use that copy instead of converting again.
 
 ## `logging`
 

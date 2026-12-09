@@ -7783,6 +7783,7 @@ async def _handle_publish(
 
     if not await resolve_attachment_or_request_confirmation(
         request, content=video_content, room_id=room_id, sender=sender, trigger_event_id=target_event_id,
+        convert_video=False,
     ):
         return  # encrypted; a confirmation request was just sent, nothing to publish yet
 
@@ -8359,6 +8360,7 @@ async def _handle_replace_video(request: Request, *, sender: str, room_id: str, 
             return
         if not await resolve_attachment_or_request_confirmation(
             request, content=new_file_content, room_id=room_id, sender=sender, trigger_event_id=target_event_id,
+            convert_video=False,
         ):
             return
         attachment = build_ap_attachment(base, new_file_content)

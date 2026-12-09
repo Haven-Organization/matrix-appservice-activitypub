@@ -63,6 +63,7 @@ from bridge.commands import (
 from bridge.allowed_posters import ensure_posting_actor
 from bridge.shadow_identity import ensure_shadow_actor, is_third_party_still_allowed, shadow_created_notice
 from bridge.custom_emoji import extract_outbound_emoji_tags
+from bridge.converted_video import prepare as prepare_video
 from bridge.media import (
     OUTBOUND_EVENT_TYPES,
     build_ap_attachment,
@@ -579,7 +580,11 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
                     # this reply into the replier's Profile Room (see
                     # bridge.profile_posts): whichever of the two arrives
                     # first publishes, the other nothing.
-                    if claim_reply_copy(sender, target_event_id, caption, "thread"):
+                    if claim_reply_copy(sender, target_event_id, caption, "thread") and (
+                        not own_media or await prepare_video(
+                            request, content=content, room_id=room_id, post_event_id=event.get("event_id") or "",
+                        )
+                    ):
                         await send_cross_bridge_quote(
                             request, actor_record=reply_actor_record, target_room_id=room_id,
                             target_event_id=target_event_id, caption=caption, reactor_matrix_user_id=sender,
