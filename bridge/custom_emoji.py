@@ -260,9 +260,12 @@ def apply_resolved_emoji(html_text: str, resolved: dict[str, str]) -> str:
 
 
 def emoji_img_html(shortcode: str, mxc_or_url: str, *, with_text: bool = True) -> str:
+    """A custom emoji as an inline ``<img>``. ``data-mx-emoticon`` marks it
+    as an emoticon (MSC2545), which clients load from the full file rather
+    than a thumbnail, so an animated one animates."""
     escaped = html.escape(shortcode)
     img = (
-        f'<img src="{html.escape(mxc_or_url, quote=True)}" alt="{escaped}" title="{escaped}" '
+        f'<img data-mx-emoticon src="{html.escape(mxc_or_url, quote=True)}" alt="{escaped}" title="{escaped}" '
         f'width="20" height="20" style="vertical-align:middle">'
     )
     return f"{img} {escaped}" if with_text else img
