@@ -11424,6 +11424,34 @@ def _split_allow_domain(parts: list[str]) -> tuple[list[str], str | None, str | 
     return parts[:index], ("" if domain == domains.primary() else domain), None
 
 
+# Strong references to in-flight pending-knock scans after a grant.
+_RUNNING_KNOCK_SCANS: set = set()
+
+
+def _accept_pending_knocks_later(
+    request: Request, room_id: str, done_message: str, *, mxid: str = "", homeserver: str = ""
+) -> None:
+    """Accept knocks the new grant now allows, after the grant has been
+    answered: the scan reads every ghost room's state and can take minutes,
+    longer than a widget request may wait. ``done_message`` (with ``{n}``)
+    follows only if some knock was accepted; from the widget it goes to the
+    admin's notifications room."""
+    from bridge.membership import accept_pending_knocks_for_allow_grant  # local: membership imports this module
+
+    async def _run() -> None:
+        try:
+            accepted = await accept_pending_knocks_for_allow_grant(request, mxid=mxid, homeserver=homeserver)
+        except Exception:
+            logger.exception("Pending-knock scan after a grant for %s failed", mxid or homeserver)
+            return
+        if accepted:
+            await _notice(request, room_id, done_message.format(n=accepted))
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _RUNNING_KNOCK_SCANS.add(task)
+    task.add_done_callback(_RUNNING_KNOCK_SCANS.discard)
+
+
 async def _handle_allow(request: Request, *, sender: str, room_id: str, argument: str) -> None:
     """Admin-only: grant third-party access to an exact MXID, a whole
     homeserver, or passive content in a single already-bridged room --
@@ -11516,12 +11544,11 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
             return
         await repository.add_third_party_allow("mxid", value, tier, granted_by=sender, domain=domain)
         await domains.refresh_grant_domains(repository)
-        from bridge.membership import accept_pending_knocks_for_allow_grant  # local: membership imports this module
-
-        accepted = await accept_pending_knocks_for_allow_grant(request, mxid=value)
-        note = f" Accepted {accepted} already-pending knock(s) of theirs on ghost profiles." if accepted else ""
         on = _grant_domain_note(tier, domain)
-        await _notice(request, room_id, f"Allowed {value} to use this bridge at {tier} tier.{on}{note}")
+        await _notice(request, room_id, f"Allowed {value} to use this bridge at {tier} tier.{on}")
+        _accept_pending_knocks_later(
+            request, room_id, "Accepted {n} already-pending knock(s) of theirs on ghost profiles.", mxid=value
+        )
         return
 
     # homeserver -- confirmation-gated, see _ALLOW_HOMESERVER_WARNING_MARKER.
@@ -11633,13 +11660,15 @@ async def maybe_handle_allow_homeserver_confirmation(request: Request, event: di
             "homeserver", homeserver, tier, granted_by=sender, domain=domain
         )
         await domains.refresh_grant_domains(repository)
-        from bridge.membership import accept_pending_knocks_for_allow_grant  # local: membership imports this module
-
-        accepted = await accept_pending_knocks_for_allow_grant(request, homeserver=homeserver)
-        note = f" Accepted {accepted} already-pending knock(s) on ghost profiles from that homeserver." if accepted else ""
         on = _grant_domain_note(tier, domain)
         await _notice(
-            request, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{on}{note}"
+            request, room_id, f"Allowed every user on {homeserver} to use this bridge at {tier} tier.{on}"
+        )
+        _accept_pending_knocks_later(
+            request,
+            room_id,
+            "Accepted {n} already-pending knock(s) on ghost profiles from that homeserver.",
+            homeserver=homeserver,
         )
     finally:
         _command_relates_to_var.reset(token)
