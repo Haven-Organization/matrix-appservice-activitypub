@@ -51,7 +51,7 @@ from bridge.commands import (
     is_foreign_bridge_user,
     message_addresses_bot,
 )
-from bridge.shadow_identity import effective_identity_tier, ensure_shadow_actor, shadow_created_notice
+from bridge.shadow_identity import effective_identity_tier, ensure_shadow_actor, is_matrix_only, shadow_created_notice
 from bridge.allowed_posters import poster_identity
 from bridge.custom_emoji import extract_outbound_emoji_tags
 from bridge.converted_video import prepare as prepare_video
@@ -91,6 +91,7 @@ from bridge.msc4501_records import (
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
 from bridge.domain_bots import is_own_bot
+from bridge.posted_elsewhere import posted_elsewhere_by
 
 logger = logging.getLogger(__name__)
 
@@ -527,6 +528,7 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
     if actor_record is None:
         return False  # not a linked Profile Room
     room_owner = actor_record
+    posted_elsewhere = False
     # Someone the owner allowed to post as this identity (";posters"): their
     # message goes out exactly as the owner's would, as this room's identity.
     poster = await poster_identity(request, sender=sender, room_id=room_id)
@@ -553,7 +555,24 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
             and (content.get(PER_MESSAGE_PROFILE_FIELD) or {}).get("id") == actor_record.matrix_user_id
             and (content.get(SOCIAL_RELATES_TO_FIELD) or {}).get("rel_type") == SOCIAL_REL_TYPE_REPOST
         )
-        if sibling_repost_for_owner:
+        # A post or reply the owner made in another network's app, shown
+        # here by a sibling bridge's bot with the posted-elsewhere marker
+        # (see bridge.posted_elsewhere for every check, which only an
+        # exactly listed sibling bot can pass): published as the owner's own.
+        posted_elsewhere = posted_elsewhere_by(config, event, actor_record.matrix_user_id)
+        if posted_elsewhere:
+            if await is_matrix_only(config, repository, actor_record.matrix_user_id):
+                return True  # nothing a matrix-only owner sends goes out, see appservice_routes
+            from bridge.reply_bridge import _extract_reply_target_event_id, maybe_federate_reply
+
+            if _extract_reply_target_event_id(content):
+                # The owner's reply goes down the owner's reply path, as
+                # the owner, on a copy of the event: event["sender"] itself
+                # stays the bot's, and commands never run (they're caught
+                # above, and maybe_federate_reply checks them again).
+                if await maybe_federate_reply(request, {**event, "sender": actor_record.matrix_user_id}):
+                    return True
+        elif sibling_repost_for_owner:
             pass
         elif (
             is_own_bot(sender, config)
@@ -715,7 +734,9 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
     # Never for an MSC4501 record, whose own external_url (if any) is the
     # quoted post's, not a sign of a forward.
     external_url = content.get("external_url")
-    if record.kind == RECORD_NONE and isinstance(external_url, str) and external_url:
+    # A marked post from another app links to itself there, not to a post
+    # forwarded here.
+    if record.kind == RECORD_NONE and isinstance(external_url, str) and external_url and not posted_elsewhere:
         if await _maybe_repost_forwarded_post(
             request,
             actor_record=actor_record,

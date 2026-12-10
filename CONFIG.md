@@ -39,6 +39,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
   - [Posts and polls](#posts-and-polls)
     - [Poll duration (`bridge.poll_default_duration_days`)](#bridge-poll_default_duration_days)
     - [Video conversion max size (`bridge.video_conversion_max_mb`)](#bridge-video_conversion_max_mb)
+    - [Posts from other apps (`bridge.posts_from_other_apps`)](#bridge-posts_from_other_apps)
   - [Profile sync](#profile-sync)
     - [Profile sync interval (`bridge.profile_sync_interval_minutes`)](#bridge-profile_sync_interval_minutes)
   - [Third-party access](#third-party-access)
@@ -322,6 +323,14 @@ Matrix polls have no expiry; Mastodon-family servers refuse a poll with none. Th
 **Default:** `10`
 
 A video posted in a format fediverse servers can't play (anything but MP4 and WebM, such as a QuickTime `.mov`) is converted to MP4 with ffmpeg before it's published, when it's no larger than this many MB. A larger one, or one that can't be converted, goes out as it is, and the bot says in the post's thread that people there may not be able to watch it. `0` (or empty) turns conversion off. With [`encrypted_media.bridges`](#encrypted_media) set, the listed bridges share one converted copy, taking turns in the same order.
+
+<a id="bridge-posts_from_other_apps"></a>
+
+#### Posts from other apps (`bridge.posts_from_other_apps`)
+
+**Default:** `true`
+
+Publish a post its owner made in another network's app, shown in their Profile Room by another bridge's bot with the `software.haven.posted_elsewhere` marker, here too, as if posted from Matrix. Only a bot listed by exact MXID in [`appservice.other_bot_users`](#in-the-sample-config) counts (never a pattern in `bridge.other_bridge_users`, a ghost or an ordinary user), the marker and the message's MSC4144 per-message profile must both name the room's owner, and only new posts and replies in the owner's own Profile Room count, never edits or redactions.
 
 ---
 
