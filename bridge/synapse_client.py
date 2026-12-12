@@ -266,7 +266,7 @@ class SynapseClient:
             "POST",
             "/_matrix/client/v3/register",
             token=self._as_token,
-            json_body={"type": "m.login.application_service", "username": localpart},
+            json_body={"type": "m.login.application_service", "username": localpart, "inhibit_login": True},
         )
         return body["user_id"]
 
@@ -920,7 +920,7 @@ class SynapseClient:
             "POST",
             "/_matrix/client/v3/register",
             token=self._admin_token,
-            json_body={"type": "m.login.application_service", "username": localpart},
+            json_body={"type": "m.login.application_service", "username": localpart, "inhibit_login": True},
         )
         return body["user_id"]
 

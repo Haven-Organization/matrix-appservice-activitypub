@@ -132,7 +132,8 @@ async def register_bots(synapse: Any, config: Any) -> None:
         try:
             await synapse._request(
                 "POST", "/_matrix/client/v3/register", token=entry.as_token,
-                json_body={"type": "m.login.application_service", "username": config.appservice.bot_localpart},
+                json_body={"type": "m.login.application_service", "username": config.appservice.bot_localpart,
+                           "inhibit_login": True},
             )
         except SynapseError as exc:
             if exc.errcode != "M_USER_IN_USE":
