@@ -88,6 +88,7 @@ from bridge.msc4501_records import (
     note_repost_act,
     repost_already_published,
 )
+from bridge.post_counts import refresh_counts
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
 from bridge.domain_bots import is_own_bot
@@ -366,6 +367,7 @@ async def _maybe_handle_msc4501_quote_post(
         request, reposter_matrix_user_id=reposter_matrix_user_id, reposted_event_id=reposted_event_id,
         is_quote=True,
     )
+    refresh_counts(request, target_object_id)
     return True
 
 

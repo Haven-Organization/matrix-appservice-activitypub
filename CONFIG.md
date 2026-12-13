@@ -40,6 +40,8 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [Poll duration (`bridge.poll_default_duration_days`)](#bridge-poll_default_duration_days)
     - [Video conversion max size (`bridge.video_conversion_max_mb`)](#bridge-video_conversion_max_mb)
     - [Posts from other apps (`bridge.posts_from_other_apps`)](#bridge-posts_from_other_apps)
+    - [External post counts (`bridge.post_counts`)](#bridge-post_counts)
+    - [Post counts refresh interval (`bridge.post_counts_refresh_seconds`)](#bridge-post_counts_refresh_seconds)
   - [Profile sync](#profile-sync)
     - [Profile sync interval (`bridge.profile_sync_interval_minutes`)](#bridge-profile_sync_interval_minutes)
   - [Third-party access](#third-party-access)
@@ -331,6 +333,22 @@ A video posted in a format fediverse servers can't play (anything but MP4 and We
 **Default:** `true`
 
 Publish a post its owner made in another network's app, shown in their Profile Room by another bridge's bot with the `software.haven.posted_elsewhere` marker, here too, as if posted from Matrix. Only a bot listed by exact MXID in [`appservice.other_bot_users`](#in-the-sample-config) counts (never a pattern in `bridge.other_bridge_users`, a ghost or an ordinary user), the marker and the message's MSC4144 per-message profile must both name the room's owner, and only new posts and replies in the owner's own Profile Room count, never edits or redactions.
+
+<a id="bridge-post_counts"></a>
+
+#### External post counts (`bridge.post_counts`)
+
+**Default:** `true`
+
+A mirrored post's Matrix reactions only show what Matrix users did. With this on, the bridge also keeps the like, repost, reply, quote and emoji reaction counts the post's own server reports, in a hidden `software.haven.post_counts` event the bot sends with an `m.reference` relation to the mirrored post; the newest one is current. They're fetched when a post is imported (not when a new post arrives live, which has nothing to count yet) and again when someone here likes, reacts to, reposts or replies to it. Nothing is stored while a post has no counts, or when they haven't changed. They come from the server's Mastodon API (with Pleroma and Akkoma emoji reactions) or Misskey API, otherwise the counts on the post itself; a custom emoji's image is copied to the homeserver. Turn it off to fetch and store nothing.
+
+<a id="bridge-post_counts_refresh_seconds"></a>
+
+#### Post counts refresh interval (`bridge.post_counts_refresh_seconds`)
+
+**Default:** `300`
+
+The least time between two refreshes of one post's counts. An interaction inside it is picked up by one refresh once it has passed.
 
 ---
 

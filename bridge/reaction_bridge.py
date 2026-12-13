@@ -78,6 +78,7 @@ from bridge.note_mirroring import (
     sibling_author_name,
     social_relates_to,
 )
+from bridge.post_counts import refresh_counts
 from bridge.repository import ActorRecord, FederatedEvent, ReactionRecord
 from bridge.synapse_client import SynapseError
 from bridge.domain_bots import is_own_bot
@@ -621,6 +622,7 @@ async def send_repost(
             )
         )
 
+    refresh_counts(request, target_object_id)
     return activity_id
 
 
@@ -1183,6 +1185,7 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
                 reactor_matrix_user_id=sender,
             )
         )
+    refresh_counts(request, target_object_id)
     return True
 
 
@@ -1296,4 +1299,5 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
 
     await repository.remove_reaction(reaction.activity_id)
     forget_reaction_repost(reaction.event_id)
+    refresh_counts(request, reaction.target_ap_object_id)
     return True

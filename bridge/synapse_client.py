@@ -801,6 +801,21 @@ class SynapseClient:
             params = {"limit": limit, "from": next_batch}
         return events
 
+    async def latest_relation(
+        self, room_id: str, event_id: str, *, rel_type: str, event_type: str, as_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The newest event of ``event_type`` relating to ``event_id`` with
+        ``rel_type``, or None: one page of one event, newest first."""
+        path = (
+            f"/_matrix/client/v1/rooms/{room_id}/relations/{event_id}"
+            f"/{quote(rel_type, safe='')}/{quote(event_type, safe='')}"
+        )
+        result = await self._request(
+            "GET", path, token=self._as_token, params={"limit": 1, "dir": "b"}, as_user_id=as_user_id
+        )
+        chunk = result.get("chunk") or []
+        return chunk[0] if chunk else None
+
     async def get_room_messages(
         self,
         room_id: str,

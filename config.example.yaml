@@ -49,6 +49,13 @@ bridge:
   # with the software.haven.posted_elsewhere marker) here too.
   # posts_from_other_apps: true
 
+  # Keep the like, repost, reply and reaction counts mirrored posts have on
+  # their own server, fetched on import and when someone here interacts with
+  # the post. false: nothing is fetched or stored.
+  # post_counts: true
+  # The least time (seconds) between two refreshes of one post's counts.
+  # post_counts_refresh_seconds: 300
+
   # Create each user's Fediverse Notifications room as a direct message with
   # the bot (true) or as an ordinary room (false). Applies to new rooms only.
   # notifications_room_as_dm: true

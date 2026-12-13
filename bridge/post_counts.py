@@ -1,0 +1,312 @@
+"""Like, repost, reply and reaction counts of mirrored posts, as the
+post's own server reports them.
+
+A mirrored post's Matrix reactions only show what Matrix users did; the
+server the post comes from knows everyone's. Those numbers are kept in a
+hidden ``COUNTS_EVENT_TYPE`` event the bot sends with an ``m.reference``
+relation to the mirrored post, the newest one being current. Clients
+don't show the type; a reader asks for the post's newest one
+(``/relations/{post}/m.reference/software.haven.post_counts?dir=b&limit=1``).
+
+Content: ``likes``, ``reposts``, ``replies`` and ``quotes`` (each only when
+the server says), ``reactions`` (a list of ``{"key", "count"}``, with
+``"mxc"`` for a custom emoji's image), ``source`` (where they came from)
+and ``fetched_at`` (Unix ms).
+
+- **When.** Once when a post is imported, and again each time a local user
+  likes, reacts to, reposts or replies to it, at most once per
+  ``bridge.post_counts_refresh_seconds`` per post. An interaction inside
+  that wait is picked up by one refresh at its end. An interaction's
+  refresh waits ``SETTLE_SECONDS`` first, for the count to include it. A brand new post
+  arriving live isn't asked about: it has nothing to count yet.
+- **Only what's worth storing.** Nothing is sent while a post has no
+  counts at all, nor when they haven't changed since the last event.
+- **Where from.** A Mastodon-API server's own ``/api/v1/statuses/{id}``
+  (Pleroma and Akkoma add emoji reactions), a Misskey-family server's
+  ``/api/notes/show``, otherwise the ``likes``/``shares``/``replies``
+  collection counts on the post itself.
+
+``bridge.post_counts`` off turns all of it off. No database state: the
+cooldown is kept in memory, and after a restart read back from the newest
+event's ``fetched_at``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from fastapi import Request
+
+from bridge.synapse_client import SynapseError
+
+logger = logging.getLogger(__name__)
+
+COUNTS_EVENT_TYPE = "software.haven.post_counts"
+
+_NUMBER_FIELDS = ("likes", "reposts", "replies", "quotes")
+# At most this many emoji reactions kept per post, the most used first.
+_MAX_REACTIONS = 30
+
+# ap_object_id -> time.monotonic() of the last refresh started.
+_last_refresh: dict[str, float] = {}
+# Posts with a refresh already waiting for their cooldown to end.
+_waiting: set[str] = set()
+_RUNNING: set[asyncio.Task] = set()
+# How long an interaction's refresh waits first: the post's server (or
+# Bluesky's AppView) takes a moment to count what was just sent to it.
+SETTLE_SECONDS = 15.0
+# Remote servers are asked a few posts at a time, so a backfill or a
+# thread import doesn't fire dozens of requests at once.
+_FETCHING = asyncio.Semaphore(3)
+
+
+def _in_background(coroutine: Any) -> None:
+    task = asyncio.create_task(coroutine)
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+
+
+def _enabled(config: Any) -> bool:
+    return bool(getattr(config.bridge, "post_counts", True))
+
+
+def _cooldown(config: Any) -> float:
+    return float(getattr(config.bridge, "post_counts_refresh_seconds", 300))
+
+
+def _is_local(config: Any, ap_object_id: str) -> bool:
+    host = (urlsplit(ap_object_id).hostname or "").lower()
+    bases = [config.bridge.public_base_url, *(d.public_base_url for d in config.bridge.additional_domains or ())]
+    return any(host == (urlsplit(base).hostname or "").lower() for base in bases)
+
+
+# -- asking the post's server -----------------------------------------------------------------
+
+
+def _number(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+async def _custom_emoji_mxc(request: Request, name: str, url: Any) -> str | None:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return None
+    from bridge.custom_emoji import resolve_custom_emoji_image
+
+    state = request.app.state
+    tag = [{"type": "Emoji", "name": name, "icon": {"url": url}}]
+    try:
+        return await resolve_custom_emoji_image(state.http_client, state.synapse, state.repository, tag, name)
+    except Exception:
+        logger.info("Could not fetch the custom emoji %s at %s", name, url, exc_info=True)
+        return None
+
+
+async def _reaction_list(request: Request, found: list[tuple[str, int, Any]]) -> list[dict[str, Any]]:
+    """``found``: (key, count, image url or None). Custom emoji keys are
+    kept as ``:name:``."""
+    reactions = []
+    for key, count, url in sorted(found, key=lambda r: -r[1])[:_MAX_REACTIONS]:
+        if not key or count <= 0:
+            continue
+        entry: dict[str, Any] = {"key": key, "count": count}
+        if url:
+            entry["key"] = f":{key.strip(':')}:"
+            mxc = await _custom_emoji_mxc(request, key.strip(":"), url)
+            if mxc:
+                entry["mxc"] = mxc
+        reactions.append(entry)
+    return reactions
+
+
+async def _from_mastodon_api(request: Request, uri: str, origin: str, status_id: str) -> dict[str, Any] | None:
+    try:
+        response = await request.app.state.http_client.get(
+            f"{origin}/api/v1/statuses/{quote(status_id, safe='')}", headers={"Accept": "application/json"}
+        )
+        status = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(status, dict) or status.get("uri") != uri:
+        return None
+    pleroma = status.get("pleroma") if isinstance(status.get("pleroma"), dict) else {}
+    found = [
+        (str(r.get("name") or ""), _number(r.get("count")) or 0, r.get("url"))
+        for r in pleroma.get("emoji_reactions") or []
+        if isinstance(r, dict)
+    ]
+    return {
+        "likes": _number(status.get("favourites_count")),
+        "reposts": _number(status.get("reblogs_count")),
+        "replies": _number(status.get("replies_count")),
+        "quotes": _number(status.get("quotes_count")),
+        "reactions": await _reaction_list(request, found),
+    }
+
+
+async def _from_misskey_api(request: Request, uri: str, origin: str, note_id: str) -> dict[str, Any] | None:
+    try:
+        response = await request.app.state.http_client.post(f"{origin}/api/notes/show", json={"noteId": note_id})
+        note = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    # A note of the server's own has no uri; one it only knows a copy of
+    # does, and then it's not the one asked about.
+    if not isinstance(note, dict) or note.get("uri") not in (None, uri):
+        return None
+    images = note.get("reactionEmojis") if isinstance(note.get("reactionEmojis"), dict) else {}
+    found: list[tuple[str, int, Any]] = []
+    reactions = note.get("reactions") if isinstance(note.get("reactions"), dict) else {}
+    for key, count in reactions.items():
+        if not (isinstance(key, str) and key.startswith(":") and key.endswith(":") and len(key) > 2):
+            found.append((str(key), _number(count) or 0, None))
+            continue
+        # ":name@.:" is the server's own custom emoji (served at
+        # /emoji/<name>.webp), ":name@host:" one from another server.
+        name, _, host = key.strip(":").partition("@")
+        url = images.get(f"{name}@{host}") if host and host != "." else f"{origin}/emoji/{quote(name)}.webp"
+        found.append((name, _number(count) or 0, url))
+    return {
+        "reposts": _number(note.get("renoteCount")),
+        "replies": _number(note.get("repliesCount")),
+        "reactions": await _reaction_list(request, found),
+    }
+
+
+async def _from_collections(request: Request, uri: str, doc: dict | None) -> dict[str, Any] | None:
+    if doc is None:
+        from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
+
+        try:
+            doc = await fetch_actor(request, uri)
+        except RemoteActorFetchError:
+            return None
+
+    def total(name: str) -> int | None:
+        value = doc.get(name)
+        return _number(value.get("totalItems")) if isinstance(value, dict) else None
+
+    counts = {"likes": total("likes"), "reposts": total("shares"), "replies": total("replies")}
+    return counts if any(v is not None for v in counts.values()) else None
+
+
+async def fetch_counts(request: Request, uri: str, doc: dict | None = None) -> dict[str, Any] | None:
+    """The post's counts as its server reports them, or None if it can't
+    say. ``doc``: the post's own AS2 document, if already at hand."""
+    from bridge.activitypub.nodeinfo import remote_software_name
+    from bridge.widget_browse import _COMPATIBLE_SOFTWARE, _MISSKEY_FAMILY_SOFTWARE
+
+    parts = urlsplit(uri)
+    if parts.scheme != "https" or not parts.netloc:
+        return None
+    origin = f"https://{parts.netloc}"
+    local_id = parts.path.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        software = await remote_software_name(request, parts.netloc)
+    except Exception:
+        software = None
+    counts = None
+    if local_id and software in _COMPATIBLE_SOFTWARE:
+        counts = await _from_mastodon_api(request, uri, origin, local_id)
+    elif local_id and software in _MISSKEY_FAMILY_SOFTWARE:
+        counts = await _from_misskey_api(request, uri, origin, local_id)
+    if counts is None:
+        counts = await _from_collections(request, uri, doc)
+    if counts is None:
+        return None
+    result: dict[str, Any] = {k: counts[k] for k in _NUMBER_FIELDS if counts.get(k) is not None}
+    if counts.get("reactions"):
+        result["reactions"] = counts["reactions"]
+    return result
+
+
+# -- keeping the event current ----------------------------------------------------------------
+
+
+def _comparable(content: dict | None) -> dict[str, Any]:
+    content = content or {}
+    return {k: content[k] for k in (*_NUMBER_FIELDS, "reactions") if k in content}
+
+
+def _worth_storing(counts: dict[str, Any]) -> bool:
+    return any(counts.get(k) for k in _NUMBER_FIELDS) or bool(counts.get("reactions"))
+
+
+async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, interaction: bool) -> None:
+    from bridge.note_mirroring import _bot_mxid
+
+    config = request.app.state.config
+    synapse = request.app.state.synapse
+    target = await request.app.state.repository.get_federated_event_by_ap_object(ap_object_id)
+    if target is None:
+        return
+    bot = _bot_mxid(config)
+    try:
+        latest = await synapse.latest_relation(
+            target.room_id, target.event_id, rel_type="m.reference", event_type=COUNTS_EVENT_TYPE, as_user_id=bot
+        )
+    except SynapseError:
+        latest = None
+    previous = (latest or {}).get("content") if (latest or {}).get("sender") == bot else None
+    fetched_at = (previous or {}).get("fetched_at")
+    if not interaction and isinstance(fetched_at, (int, float)) and time.time() * 1000 - fetched_at < _cooldown(config) * 1000:
+        return  # refreshed recently, before a restart
+    async with _FETCHING:
+        counts = await fetch_counts(request, ap_object_id, doc)
+    if counts is None or _comparable(counts) == _comparable(previous):
+        return
+    if previous is None and not _worth_storing(counts):
+        return
+    content = {
+        **counts,
+        "source": f"https://{urlsplit(ap_object_id).netloc}",
+        "fetched_at": int(time.time() * 1000),
+        "m.relates_to": {"rel_type": "m.reference", "event_id": target.event_id},
+    }
+    try:
+        await synapse.send_message_event(target.room_id, content, event_type=COUNTS_EVENT_TYPE, as_user_id=bot)
+    except SynapseError:
+        logger.warning("Could not store the counts of %s", ap_object_id, exc_info=True)
+
+
+async def _run(request: Request, ap_object_id: str, doc: dict | None, *, interaction: bool, delay: float = 0) -> None:
+    if delay > 0:
+        await asyncio.sleep(delay)
+    try:
+        await _refresh(request, ap_object_id, doc, interaction=interaction)
+    except Exception:
+        logger.exception("Refreshing the counts of %s failed", ap_object_id)
+
+
+async def _after_cooldown(request: Request, ap_object_id: str, delay: float) -> None:
+    await asyncio.sleep(delay)
+    _waiting.discard(ap_object_id)
+    _last_refresh[ap_object_id] = time.monotonic()
+    await _run(request, ap_object_id, None, interaction=True)
+
+
+def refresh_counts(request: Request, ap_object_id: str | None, *, doc: dict | None = None, interaction: bool = True) -> None:
+    """Fetch and store the counts of the mirrored post ``ap_object_id``, in
+    the background. ``interaction``: a local user just acted on it, so it's
+    refreshed even if the newest event is recent (the in-memory cooldown
+    still applies); False on import. ``doc``: its AS2 document, if at hand,
+    saving a fetch when its server has no API to ask."""
+    config = request.app.state.config
+    if not ap_object_id or not _enabled(config) or _is_local(config, ap_object_id):
+        return
+    now = time.monotonic()
+    if len(_last_refresh) > 10000:
+        for key in [k for k, at in _last_refresh.items() if now - at > _cooldown(config)]:
+            del _last_refresh[key]
+    wait = _cooldown(config) - (now - _last_refresh.get(ap_object_id, float("-inf")))
+    if wait > 0:
+        if interaction and ap_object_id not in _waiting:
+            _waiting.add(ap_object_id)
+            _in_background(_after_cooldown(request, ap_object_id, wait))
+        return
+    _last_refresh[ap_object_id] = now
+    _in_background(_run(request, ap_object_id, doc, interaction=interaction, delay=SETTLE_SECONDS if interaction else 0))

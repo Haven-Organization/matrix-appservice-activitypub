@@ -79,6 +79,7 @@ from bridge.mentions import (
 )
 from bridge.msc4501_records import claim_reply_copy
 from bridge.note_mirroring import deliver_to_actor_or_followers
+from bridge.post_counts import refresh_counts
 from bridge.repository import FederatedEvent
 from bridge.synapse_client import SynapseError
 from bridge.domain_bots import is_own_bot
@@ -817,4 +818,5 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
                 thread_root_event_id=parent.thread_root_event_id or parent.event_id,
             )
         )
+    refresh_counts(request, _effective_ap_object_id(parent))
     return True

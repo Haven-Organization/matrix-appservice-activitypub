@@ -69,6 +69,7 @@ from bridge.media import (
 )
 from bridge.notifications import notification_actor_html, notify_user
 from bridge.peertube import resolve_media_type
+from bridge.post_counts import refresh_counts
 from bridge.repository import ActorRecord, ActorRepository, FederatedEvent, GhostProfile, RemoteActorRoom
 from bridge.synapse_client import SynapseError
 from bridge.video_thumbnails import cached_source_thumbnail, remember_source_thumbnail, video_info_fields
@@ -3073,6 +3074,8 @@ async def import_video(
         # Lost a race some caller-side lock didn't catch -- same
         # best-effort reasoning as _import_note_locked's identical guard.
         logger.warning("Failed to record federated event for video %s", ap_object_id, exc_info=True)
+    else:
+        refresh_counts(request, ap_object_id, doc=video, interaction=False)
     return new_event
 
 
@@ -3415,6 +3418,9 @@ async def _import_note_locked(
                         ap_object_id, event_id, exc_info=True,
                     )
                 new_event = existing
+
+    if new_event is not None and new_event.event_id == event_id:
+        refresh_counts(request, ap_object_id, doc=note, interaction=False)
 
     await notify_mentioned_locals(
         request,

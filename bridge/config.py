@@ -289,6 +289,11 @@ class BridgeSection:
     # Profile Room by another bridge's bot with the software.haven.posted_elsewhere
     # marker, here too, as if posted from Matrix.
     posts_from_other_apps: bool = True
+    # Keep the like, repost, reply and reaction counts mirrored posts have
+    # on their own server, in a hidden event on each (see bridge.post_counts).
+    post_counts: bool = True
+    # The least time (seconds) between two refreshes of one post's counts.
+    post_counts_refresh_seconds: int = 300
     # How often (minutes) Profile Rooms with profile sync on (";sync profile")
     # are checked against their owner's global Matrix profile, which also
     # catches banner changes. 0 turns the poll off.
@@ -819,6 +824,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         poll_default_duration_days=int(bridge_raw.get("poll_default_duration_days", 7)),
         video_conversion_max_mb=_video_conversion_max_mb(bridge_raw.get("video_conversion_max_mb", 10)),
         posts_from_other_apps=bool(bridge_raw.get("posts_from_other_apps", True)),
+        post_counts=bool(bridge_raw.get("post_counts", True)),
+        post_counts_refresh_seconds=max(0, int(bridge_raw.get("post_counts_refresh_seconds", 300))),
         profile_sync_interval_minutes=max(0, int(bridge_raw.get("profile_sync_interval_minutes", 20))),
         profile_room_invite_level=_invite_level(bridge_raw, "profile_room_invite_level"),
         ghost_room_invite_level=_invite_level(bridge_raw, "ghost_room_invite_level"),
