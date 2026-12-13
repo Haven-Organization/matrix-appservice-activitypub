@@ -236,8 +236,8 @@ _SCHEMA_STATEMENTS = [
     """
     CREATE TABLE IF NOT EXISTS reactions (
         activity_id TEXT PRIMARY KEY,
-        room_id TEXT NOT NULL,
-        event_id TEXT NOT NULL UNIQUE,
+        room_id TEXT,
+        event_id TEXT UNIQUE,
         target_ap_object_id TEXT NOT NULL,
         reactor_ghost_mxid TEXT,
         reactor_matrix_user_id TEXT,
@@ -545,6 +545,14 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE ghost_profiles ADD COLUMN IF NOT EXISTS handle TEXT",
     "ALTER TABLE reactions ADD COLUMN IF NOT EXISTS secondary_event_id TEXT UNIQUE",
     "ALTER TABLE reactions ADD COLUMN IF NOT EXISTS custom_emoji_mxc TEXT",
+    # A reaction sent from the widget to a post with no Matrix mirror has
+    # no room or event (see ReactionRecord).
+    "ALTER TABLE reactions ALTER COLUMN room_id DROP NOT NULL",
+    "ALTER TABLE reactions ALTER COLUMN event_id DROP NOT NULL",
+    "ALTER TABLE reactions ADD COLUMN IF NOT EXISTS activity_type TEXT",
+    "ALTER TABLE reactions ADD COLUMN IF NOT EXISTS reaction_key TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_reactions_local_reactor "
+    "ON reactions (reactor_matrix_user_id, target_ap_object_id)",
     "ALTER TABLE custom_emoji ADD COLUMN IF NOT EXISTS name TEXT",
     "CREATE INDEX IF NOT EXISTS idx_custom_emoji_mxc_url ON custom_emoji (mxc_url)",
     "CREATE INDEX IF NOT EXISTS idx_custom_emoji_name ON custom_emoji (name)",
@@ -1711,8 +1719,9 @@ class PostgresActorRepository:
             """
             INSERT INTO reactions
                 (activity_id, room_id, event_id, target_ap_object_id,
-                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc,
+                 activity_type, reaction_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (activity_id) DO UPDATE SET
                 room_id = EXCLUDED.room_id,
                 event_id = EXCLUDED.event_id,
@@ -1720,11 +1729,13 @@ class PostgresActorRepository:
                 reactor_ghost_mxid = EXCLUDED.reactor_ghost_mxid,
                 reactor_matrix_user_id = EXCLUDED.reactor_matrix_user_id,
                 secondary_event_id = EXCLUDED.secondary_event_id,
-                custom_emoji_mxc = EXCLUDED.custom_emoji_mxc
+                custom_emoji_mxc = EXCLUDED.custom_emoji_mxc,
+                activity_type = EXCLUDED.activity_type,
+                reaction_key = EXCLUDED.reaction_key
             """,
             record.activity_id, record.room_id, record.event_id, record.target_ap_object_id,
             record.reactor_ghost_mxid, record.reactor_matrix_user_id, record.secondary_event_id,
-            record.custom_emoji_mxc,
+            record.custom_emoji_mxc, record.activity_type, record.reaction_key,
         )
 
     async def claim_reaction(self, record: ReactionRecord) -> bool:
@@ -1732,14 +1743,15 @@ class PostgresActorRepository:
             """
             INSERT INTO reactions
                 (activity_id, room_id, event_id, target_ap_object_id,
-                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc,
+                 activity_type, reaction_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (event_id) DO NOTHING
             RETURNING event_id
             """,
             record.activity_id, record.room_id, record.event_id, record.target_ap_object_id,
             record.reactor_ghost_mxid, record.reactor_matrix_user_id, record.secondary_event_id,
-            record.custom_emoji_mxc,
+            record.custom_emoji_mxc, record.activity_type, record.reaction_key,
         )
         return claimed_event_id is not None
 
@@ -1755,6 +1767,18 @@ class PostgresActorRepository:
 
     async def remove_reaction(self, activity_id: str) -> None:
         await self._pool.execute("DELETE FROM reactions WHERE activity_id = $1", activity_id)
+
+    async def list_local_reactions(
+        self, matrix_user_id: str, target_ap_object_ids: list[str]
+    ) -> list[ReactionRecord]:
+        if not target_ap_object_ids:
+            return []
+        rows = await self._pool.fetch(
+            "SELECT * FROM reactions WHERE reactor_matrix_user_id = $1 "
+            "AND target_ap_object_id = ANY($2::text[])",
+            matrix_user_id, target_ap_object_ids,
+        )
+        return [self._row_to_reaction(row) for row in rows]
 
     # -- poll votes -----------------------------------------------------------
 
@@ -1875,6 +1899,8 @@ class PostgresActorRepository:
             reactor_matrix_user_id=row["reactor_matrix_user_id"],
             secondary_event_id=row["secondary_event_id"],
             custom_emoji_mxc=row["custom_emoji_mxc"],
+            activity_type=row["activity_type"],
+            reaction_key=row["reaction_key"],
         )
 
     @staticmethod

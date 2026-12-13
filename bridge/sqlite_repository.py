@@ -211,12 +211,15 @@ CREATE TABLE IF NOT EXISTS outage_recoveries (
 
 CREATE TABLE IF NOT EXISTS reactions (
     activity_id TEXT PRIMARY KEY,
-    room_id TEXT NOT NULL,
-    event_id TEXT NOT NULL UNIQUE,
+    room_id TEXT,
+    event_id TEXT UNIQUE,
     target_ap_object_id TEXT NOT NULL,
     reactor_ghost_mxid TEXT,
     reactor_matrix_user_id TEXT,
-    secondary_event_id TEXT UNIQUE
+    secondary_event_id TEXT UNIQUE,
+    custom_emoji_mxc TEXT,
+    activity_type TEXT,
+    reaction_key TEXT
 );
 
 -- Idempotency bookkeeping for poll votes, both directions -- see
@@ -763,6 +766,51 @@ class SqliteActorRepository:
         if "custom_emoji_mxc" not in columns:
             self._conn.execute("ALTER TABLE reactions ADD COLUMN custom_emoji_mxc TEXT")
             self._conn.commit()
+
+        # A reaction sent from the widget to a post with no Matrix mirror has
+        # no room or event (see ReactionRecord). SQLite can't drop NOT NULL
+        # in place, so an older table is rebuilt.
+        info = {row["name"]: row for row in self._conn.execute("PRAGMA table_info(reactions)")}
+        if info["event_id"]["notnull"] or "activity_type" not in info:
+            self._conn.execute("ALTER TABLE reactions RENAME TO reactions_old")
+            self._conn.execute("DROP INDEX IF EXISTS idx_reactions_secondary_event_id")
+            self._conn.execute(
+                """
+                CREATE TABLE reactions (
+                    activity_id TEXT PRIMARY KEY,
+                    room_id TEXT,
+                    event_id TEXT UNIQUE,
+                    target_ap_object_id TEXT NOT NULL,
+                    reactor_ghost_mxid TEXT,
+                    reactor_matrix_user_id TEXT,
+                    secondary_event_id TEXT UNIQUE,
+                    custom_emoji_mxc TEXT,
+                    activity_type TEXT,
+                    reaction_key TEXT
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                INSERT INTO reactions
+                    (activity_id, room_id, event_id, target_ap_object_id, reactor_ghost_mxid,
+                     reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc)
+                SELECT activity_id, room_id, event_id, target_ap_object_id, reactor_ghost_mxid,
+                       reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc
+                FROM reactions_old
+                """
+            )
+            self._conn.execute("DROP TABLE reactions_old")
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_reactions_secondary_event_id "
+                "ON reactions (secondary_event_id)"
+            )
+            self._conn.commit()
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reactions_local_reactor "
+            "ON reactions (reactor_matrix_user_id, target_ap_object_id)"
+        )
+        self._conn.commit()
 
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(custom_emoji)")}
         if "name" not in columns:
@@ -2181,8 +2229,9 @@ class SqliteActorRepository:
             """
             INSERT INTO reactions
                 (activity_id, room_id, event_id, target_ap_object_id,
-                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc,
+                 activity_type, reaction_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(activity_id) DO UPDATE SET
                 room_id=excluded.room_id,
                 event_id=excluded.event_id,
@@ -2190,12 +2239,14 @@ class SqliteActorRepository:
                 reactor_ghost_mxid=excluded.reactor_ghost_mxid,
                 reactor_matrix_user_id=excluded.reactor_matrix_user_id,
                 secondary_event_id=excluded.secondary_event_id,
-                custom_emoji_mxc=excluded.custom_emoji_mxc
+                custom_emoji_mxc=excluded.custom_emoji_mxc,
+                activity_type=excluded.activity_type,
+                reaction_key=excluded.reaction_key
             """,
             (
                 record.activity_id, record.room_id, record.event_id, record.target_ap_object_id,
                 record.reactor_ghost_mxid, record.reactor_matrix_user_id, record.secondary_event_id,
-                record.custom_emoji_mxc,
+                record.custom_emoji_mxc, record.activity_type, record.reaction_key,
             ),
         )
         self._conn.commit()
@@ -2208,14 +2259,15 @@ class SqliteActorRepository:
             """
             INSERT INTO reactions
                 (activity_id, room_id, event_id, target_ap_object_id,
-                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 reactor_ghost_mxid, reactor_matrix_user_id, secondary_event_id, custom_emoji_mxc,
+                 activity_type, reaction_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id) DO NOTHING
             """,
             (
                 record.activity_id, record.room_id, record.event_id, record.target_ap_object_id,
                 record.reactor_ghost_mxid, record.reactor_matrix_user_id, record.secondary_event_id,
-                record.custom_emoji_mxc,
+                record.custom_emoji_mxc, record.activity_type, record.reaction_key,
             ),
         )
         self._conn.commit()
@@ -2248,6 +2300,22 @@ class SqliteActorRepository:
 
     async def remove_reaction(self, activity_id: str) -> None:
         await self._run(self._remove_reaction, activity_id)
+
+    def _list_local_reactions(self, matrix_user_id: str, target_ap_object_ids: list[str]) -> list[ReactionRecord]:
+        if not target_ap_object_ids:
+            return []
+        placeholders = ",".join("?" * len(target_ap_object_ids))
+        rows = self._conn.execute(
+            f"SELECT * FROM reactions WHERE reactor_matrix_user_id = ? "
+            f"AND target_ap_object_id IN ({placeholders})",
+            (matrix_user_id, *target_ap_object_ids),
+        ).fetchall()
+        return [self._row_to_reaction(row) for row in rows]
+
+    async def list_local_reactions(
+        self, matrix_user_id: str, target_ap_object_ids: list[str]
+    ) -> list[ReactionRecord]:
+        return await self._run(self._list_local_reactions, matrix_user_id, target_ap_object_ids)
 
     # -- poll votes ------------------------------------------------------
 
@@ -2421,6 +2489,8 @@ class SqliteActorRepository:
             reactor_matrix_user_id=row["reactor_matrix_user_id"],
             secondary_event_id=row["secondary_event_id"],
             custom_emoji_mxc=row["custom_emoji_mxc"],
+            activity_type=row["activity_type"],
+            reaction_key=row["reaction_key"],
         )
 
     @staticmethod

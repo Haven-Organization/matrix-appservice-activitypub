@@ -1139,7 +1139,10 @@ async def _handle_undo(request: Request, username: str, activity: Activity) -> N
     if inner_id:
         reaction = await repository.get_reaction_by_activity_id(inner_id)
         if reaction is not None:
-            await _redact_reaction(request, reaction)
+            # One of our own users' widget reactions has nothing in Matrix
+            # to redact, and only its sender may undo it.
+            if reaction.event_id is not None:
+                await _redact_reaction(request, reaction)
             return
         # An Undo(Announce) references the Announce activity's own id -- if
         # we mirrored it as a repost message (_handle_announce), reuse the

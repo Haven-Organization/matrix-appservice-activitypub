@@ -522,11 +522,20 @@ class ReactionRecord:
     repost's own Profile Room record (an ordinary ``FederatedEvent``, not a
     reaction at all) is already independently redactable through the
     regular post-delete path.
+
+    A local user's reaction sent from the widget straight to a post that
+    isn't mirrored into Matrix has no Matrix event and no room: ``room_id``
+    and ``event_id`` are None, and ``activity_type`` and ``reaction_key``
+    hold what a Matrix-backed row leaves to its Matrix event (which kind of
+    activity it was, and the emoji). The row is what the ``Undo`` is signed
+    from and what tells the widget the user already reacted. If the post
+    is mirrored later, its own like/repost counts already include this one,
+    so nothing is sent again.
     """
 
     activity_id: str
-    room_id: str
-    event_id: str
+    room_id: str | None
+    event_id: str | None
     target_ap_object_id: str
     reactor_ghost_mxid: str | None = None
     reactor_matrix_user_id: str | None = None
@@ -538,6 +547,11 @@ class ReactionRecord:
     # shortcode) since the same shortcode text means different images on
     # different remote instances.
     custom_emoji_mxc: str | None = None
+    # "Like", "EmojiReact" or "Announce", and the emoji (unicode, or a
+    # custom emoji's :shortcode:) of an EmojiReact. Set on rows with no
+    # Matrix event; a Matrix-backed row's own event says both.
+    activity_type: str | None = None
+    reaction_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1281,6 +1295,14 @@ class ActorRepository(Protocol):
         ...
 
     async def remove_reaction(self, activity_id: str) -> None: ...
+
+    async def list_local_reactions(
+        self, matrix_user_id: str, target_ap_object_ids: list[str]
+    ) -> list[ReactionRecord]:
+        """Every reaction and repost ``matrix_user_id`` sent to any of
+        ``target_ap_object_ids``, with or without a Matrix event: what the
+        widget shows as already liked, reacted or reposted."""
+        ...
 
     async def record_poll_vote(self, record: PollVoteRecord) -> None: ...
 
@@ -2342,12 +2364,13 @@ class InMemoryActorRepository:
 
     async def record_reaction(self, record: ReactionRecord) -> None:
         self._reactions_by_activity[record.activity_id] = record
-        self._reactions_by_matrix_event[record.event_id] = record
+        if record.event_id:
+            self._reactions_by_matrix_event[record.event_id] = record
         if record.secondary_event_id:
             self._reactions_by_matrix_event[record.secondary_event_id] = record
 
     async def claim_reaction(self, record: ReactionRecord) -> bool:
-        if record.event_id in self._reactions_by_matrix_event:
+        if record.event_id and record.event_id in self._reactions_by_matrix_event:
             return False
         await self.record_reaction(record)
         return True
@@ -2361,9 +2384,19 @@ class InMemoryActorRepository:
     async def remove_reaction(self, activity_id: str) -> None:
         record = self._reactions_by_activity.pop(activity_id, None)
         if record is not None:
-            self._reactions_by_matrix_event.pop(record.event_id, None)
+            if record.event_id:
+                self._reactions_by_matrix_event.pop(record.event_id, None)
             if record.secondary_event_id:
                 self._reactions_by_matrix_event.pop(record.secondary_event_id, None)
+
+    async def list_local_reactions(
+        self, matrix_user_id: str, target_ap_object_ids: list[str]
+    ) -> list[ReactionRecord]:
+        targets = set(target_ap_object_ids)
+        return [
+            record for record in self._reactions_by_activity.values()
+            if record.reactor_matrix_user_id == matrix_user_id and record.target_ap_object_id in targets
+        ]
 
     async def record_poll_vote(self, record: PollVoteRecord) -> None:
         self._poll_votes_by_activity[record.vote_activity_id] = record
