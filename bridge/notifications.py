@@ -82,7 +82,10 @@ async def notification_actor_html(
     # Stripped as a ghost's own displayname is (resolve_actor_display_name).
     name = (display_name or "").strip()
     pill_text = (
-        await formatted_name_html(request.app.state.synapse, mxid, name) if name else html.escape(handle)
+        await formatted_name_html(
+            request.app.state.synapse, mxid, name,
+            enabled=request.app.state.config.bridge.use_msc4589_formatted_displayname,
+        ) if name else html.escape(handle)
     )
     return f'<a href="{pill_href}" title="{pill_title}">{pill_text}</a>'
 

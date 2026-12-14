@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
 
 import httpx
 
@@ -225,19 +226,135 @@ async def build_formatted_displayname(
     return formatted_body
 
 
-async def formatted_name_html(synapse: SynapseClient, mxid: str, display_name: str) -> str:
+_STABLE_FORMATTED_DISPLAYNAME_FIELD = "m.formatted_displayname"
+_NAME_MAX_BYTES = 1024
+_NAME_MAX_IMAGES = 10
+_NAME_MAX_DEPTH = 10
+_NAME_FORMAT_TAGS = frozenset({"b", "strong", "i", "em", "u", "s", "del"})
+_MXC_URI_RE = re.compile(r"^mxc://[A-Za-z0-9.\-:\[\]]{1,255}/[A-Za-z0-9_-]{1,255}$")
+
+
+def _escape_name_html(text: str) -> str:
+    return (
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
+    )
+
+
+class _NameNode:
+    def __init__(self, tag: str | None, attrs: dict[str, str | None] | None = None) -> None:
+        self.tag = tag
+        self.attrs = attrs or {}
+        self.children: list[_NameNode | str] = []
+
+
+class _NameParser(HTMLParser):
+    """Parses a formatted name into a small tree, the way a browser would
+    for this inline subset: void ``img``, and a stray end tag closes the
+    nearest open element of its name."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.root = _NameNode(None)
+        self._stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        node = _NameNode(tag, dict(attrs))
+        self._stack[-1].children.append(node)
+        if tag not in ("img", "br", "hr", "wbr"):
+            self._stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self._stack[-1].children.append(_NameNode(tag, dict(attrs)))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self._stack) - 1, 0, -1):
+            if self._stack[i].tag == tag:
+                del self._stack[i:]
+                return
+
+    def handle_data(self, data):
+        self._stack[-1].children.append(data)
+
+
+def formatted_name_message_html(raw: object, plain: str | None) -> str | None:
+    """MSC4589 formatted name ``raw`` (``{format, formatted_body}``) as
+    message HTML for a header line in place of the plain name ``plain``,
+    or None when it isn't valid or doesn't read as ``plain``. Rebuilt from
+    scratch: only b/strong/i/em/u/s/del (bare) and custom emoji images
+    survive, any other image becomes its alt text, any other tag only its
+    contents. Matches Haven's own formattedNameMessageHtml, so a client
+    reading the author's profile and the header line sees the same name."""
+    if not plain or not isinstance(raw, dict):
+        return None
+    body = raw.get("formatted_body")
+    if raw.get("format") != "org.matrix.custom.html" or not isinstance(body, str) or not body:
+        return None
+    if len(body.encode("utf-8")) > _NAME_MAX_BYTES:
+        return None
+    parser = _NameParser()
+    try:
+        parser.feed(body)
+        parser.close()
+    except Exception:
+        return None
+    text: list[str] = []
+    images = 0
+    too_deep = False
+
+    def write(node: _NameNode, depth: int) -> str:
+        nonlocal images, too_deep
+        if depth > _NAME_MAX_DEPTH:
+            too_deep = True
+            return ""
+        out = ""
+        for child in node.children:
+            if isinstance(child, str):
+                text.append(child)
+                out += _escape_name_html(child)
+            elif child.tag == "img":
+                images += 1
+                alt = child.attrs.get("alt") or ""
+                text.append(alt)
+                src = child.attrs.get("src") or ""
+                if "data-mx-emoticon" in child.attrs and _MXC_URI_RE.match(src):
+                    title = child.attrs.get("title") or alt
+                    out += (
+                        f'<img data-mx-emoticon height="32" src="{_escape_name_html(src)}" '
+                        f'alt="{_escape_name_html(alt)}" title="{_escape_name_html(title)}" />'
+                    )
+                else:
+                    out += _escape_name_html(alt)
+            elif child.tag in _NAME_FORMAT_TAGS:
+                out += f"<{child.tag}>{write(child, depth + 1)}</{child.tag}>"
+            else:
+                out += write(child, depth + 1)
+        return out
+
+    result = write(parser.root, 0)
+    if too_deep or images > _NAME_MAX_IMAGES:
+        return None
+    if " ".join("".join(text).split()) != " ".join(plain.split()):
+        return None
+    return result
+
+
+async def formatted_name_html(
+    synapse: SynapseClient, mxid: str, display_name: str, *, enabled: bool = True,
+) -> str:
     """A pill's text: ``mxid``'s MSC4589 formatted displayname (custom
-    emoji as images) when its profile has one for this same plain name,
-    since clients don't draw emoji from a plain name; else the escaped
-    name."""
+    emoji as images, see ``formatted_name_message_html``) when its profile
+    has one that reads as this same plain name and ``enabled``
+    (``bridge.use_msc4589_formatted_displayname``), since clients don't
+    draw emoji from a plain name; else the escaped name."""
+    if not enabled:
+        return html.escape(display_name)
     try:
         profile = await synapse.get_profile(mxid)
     except SynapseError:
         return html.escape(display_name)
-    formatted = profile.get(FORMATTED_DISPLAYNAME_FIELD)
-    if isinstance(formatted, dict) and profile.get("displayname") == display_name and formatted.get("formatted_body"):
-        return str(formatted["formatted_body"])
-    return html.escape(display_name)
+    raw = profile.get(FORMATTED_DISPLAYNAME_FIELD) or profile.get(_STABLE_FORMATTED_DISPLAYNAME_FIELD)
+    return formatted_name_message_html(raw, display_name) or html.escape(display_name)
 
 
 def apply_resolved_emoji(html_text: str, resolved: dict[str, str]) -> str:

@@ -1104,7 +1104,11 @@ async def actor_html_with_avatar(request: Request, actor_id: str) -> tuple[str, 
     handle, display_name, mxid = await resolve_actor_matrix_identity(request, actor_id)
     if mxid:
         pill_href = html.escape(f"https://matrix.to/#/{mxid}", quote=True)
-        name_html = f'<a href="{pill_href}">{await formatted_name_html(request.app.state.synapse, mxid, display_name)}</a>'
+        name = await formatted_name_html(
+            request.app.state.synapse, mxid, display_name,
+            enabled=request.app.state.config.bridge.use_msc4589_formatted_displayname,
+        )
+        name_html = f'<a href="{pill_href}">{name}</a>'
     else:
         name_html = f"<strong>{html.escape(display_name)}</strong>"
     return handle, name_html
