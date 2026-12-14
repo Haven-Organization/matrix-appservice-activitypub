@@ -1304,6 +1304,10 @@ class ActorRepository(Protocol):
         widget shows as already liked, reacted or reposted."""
         ...
 
+    async def list_reactions_on(self, target_ap_object_id: str) -> list[ReactionRecord]:
+        """Every recorded reaction and repost of ``target_ap_object_id``."""
+        ...
+
     async def record_poll_vote(self, record: PollVoteRecord) -> None: ...
 
     async def get_poll_vote_by_activity_id(self, vote_activity_id: str) -> PollVoteRecord | None:
@@ -2397,6 +2401,9 @@ class InMemoryActorRepository:
             record for record in self._reactions_by_activity.values()
             if record.reactor_matrix_user_id == matrix_user_id and record.target_ap_object_id in targets
         ]
+
+    async def list_reactions_on(self, target_ap_object_id: str) -> list[ReactionRecord]:
+        return [r for r in self._reactions_by_activity.values() if r.target_ap_object_id == target_ap_object_id]
 
     async def record_poll_vote(self, record: PollVoteRecord) -> None:
         self._poll_votes_by_activity[record.vote_activity_id] = record

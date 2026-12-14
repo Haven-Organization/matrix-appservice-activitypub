@@ -553,6 +553,7 @@ _SCHEMA_STATEMENTS = [
     "ALTER TABLE reactions ADD COLUMN IF NOT EXISTS reaction_key TEXT",
     "CREATE INDEX IF NOT EXISTS idx_reactions_local_reactor "
     "ON reactions (reactor_matrix_user_id, target_ap_object_id)",
+    "CREATE INDEX IF NOT EXISTS idx_reactions_target ON reactions (target_ap_object_id)",
     "ALTER TABLE custom_emoji ADD COLUMN IF NOT EXISTS name TEXT",
     "CREATE INDEX IF NOT EXISTS idx_custom_emoji_mxc_url ON custom_emoji (mxc_url)",
     "CREATE INDEX IF NOT EXISTS idx_custom_emoji_name ON custom_emoji (name)",
@@ -1778,6 +1779,10 @@ class PostgresActorRepository:
             "AND target_ap_object_id = ANY($2::text[])",
             matrix_user_id, target_ap_object_ids,
         )
+        return [self._row_to_reaction(row) for row in rows]
+
+    async def list_reactions_on(self, target_ap_object_id: str) -> list[ReactionRecord]:
+        rows = await self._pool.fetch("SELECT * FROM reactions WHERE target_ap_object_id = $1", target_ap_object_id)
         return [self._row_to_reaction(row) for row in rows]
 
     # -- poll votes -----------------------------------------------------------

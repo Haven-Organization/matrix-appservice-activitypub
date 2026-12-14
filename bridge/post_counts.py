@@ -19,6 +19,16 @@ and ``fetched_at`` (Unix ms).
   that wait is picked up by one refresh at its end. An interaction's
   refresh waits ``SETTLE_SECONDS`` first, for the count to include it. A brand new post
   arriving live isn't asked about: it has nothing to count yet.
+- **Net of what Matrix shows.** The post's own Matrix reactions already
+  show some of the same people: a local user's 👍, 🔁 or emoji the bridge
+  sent out, and the network's reactions a ghost mirrored in. Each of those
+  is taken off the matching number (👍 in any skin tone from ``likes``, 🔁
+  from ``reposts``, any other emoji from its own entry in ``reactions``),
+  floored at 0; a local user's repost shown only by its repost record
+  counts too. ``matrix_excluded`` lists the numbers this applies to,
+  so a client shows Matrix's count plus this one. A Matrix reaction the
+  bridge never sent isn't in the server's count, so it isn't taken off.
+  Replies aren't netted yet.
 - **Only what's worth storing.** Nothing is sent while a post has no
   counts at all, nor when they haven't changed since the last event.
 - **Where from.** A Mastodon-API server's own ``/api/v1/statuses/{id}``
@@ -229,7 +239,97 @@ async def fetch_counts(request: Request, uri: str, doc: dict | None = None) -> d
 
 def _comparable(content: dict | None) -> dict[str, Any]:
     content = content or {}
-    return {k: content[k] for k in (*_NUMBER_FIELDS, "reactions") if k in content}
+    return {k: content[k] for k in (*_NUMBER_FIELDS, "reactions", "matrix_excluded") if k in content}
+
+
+# The numbers netted against the post's Matrix reactions.
+MATRIX_EXCLUDED = ["likes", "reposts", "reactions"]
+_VARIATION_SELECTOR_16 = "\ufe0f"
+_SKIN_TONES = "\U0001F3FB\U0001F3FC\U0001F3FD\U0001F3FE\U0001F3FF"
+# What a like shows as on a server with emoji reactions but no likes
+# (Misskey and kin), tried in this order.
+_LIKE_AS_REACTION = ("❤", "❤\ufe0f", "👍")
+
+
+def _bare_emoji(key: str) -> str:
+    key = key.replace(_VARIATION_SELECTOR_16, "")
+    for tone in _SKIN_TONES:
+        key = key.replace(tone, "")
+    return key
+
+
+async def _already_counted(request: Request, target: Any, bot: str) -> list[tuple[str, str | None]]:
+    """The post's Matrix reactions the server's counts already include, as
+    (key, custom emoji shortcode or None): the ghosts' (mirrored from the
+    network) and the ones this bridge sent out for a local user, plus a
+    "🔁" for each local user's repost shown only by a repost record."""
+    config = request.app.state.config
+    repository = request.app.state.repository
+    ghost_prefix = f"@{config.appservice.user_prefix}"
+    try:
+        events = await request.app.state.synapse.get_relations(
+            target.room_id, target.event_id, rel_type="m.annotation", event_type="m.reaction", as_user_id=bot
+        )
+    except SynapseError:
+        events = []
+    found = []
+    # A like or repost counts once per person, as servers count them,
+    # however many skin tones they reacted with.
+    seen: set[tuple[str, str]] = set()
+    for event in events:
+        content = event.get("content") or {}
+        key = (content.get("m.relates_to") or {}).get("key")
+        if not isinstance(key, str) or not key:
+            continue
+        sender = event.get("sender") or ""
+        kind = _bare_emoji(key)
+        if kind in ("👍", "🔁") and (sender, kind) in seen:
+            continue
+        if not sender.startswith(ghost_prefix) and await repository.get_reaction_by_matrix_event(event.get("event_id") or "") is None:
+            continue
+        seen.add((sender, kind))
+        shortcode = content.get("shortcode") or content.get("com.beeper.reaction.shortcode")
+        found.append((key, shortcode if isinstance(shortcode, str) else None))
+    # A local user's repost made some other way (a repost record, the
+    # repost command, the widget) still shows in Matrix: its card in their
+    # Profile Room carries a repost record of the post.
+    for record in await repository.list_reactions_on(target.ap_object_id):
+        reposter = record.reactor_matrix_user_id
+        if "/announces/" in record.activity_id and reposter and record.event_id and (reposter, "🔁") not in seen:
+            seen.add((reposter, "🔁"))
+            found.append(("🔁", None))
+    return found
+
+
+def _net(counts: dict[str, Any], seen: list[tuple[str, str | None]]) -> dict[str, Any]:
+    """``counts`` less the reactions ``seen`` on the Matrix side."""
+    counts = {**counts, "reactions": [dict(r) for r in counts.get("reactions") or []]}
+    reactions = counts["reactions"]
+
+    def take_reaction(*keys: str) -> bool:
+        for want in keys:
+            for entry in reactions:
+                if entry["count"] > 0 and want in (entry["key"], entry.get("mxc")):
+                    entry["count"] -= 1
+                    return True
+        return False
+
+    for key, shortcode in seen:
+        bare = _bare_emoji(key)
+        if bare == "👍" and "likes" in counts:
+            counts["likes"] = max(0, counts["likes"] - 1)
+        elif bare == "👍":
+            take_reaction(*_LIKE_AS_REACTION)
+        elif bare == "🔁":
+            if "reposts" in counts:
+                counts["reposts"] = max(0, counts["reposts"] - 1)
+        else:
+            names = [key, bare] + ([f":{shortcode.strip(':')}:"] if shortcode else [])
+            take_reaction(*names)
+    counts["reactions"] = [r for r in reactions if r["count"] > 0]
+    if not counts["reactions"]:
+        del counts["reactions"]
+    return counts
 
 
 def _worth_storing(counts: dict[str, Any]) -> bool:
@@ -257,7 +357,10 @@ async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, int
         return  # refreshed recently, before a restart
     async with _FETCHING:
         counts = await fetch_counts(request, ap_object_id, doc)
-    if counts is None or _comparable(counts) == _comparable(previous):
+    if counts is None:
+        return
+    counts = {**_net(counts, await _already_counted(request, target, bot)), "matrix_excluded": MATRIX_EXCLUDED}
+    if _comparable(counts) == _comparable(previous):
         return
     if previous is None and not _worth_storing(counts):
         return

@@ -810,6 +810,7 @@ class SqliteActorRepository:
             "CREATE INDEX IF NOT EXISTS idx_reactions_local_reactor "
             "ON reactions (reactor_matrix_user_id, target_ap_object_id)"
         )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_reactions_target ON reactions (target_ap_object_id)")
         self._conn.commit()
 
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(custom_emoji)")}
@@ -2316,6 +2317,15 @@ class SqliteActorRepository:
         self, matrix_user_id: str, target_ap_object_ids: list[str]
     ) -> list[ReactionRecord]:
         return await self._run(self._list_local_reactions, matrix_user_id, target_ap_object_ids)
+
+    def _list_reactions_on(self, target_ap_object_id: str) -> list[ReactionRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM reactions WHERE target_ap_object_id = ?", (target_ap_object_id,)
+        ).fetchall()
+        return [self._row_to_reaction(row) for row in rows]
+
+    async def list_reactions_on(self, target_ap_object_id: str) -> list[ReactionRecord]:
+        return await self._run(self._list_reactions_on, target_ap_object_id)
 
     # -- poll votes ------------------------------------------------------
 
