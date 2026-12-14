@@ -109,6 +109,7 @@ from bridge.note_mirroring import (
     mirror_chat_message,
     mirror_direct_message,
     mirrored_post_event_type,
+    mark_wordless_attachment,
     strip_social_body_for_post_event_type,
     note_is_direct_message,
     note_mentions_local_actor,
@@ -2114,10 +2115,10 @@ async def _handle_create(request: Request, username: str, activity: Activity, *,
         # quoter's OWN added commentary, not the "🔁 reposted X's post: ..."
         # tail appended above (already fully captured on the far end via
         # m.social.relates_to itself) -- see SOCIAL_BODY_FIELD's own
-        # docstring. Omitted entirely for a caption-less quote (plain
-        # empty) -- confirmed live 2026-07-13 (see SOCIAL_BODY_FIELD's own
-        # docstring) that an empty social.body is noise a compliant client
-        # doesn't need, not a useful disambiguation.
+        # docstring. Left out for a quote with no words at all; one with
+        # media of its own gets an empty one later
+        # (mark_wordless_attachment), so the media isn't captioned with
+        # this fallback.
         if plain:
             message_content[SOCIAL_BODY_FIELD] = plain
             if "formatted_body" in message_content:
@@ -2148,6 +2149,7 @@ async def _handle_create(request: Request, username: str, activity: Activity, *,
 
     federation_config = request.app.state.config.federation
     create_event_type = mirrored_post_event_type(request.app.state.config)
+    mark_wordless_attachment(message_content, has_own_attachment=bool(attachments))
     strip_social_body_for_post_event_type(message_content, create_event_type)
     try:
         event_id = await request.app.state.synapse.send_message_event(
@@ -2572,8 +2574,8 @@ async def _echo_reply_in_own_room(
         # A compliant client's replacement for body/formatted_body: the
         # reply's own real text alone, without the "⤵️ Reply to X's post:"
         # header or the trailing parent_link -- see SOCIAL_BODY_FIELD's own
-        # docstring. Omitted for a caption-less reply (e.g. an image with no
-        # text of its own) -- same reasoning, confirmed live 2026-07-13.
+        # docstring. A reply that's only an image gets an empty one once
+        # its media is attached (mark_wordless_attachment).
         if plain:
             message_content[SOCIAL_BODY_FIELD] = plain
             if content_html:
@@ -2624,6 +2626,7 @@ async def _echo_reply_in_own_room(
 
     federation_config = request.app.state.config.federation
     echo_event_type = mirrored_post_event_type(request.app.state.config)
+    mark_wordless_attachment(message_content, has_own_attachment=bool(attachments))
     strip_social_body_for_post_event_type(message_content, echo_event_type)
     try:
         event_id = await request.app.state.synapse.send_message_event(

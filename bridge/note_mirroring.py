@@ -639,6 +639,25 @@ def strip_social_body_for_post_event_type(content: dict, event_type: str) -> Non
         content.pop(SOCIAL_FORMATTED_BODY_FIELD, None)
 
 
+def mark_wordless_attachment(content: dict, *, has_own_attachment: bool) -> None:
+    """A quote or cross-posted reply whose poster attached media but wrote
+    nothing gets an empty ``social.body``, telling an MSC4501 client there
+    is no caption: without it, the client falls back to ``body``, which on
+    a media event reads as the caption and holds the "reposted X's post" or
+    "Reply to" lines meant for other clients. ``social.formatted_body`` is
+    left out, since both fields empty is how a plain repost reads. Only
+    for the poster's own attachment (not a quoted post's preview media),
+    and never on a ``content_inline`` copy of the original."""
+    relation = content.get(SOCIAL_RELATES_TO_FIELD)
+    if (
+        has_own_attachment
+        and isinstance(relation, dict)
+        and not relation.get("content_inline")
+        and SOCIAL_BODY_FIELD not in content
+    ):
+        content[SOCIAL_BODY_FIELD] = ""
+
+
 # No stable Matrix state event exists yet for a room's "banner"/header image
 # (distinct from m.room.avatar) as of 2026-07 -- MSC4221 ("Room Banners":
 # https://github.com/matrix-org/matrix-spec-proposals/pull/4221) proposes
@@ -3320,8 +3339,9 @@ async def _import_note_locked(
         and quote_social_relates_to is not None
     ):
         message_content[SOCIAL_RELATES_TO_FIELD] = quote_social_relates_to
-        # Same reasoning/omission-on-empty as _handle_create's identical
-        # assignment -- see SOCIAL_BODY_FIELD's own docstring.
+        # Same reasoning as _handle_create's identical assignment; a
+        # wordless quote with media of its own gets an empty one below
+        # (mark_wordless_attachment).
         if plain:
             message_content[SOCIAL_BODY_FIELD] = plain
             if "formatted_body" in message_content:
@@ -3372,6 +3392,7 @@ async def _import_note_locked(
     max_clock_skew = config.federation.max_clock_skew
     max_backdate_days = config.federation.max_backdate_days
     import_event_type = mirrored_post_event_type(config)
+    mark_wordless_attachment(message_content, has_own_attachment=bool(attachments))
     strip_social_body_for_post_event_type(message_content, import_event_type)
     try:
         event_id = await synapse.send_message_event(
