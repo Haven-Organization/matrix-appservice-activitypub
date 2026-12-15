@@ -32,7 +32,8 @@ and ``fetched_at`` (Unix ms).
 - **Only what's worth storing.** Nothing is sent while a post has no
   counts at all, nor when they haven't changed since the last event.
 - **Where from.** A Mastodon-API server's own ``/api/v1/statuses/{id}``
-  (Pleroma and Akkoma add emoji reactions), a Misskey-family server's
+  (Pleroma and Akkoma add emoji reactions; their ``/objects/<uuid>`` posts
+  are looked up by the ``/notice/<id>`` their page redirects to), a Misskey-family server's
   ``/api/notes/show``, otherwise the ``likes``/``shares``/``replies``
   collection counts on the post itself.
 
@@ -158,6 +159,23 @@ async def _from_mastodon_api(request: Request, uri: str, origin: str, status_id:
     }
 
 
+async def _pleroma_status_id(request: Request, uri: str) -> str | None:
+    """A Pleroma or Akkoma post's API id. Its AP id is ``/objects/<uuid>``,
+    which the API doesn't take; the page for it redirects to
+    ``/notice/<id>``, which is."""
+    try:
+        response = await request.app.state.http_client.get(
+            uri, headers={"Accept": "text/html"}, follow_redirects=False
+        )
+    except httpx.HTTPError:
+        return None
+    if response.status_code not in (301, 302, 303, 307, 308):
+        return None
+    path = urlsplit(response.headers.get("location", "")).path.rstrip("/")
+    head, _, status_id = path.rpartition("/")
+    return status_id if head.endswith("/notice") and status_id else None
+
+
 async def _from_misskey_api(request: Request, uri: str, origin: str, note_id: str) -> dict[str, Any] | None:
     try:
         response = await request.app.state.http_client.post(f"{origin}/api/notes/show", json={"noteId": note_id})
@@ -220,6 +238,8 @@ async def fetch_counts(request: Request, uri: str, doc: dict | None = None) -> d
     except Exception:
         software = None
     counts = None
+    if local_id and software in _COMPATIBLE_SOFTWARE and "/objects/" in parts.path:
+        local_id = await _pleroma_status_id(request, uri) or ""
     if local_id and software in _COMPATIBLE_SOFTWARE:
         counts = await _from_mastodon_api(request, uri, origin, local_id)
     elif local_id and software in _MISSKEY_FAMILY_SOFTWARE:
