@@ -423,4 +423,9 @@
     // fields: Mastodon's POST /api/v1/statuses ones.
     post(login, fields) { return this.ask(login, "/api/v1/statuses", { json: fields }); },
     edit(login, id, fields) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id), { json: fields, method: "PUT" }); },
+    // The account's own post: as it was written (text, spoiler_text), as
+    // it stands, and taken down.
+    source(login, id) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id) + "/source"); },
+    status(login, id) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id)); },
+    remove(login, id) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id), { method: "DELETE" }); },
   };

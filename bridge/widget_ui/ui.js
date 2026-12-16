@@ -2198,6 +2198,20 @@
       "m.relates_to": { rel_type: "m.thread", event_id: rootId, is_falling_back: false, "m.in_reply_to": { event_id: parentId } },
     }), composed);
   }
+  // An edit (m.replace) of the user's own message to the composer's words.
+  // media: the message's file fields ({msgtype, url, info, filename}),
+  // which stay; the words become its caption.
+  function editContent(composed, eventId, media) {
+    const words = ownContent(composed);
+    const fresh = media
+      ? Object.assign({}, media, words, { body: words.body || media.filename || "attachment" })
+      : Object.assign({ msgtype: "m.text" }, words);
+    if (media && !words.body) { delete fresh.format; delete fresh.formatted_body; }
+    fresh["m.mentions"] = {};
+    const out = Object.assign({}, fresh, { body: "* " + fresh.body, "m.new_content": fresh, "m.relates_to": { rel_type: "m.replace", event_id: eventId } });
+    if (fresh.formatted_body) out.formatted_body = "* " + fresh.formatted_body;
+    return out;
+  }
   // Whether the composer has something of the user's own: words or a file.
   function saysSomething(composed) { return !!(composed && (composed.body || composed.media || composed.file)); }
   // The composer's words alone, without its file (composed.media).

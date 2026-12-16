@@ -26,6 +26,15 @@ a repost or quote record in a room of theirs. These routes do the rest:
   user isn't in the post's room. The bot sends it in the post's thread
   with an MSC4144 per-message profile naming the user, and it federates
   as their identity, as if they had sent it.
+- ``POST /widget/api/post/own`` ``{uri}`` or ``{room_id, event_id}``: one
+  of the user's own posts in Matrix, to edit or delete: who sent it
+  (``by``: "user", which the user's client changes itself, or "bridge", a
+  reply the bot sent for them) and its words as they stand.
+- ``POST /widget/api/post/edit`` ``{uri | room_id + event_id, content}``
+  and ``POST /widget/api/post/delete`` (same, without content): a reply
+  the bot sent for the user, edited or redacted, and the fediverse told
+  (Update, Delete) as for the user's own events. Haven calls these too,
+  signed in the way the widget is (``/widget/api/session``).
 """
 
 from __future__ import annotations
@@ -53,8 +62,11 @@ from bridge.reaction_bridge import (
     build_reaction_activity,
     send_reaction_undo,
 )
+from bridge.delete_bridge import maybe_federate_delete
+from bridge.domain_bots import is_own_bot
+from bridge.edit_bridge import maybe_federate_edit
 from bridge.reply_bridge import maybe_federate_reply
-from bridge.repository import ActorRecord, ReactionRecord
+from bridge.repository import ActorRecord, FederatedEvent, ReactionRecord
 from bridge.shadow_identity import ensure_shadow_actor, has_full_profile, is_third_party_still_allowed
 from bridge.synapse_client import SynapseError
 from bridge.widget import _session_user, require_grant, require_room
@@ -268,6 +280,7 @@ async def post_mine(request: Request) -> JSONResponse:
                 software[host] = False
         posts[uri]["reacts"] = software[host]
     rooms: dict[str, bool] = {}
+    actors = await _own_actor_ids(request, user)
     for uri in uris:
         existing = await repository.get_federated_event_by_ap_object(uri)
         if existing is None:
@@ -275,6 +288,14 @@ async def post_mine(request: Request) -> JSONResponse:
         if existing.room_id not in rooms:
             rooms[existing.room_id] = await _is_member(request, user, existing.room_id)
         posts[uri].update(room_id=existing.room_id, event_id=existing.event_id, member=rooms[existing.room_id])
+        if existing.author_actor_id in actors:
+            try:
+                event = await request.app.state.synapse.get_event(existing.room_id, existing.event_id, as_user_id=_bot(request.app.state.config))
+            except SynapseError:
+                continue
+            by = _sent_as(request, user, event)
+            if by:
+                posts[uri]["own"] = by
     return JSONResponse({"posts": posts}, headers={"Cache-Control": "no-store"})
 
 
@@ -526,3 +547,151 @@ async def post_reply(request: Request) -> JSONResponse:
         "event_id": event_id, "content": content,
     })
     return JSONResponse({"room_id": parent.room_id, "event_id": event_id})
+
+
+async def _own_actor_ids(request: Request, user: str) -> set[str]:
+    base = request.app.state.config.bridge.public_base_url
+    return {actor_url(base, r.username) for r in await request.app.state.repository.list_local_actors_by_matrix_id(user)}
+
+
+def _sent_as(request: Request, user: str, event: dict[str, Any]) -> str | None:
+    """"user" for the user's own event, "bridge" for a reply the bot sent
+    for them (their MSC4144 profile on it), else None."""
+    if event.get("sender") == user:
+        return "user"
+    profile = (event.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    if is_own_bot(event.get("sender"), request.app.state.config) and isinstance(profile, dict) and profile.get("id") == user:
+        return "bridge"
+    return None
+
+
+async def _own_post(request: Request, user: str, body: dict[str, Any]) -> tuple[FederatedEvent, dict[str, Any], str]:
+    """The user's post the request names, its Matrix event and who sent it."""
+    repository = request.app.state.repository
+    if body.get("uri") is not None:
+        federated = await repository.get_federated_event_by_ap_object(_uri(body))
+    else:
+        room_id, event_id = body.get("room_id"), body.get("event_id")
+        if not isinstance(room_id, str) or not isinstance(event_id, str) or not event_id.startswith("$"):
+            raise HTTPException(400, "Name the post by uri, or by room_id and event_id.")
+        federated = await repository.get_federated_event_by_matrix_event(event_id)
+        if federated is not None and federated.room_id != room_id:
+            federated = None
+    if federated is None or federated.author_actor_id not in await _own_actor_ids(request, user):
+        raise HTTPException(404, "That isn't one of your posts.")
+    try:
+        event = await request.app.state.synapse.get_event(federated.room_id, federated.event_id, as_user_id=_bot(request.app.state.config))
+    except SynapseError as exc:
+        raise HTTPException(404, "That post is gone from Matrix.") from exc
+    by = _sent_as(request, user, event)
+    if by is None:
+        raise HTTPException(403, "That post can't be changed from here.")
+    return federated, event, by
+
+
+async def _current_content(request: Request, federated: FederatedEvent, event: dict[str, Any]) -> dict[str, Any]:
+    """The post's content as it stands: its latest edit's, if any."""
+    content = event.get("content") or {}
+    try:
+        edits = await request.app.state.synapse.get_relations(
+            federated.room_id, federated.event_id, rel_type="m.replace", as_user_id=_bot(request.app.state.config)
+        )
+    except (SynapseError, httpx.HTTPError):
+        edits = []
+    edits = [e for e in edits if e.get("sender") == event.get("sender") and isinstance((e.get("content") or {}).get("m.new_content"), dict)]
+    if edits:
+        latest = max(edits, key=lambda e: e.get("origin_server_ts") or 0)
+        content = latest["content"]["m.new_content"]
+    return content
+
+
+@router.post("/widget/api/post/own")
+async def post_own(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    federated, event, by = await _own_post(request, user, await _json(request))
+    content = await _current_content(request, federated, event)
+    media = {k: content[k] for k in ("msgtype", "url", "info", "filename") if k in content} if content.get("msgtype") in _MEDIA_MSGTYPES else None
+    text = content.get("body") if isinstance(content.get("body"), str) else ""
+    if media and not (isinstance(content.get("filename"), str) and content["filename"] != text):
+        text = ""  # no caption: the body is the file's name
+    # A quote or repost record (MSC4501) is edited from an MSC4501 client;
+    # the words of a plain message or a reply, here.
+    editable = content.get("msgtype") in ("m.text", "m.notice", *_MEDIA_MSGTYPES) and not any(
+        k.startswith("org.matrix.msc4501.") for k in (event.get("content") or {})
+    )
+    out: dict[str, Any] = {
+        "room_id": federated.room_id, "event_id": federated.event_id, "by": by, "body": text,
+        "media": media, "editable": editable,
+    }
+    if text and content.get("format") == "org.matrix.custom.html" and isinstance(content.get("formatted_body"), str):
+        out["formatted_body"] = content["formatted_body"]
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+def _bridge_sent(by: str) -> None:
+    if by != "bridge":
+        raise HTTPException(409, "You sent this one yourself: change it in Matrix.")
+
+
+@router.post("/widget/api/post/edit")
+async def post_edit(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    body = await _json(request)
+    federated, event, by = await _own_post(request, user, body)
+    _bridge_sent(by)
+    if isinstance(body.get("content"), dict) and isinstance(body["content"].get("media"), dict):
+        raise HTTPException(400, "An edit can't change the attachment.")
+    current = await _current_content(request, federated, event)
+    words = (body.get("content") or {}).get("body") if isinstance(body.get("content"), dict) else None
+    edited = _reply_content(body) if isinstance(words, str) and words.strip() else None
+    if current.get("msgtype") in _MEDIA_MSGTYPES:
+        new_content: dict[str, Any] = {k: current[k] for k in ("msgtype", "url", "info", "filename") if k in current}
+        new_content.setdefault("filename", "attachment")
+        new_content["body"] = edited["body"] if edited else new_content["filename"]
+        for key in ("format", "formatted_body"):
+            if edited and key in edited:
+                new_content[key] = edited[key]
+        new_content["m.mentions"] = (edited or {}).get("m.mentions", {})
+    elif edited is None:
+        raise HTTPException(400, "Write something first.")
+    else:
+        new_content = edited
+    profile = (event.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    if isinstance(profile, dict):
+        new_content[PER_MESSAGE_PROFILE_FIELD] = profile
+    fallback: dict[str, Any] = {k: v for k, v in new_content.items() if k != "m.mentions"}
+    fallback["body"] = "* " + new_content["body"]
+    if "formatted_body" in new_content:
+        fallback["formatted_body"] = "* " + new_content["formatted_body"]
+    fallback["m.new_content"] = new_content
+    fallback["m.relates_to"] = {"rel_type": "m.replace", "event_id": federated.event_id}
+    fallback["m.mentions"] = new_content.get("m.mentions", {})
+    try:
+        edit_id = await request.app.state.synapse.send_message_event(federated.room_id, fallback, as_user_id=_bot(request.app.state.config))
+    except (SynapseError, httpx.HTTPError) as exc:
+        raise HTTPException(502, "Couldn't edit the reply in Matrix.") from exc
+    await maybe_federate_edit(request, {
+        "type": "m.room.message", "sender": user, "room_id": federated.room_id,
+        "event_id": edit_id, "content": fallback,
+    }, carried_by_bot=True)
+    return JSONResponse({"room_id": federated.room_id, "event_id": edit_id})
+
+
+@router.post("/widget/api/post/delete")
+async def post_delete(request: Request) -> JSONResponse:
+    user = _session_user(request)
+    federated, _event, by = await _own_post(request, user, await _json(request))
+    _bridge_sent(by)
+    repository = request.app.state.repository
+    # The fediverse first: the bot's redaction, coming back from the
+    # homeserver, would otherwise be what tells it.
+    await maybe_federate_delete(request, {
+        "type": "m.room.redaction", "sender": user, "room_id": federated.room_id,
+        "redacts": federated.event_id, "content": {"redacts": federated.event_id},
+    })
+    try:
+        redaction = await request.app.state.synapse.redact_event(federated.room_id, federated.event_id, as_user_id=_bot(request.app.state.config))
+    except (SynapseError, httpx.HTTPError) as exc:
+        raise HTTPException(502, "Deleted on the fediverse, but couldn't remove it from Matrix.") from exc
+    await repository.mark_matrix_event_processed(redaction)
+    return JSONResponse({"ok": True})

@@ -1291,6 +1291,91 @@ PAGE = Page(build_page(r"""<!doctype html>
       },
     }).open();
   }
+  // The user's own posts: Edit and Delete. Through the bridge, a post the
+  // user sent in Matrix is changed by their client through the widget API;
+  // a reply the bridge sent for them (post/reply), by the bridge. As their
+  // own account, on its instance.
+  function ownOnNetwork(post, login) {
+    const handle = (post.author.handle || "").toLowerCase(), own = (login.handle || "").toLowerCase();
+    return !!own && (handle === own + "@" + login.domain.toLowerCase() || (post.local_domain === login.domain && handle === own));
+  }
+  function ownMenu(post, onChange) {
+    const login = actingRemote();
+    const mine = post.mine || {};
+    if (login ? !ownOnNetwork(post, login) : !(actingViaBridge() && mine.own)) return null;
+    return moreMenu([
+      { label: "Edit", run: () => (login ? editOnNetwork(login, post, onChange) : editOwn(post, onChange)) },
+      { label: "Delete", danger: true, confirm: { title: "Delete this post?", text: "It's taken down on the fediverse and in Matrix.", button: "Delete", danger: true },
+        run: () => (login ? deleteOnNetwork(login, post, onChange) : deleteOwn(post, onChange)).catch((e) => toast(e.message, false)) },
+    ], "Your post");
+  }
+  function ownAsked(post) {
+    return api("/widget/api/post/own", { method: "POST", body: { uri: post.uri } });
+  }
+  async function editOwn(post, onChange) {
+    let own;
+    try { own = await ownAsked(post); } catch (e) { toast(e.message, false); return; }
+    if (!own.editable) { toast("Edit this one in your Matrix client.", false); return; }
+    composerModal({
+      title: "Edit your post", placeholder: own.media ? "Caption (optional)" : "Write something…", rows: 4,
+      initial: own.body, packs: myPacks(), sendLabel: () => "Save",
+      onSend: async (composed) => {
+        if (!own.media && !composed.body) throw new Error("Write something first.");
+        if (own.by === "user") {
+          await askPostCaps();
+          if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to edit it.");
+          sent(await widgetHost.sendEvent(own.room_id, "m.room.message", editContent(composed, own.event_id, own.media)));
+        } else {
+          await patiently(() => api("/widget/api/post/edit", { method: "POST", body: { uri: post.uri, content: composed } }));
+        }
+        post.content_html = composed.format ? composed.formatted_body : textHtml(composed.body);
+        toast("Edited. The fediverse sees it in a moment.", true);
+        onChange();
+      },
+    }).open();
+  }
+  async function deleteOwn(post, onChange) {
+    const own = await ownAsked(post);
+    if (own.by === "user") {
+      await askPostCaps();
+      if (!canSend("m.room.redaction")) throw new Error("Your Matrix client didn't allow this widget to delete it.");
+      sent(await widgetHost.redact(own.room_id, own.event_id));
+    } else {
+      await patiently(() => api("/widget/api/post/delete", { method: "POST", body: { uri: post.uri } }));
+    }
+    post.deleted = true;
+    toast("Deleted.", true);
+    onChange();
+  }
+  async function editOnNetwork(login, post, onChange) {
+    let found, source, status;
+    try {
+      found = await remoteStatus(login, post);
+      [source, status] = await Promise.all([onInstance.source(login, found.id), onInstance.status(login, found.id)]);
+    } catch (e) { toast(e.message, false); return; }
+    const media = (status.media_attachments || []).map((m) => m.id).filter((id) => typeof id === "string");
+    composerModal({
+      title: "Edit your post", placeholder: "Write something…", rows: 4, initial: typeof source.text === "string" ? source.text : "",
+      footer: el("span", { class: "muted small", text: "As " + (login.handle || "you") + " on " + login.domain }),
+      sendLabel: () => "Save",
+      onSend: async (composed) => {
+        if (!composed.body && !media.length) throw new Error("Write something first.");
+        const fresh = await onInstance.edit(login, found.id, { status: composed.body, spoiler_text: source.spoiler_text || "", sensitive: !!status.sensitive, media_ids: media });
+        const shown = directStatus(fresh, login.domain);
+        if (shown) post.content_html = shown.content_html;
+        toast("Edited.", true);
+        onChange();
+      },
+    }).open();
+  }
+  async function deleteOnNetwork(login, post, onChange) {
+    const found = await remoteStatus(login, post);
+    await onInstance.remove(login, found.id);
+    post.deleted = true;
+    toast("Deleted on " + login.domain + ".", true);
+    onChange();
+  }
+
   function cantReply(post, onChange, why, text) {
     choiceModal("You can't reply to this post", why + " You can still quote it to your own followers.", [
       { label: "Cancel" },
@@ -1333,6 +1418,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
   }
   function renderPostCard(post, onChange, opts) {
+    if (post.deleted) return el("div", { class: "post-card post-gone muted", text: "You deleted this post." });
     if (!ctx) drawnEarly.push(onChange);
     if (post.lookup) {
       const lookup = post.lookup;
@@ -1361,7 +1447,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       reactions: post.reactions,
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
-      actions: buttonsFor(post, onChange).concat([post.already_imported && !outsider && !bridge.absent
+      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange), post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
           ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))

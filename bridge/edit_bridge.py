@@ -62,6 +62,7 @@ from bridge.msc4501_records import (
     msc4501_render_content,
 )
 from bridge.note_mirroring import (
+    PER_MESSAGE_PROFILE_FIELD,
     SOCIAL_RELATES_TO_FIELD,
     build_repost_note_content,
     build_sibling_note,
@@ -79,10 +80,27 @@ def _ts_to_iso(origin_server_ts: int | None) -> str:
     return datetime.fromtimestamp((origin_server_ts or 0) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def maybe_federate_edit(request: Request, event: dict) -> bool:
+def _sent_by(original: dict | None, sender: str, config, carried_by_bot: bool) -> bool:
+    """Whether ``original`` is ``sender``'s: sent by them, or, for an edit
+    the widget asked for (``carried_by_bot``), a reply the bot sent for
+    them with their MSC4144 profile (``bridge.widget_actions``)."""
+    if original is None:
+        return False
+    if original.get("sender") == sender:
+        return True
+    if not carried_by_bot or not is_own_bot(original.get("sender"), config):
+        return False
+    profile = (original.get("content") or {}).get(PER_MESSAGE_PROFILE_FIELD)
+    return isinstance(profile, dict) and profile.get("id") == sender
+
+
+async def maybe_federate_edit(request: Request, event: dict, *, carried_by_bot: bool = False) -> bool:
     """Returns True if this event was an ``m.replace`` edit (ALWAYS handled,
     even when nothing federates -- see module docstring for why an edit
-    event must never fall through to the fresh-post/reply paths)."""
+    event must never fall through to the fresh-post/reply paths).
+
+    ``carried_by_bot``: the widget's edit of a reply the bot sent for
+    ``event``'s sender (never set for an event from the homeserver)."""
     if event.get("type") != "m.room.message":
         return False
     content = event.get("content") or {}
@@ -148,7 +166,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
     if not isinstance(record_relation, dict):
         record_relation = None
     record = classify_msc4501_record(new_content, record_relation)
-    if record.kind != RECORD_NONE and (record_event is None or record_event.get("sender") != sender):
+    if record.kind != RECORD_NONE and not _sent_by(record_event, sender, config, carried_by_bot):
         return True  # only the record's own sender edits it (Matrix ignores anyone else's edit)
     if record.kind == RECORD_PLAIN:
         return True  # a boost has no words of its own to edit
@@ -237,7 +255,7 @@ async def maybe_federate_edit(request: Request, event: dict) -> bool:
         )
     except SynapseError:
         original_event = None
-    if original_event is not None and original_event.get("sender") != sender:
+    if original_event is not None and not _sent_by(original_event, sender, config, carried_by_bot):
         # Matrix ignores an edit of someone else's message, so this never
         # federates either: e.g. the owner "editing" an allowed poster's post.
         return True

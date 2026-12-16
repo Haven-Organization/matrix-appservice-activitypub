@@ -146,7 +146,7 @@ _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
     # The posts' buttons, as reacting and replying in Matrix: a grant for
     # the user or their homeserver (never a room's, see _tier). Repost and
     # quote check for a Profile Room themselves (post/prepare).
-    "post/mine", "post/prepare", "post/react", "post/reply",
+    "post/mine", "post/prepare", "post/react", "post/reply", "post/own", "post/edit", "post/delete",
 ))
 
 
