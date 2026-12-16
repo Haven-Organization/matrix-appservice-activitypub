@@ -647,8 +647,30 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
   // Acting through the bridge, as one of the user's identities (minted as a
-  // shadow one for a reply or like if they have none).
-  function actingViaBridge() { return !!(ctx && sessionId && !outsider && !bridge.absent); }
+  // shadow one for a reply or like if they have none), unless the user
+  // picked their own fediverse account to act as (actingRemote).
+  function bridgeUsable() { return !!(ctx && sessionId && !outsider && !bridge.absent); }
+  function actingViaBridge() { return bridgeUsable() && !actingRemote(); }
+  // Who the post buttons act as, kept in this browser by Matrix user
+  // (separate from the bridge's own primary identity): "bridge", or the
+  // domain of an account signed in here that may post. Unset: the bridge
+  // where it can, else the first such account.
+  const ACTING_KEY = "fediverse-bridge-acting-as";
+  function actingChoice() { return recall(ACTING_KEY)[(ctx && ctx.matrix_user_id) || ""] || ""; }
+  function setActing(choice) {
+    const all = recall(ACTING_KEY);
+    all[(ctx && ctx.matrix_user_id) || ""] = choice;
+    remember(ACTING_KEY, all);
+  }
+  // {domain, token, handle}: the user's own account, acting through its
+  // instance; null for the bridge (or nobody).
+  function actingRemote() {
+    const accounts = browserLogins.posting();
+    if (!accounts.length) return null;
+    const choice = actingChoice();
+    if (choice === "bridge" && bridgeUsable()) return null;
+    return accounts.find((a) => a.domain === choice) || (bridgeUsable() ? null : accounts[0]);
+  }
   let postCapsAsked = null;
   function askPostCaps() {
     if (!postCapsAsked) postCapsAsked = widgetHost.request(postCapabilities(ctx.matrix_user_id)).catch(() => widgetHost.approved);
@@ -660,9 +682,33 @@ PAGE = Page(build_page(r"""<!doctype html>
     return packsLoaded;
   }
   function needSignIn(what) {
-    const choices = [{ label: "OK", primary: !bridge.offer }];
-    if (bridge.offer) choices.unshift({ label: "Sign In", primary: true, run: () => signInToBridge("Fediverse") });
-    choiceModal("Sign in to " + what, "To " + what + ", sign in to a Fediverse bridge with a fediverse identity.", choices);
+    const choices = [{ label: "Cancel" }, { label: "Use my fediverse account", primary: !bridge.offer, run: () => signInToPost() }];
+    if (bridge.offer) choices.push({ label: "Sign In to the Bridge", primary: true, run: () => signInToBridge("Fediverse") });
+    choiceModal("Sign in to " + what, "To " + what + ", sign in to a Fediverse bridge, or with your own fediverse account (Mastodon, Pleroma, Akkoma or GoToSocial), which then acts for you from this browser.", choices);
+  }
+  // A sign-in to the user's own instance that may post, made the account
+  // the buttons act as. The token stays in this browser.
+  async function signInToPost(domain, then) {
+    if (!domain) {
+      domain = normalizeDomain(await askText("Your fediverse account", "Instance", "The instance your account is on, like mastodon.example. You'll be asked there to let this page post for you."));
+      if (!domain) return;
+    }
+    if (!isDomain(domain)) { toast("That isn't an instance.", false); return; }
+    try {
+      const family = await familyOf(domain, bridgeSoftware);
+      if (family !== "mastodon") throw new Error(family === "misskey" ? "Posting from Misskey-family instances isn't supported yet." : "Sign-in isn't available for " + domain + ".");
+      // Without a session the bridge can't take the code: it's pasted here.
+      await browserLogins.withOAuth(domain, family,
+        sessionId ? () => api("/widget/api/direct_login/start", { method: "POST" }).then((d) => d.state) : null,
+        (state) => api("/widget/api/direct_login/code?state=" + encodeURIComponent(state)),
+        (url) => window.open(url, "fediverse-bridge-login", "width=500,height=700"), true);
+      setActing(domain);
+      remoteFound.clear();
+      toast("Signed in. The buttons now act as your " + domain + " account.", true);
+      if (then) then(); else render();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    }
   }
   // Without the bridge (signed out, or only signed in to instances), what
   // can still be done is in Matrix, through the client: reposts and quotes
@@ -738,6 +784,88 @@ PAGE = Page(build_page(r"""<!doctype html>
     return ownProfileFound;
   }
 
+  // Acting as the user's own fediverse account (actingRemote).
+
+  // The post as the account's instance has it (its id there, and what the
+  // account did to it), by post uri.
+  const remoteFound = new Map();
+  async function remoteStatus(login, post) {
+    const key = login.domain + " " + post.uri;
+    if (remoteFound.has(key)) return remoteFound.get(key);
+    const status = await onInstance.find(login, post);
+    if (!status) throw new Error("Can't reach this post from " + login.domain + ".");
+    const found = { id: status.id, favourited: !!status.favourited, reblogged: !!status.reblogged };
+    remoteFound.set(key, found);
+    if (remoteFound.size > 500) remoteFound.delete(remoteFound.keys().next().value);
+    return found;
+  }
+  // What the account did to a post, as far as the page knows without
+  // asking: a copy loaded from its own instance says.
+  function remoteMine(post, login) {
+    const v = post.viewer && post.viewer.domain === login.domain ? post.viewer : remoteFound.get(login.domain + " " + post.uri);
+    const local = matrixRepostOf(post.uri);
+    const repost = v && v.reblogged ? { network: true } : null;
+    return {
+      like: v && v.favourited ? { network: true } : null,
+      repost: repost || local ? Object.assign({}, repost, local) : null,
+      reactions: [],
+    };
+  }
+  // Where a repost or quote goes when acting as one's own account: the
+  // network, Matrix (as a card, see linkCardContent) or both. Asked each
+  // time unless the user said not to (kept in this browser, changed in
+  // Settings). Only the network outside a Matrix client.
+  const SHARE_TARGET_KEY = "fediverse-bridge-share-target";
+  function shareTarget() { return recall(SHARE_TARGET_KEY)[(ctx && ctx.matrix_user_id) || ""] || ""; }
+  function setShareTarget(value) {
+    const all = recall(SHARE_TARGET_KEY);
+    if (value) all[(ctx && ctx.matrix_user_id) || ""] = value; else delete all[(ctx && ctx.matrix_user_id) || ""];
+    remember(SHARE_TARGET_KEY, all);
+  }
+  const SHARE_TARGETS = { matrix: { matrix: true }, network: { network: true }, both: { matrix: true, network: true } };
+  function askShareTarget(verb, login) {
+    if (!inMatrixOnly()) return Promise.resolve(SHARE_TARGETS.network);
+    const kept = SHARE_TARGETS[shareTarget()];
+    if (kept) return Promise.resolve(kept);
+    return new Promise((resolve) => {
+      let remembered = false, answer = null;
+      const body = modalBody(verb + " where?");
+      body.appendChild(el("div", { class: "sub", text: "On the fediverse as " + (login.handle || "your account") + " on " + login.domain + ", in Matrix as a card in your rooms, or both." }));
+      body.appendChild(checkRow("Don't ask again (change it in Settings)", false, (on) => { remembered = on; }));
+      const pick = (value) => () => {
+        answer = value;
+        if (remembered) setShareTarget(value);
+        closeModal();
+      };
+      body.appendChild(modalActions([
+        plainButton("Matrix", pick("matrix")),
+        plainButton(login.domain, pick("network")),
+        primaryButton("Both", pick("both")),
+      ]));
+      openModal(body, () => resolve(answer ? SHARE_TARGETS[answer] : null));
+    });
+  }
+  // The composer's file, put on the account's instance: its media ids.
+  async function remoteMedia(login, composed) {
+    return composed.file ? [await onInstance.upload(login, composed.file)] : [];
+  }
+  // A note ahead of a reply on the account's instance: its content warning
+  // and who sees it (Mastodon's visibility), as its composer offers.
+  function remoteReplyOptions() {
+    const cw = el("input", { type: "text", placeholder: "Content warning (optional)", maxlength: "500", "aria-label": "Content warning" });
+    let visibility = "public";
+    const pick = dropdown([
+      { value: "public", label: "Public" },
+      { value: "unlisted", label: "Quiet public" },
+      { value: "private", label: "Followers only" },
+      { value: "direct", label: "Mentioned people only" },
+    ], visibility, (v) => { visibility = v; }, "Who can see it");
+    return {
+      node: el("div", { class: "row remote-reply-options" }, [cw, pick]),
+      fields: () => Object.assign({ visibility: visibility }, cw.value.trim() ? { spoiler_text: cw.value.trim(), sensitive: true } : {}),
+    };
+  }
+
   function sent(r) {
     const problem = widgetError(r);
     if (problem) throw new Error(problem);
@@ -772,6 +900,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A like (👍) or reaction: in Matrix when the post is in a room the user
   // is in, otherwise straight over federation. Again: undone.
   async function react(post, btn, onChange, key, shortcode) {
+    const login = actingRemote();
+    if (login) { remoteLike(login, post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("like posts"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
     const isLike = key === LIKE_KEY;
@@ -805,6 +935,30 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
 
+  // A like as the user's own account: a favourite on its instance.
+  async function remoteLike(login, post, btn, onChange) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    postActionBusy(btn, true);
+    try {
+      const found = await remoteStatus(login, post);
+      const undo = !!mine.like;
+      // Already liked there (a copy from elsewhere didn't say): now shown.
+      if (!undo && found.favourited) mine.like = { network: true };
+      else {
+        await onInstance.favourite(login, found.id, undo);
+        found.favourited = !undo;
+        mine.like = undo ? null : { network: true };
+        bump(post, "favourites", undo ? -1 : 1);
+      }
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
   function needProfileToRepost(post, onChange) {
     const p = known().profile || {};
     const choices = [{ label: "Quote Post", run: () => openQuote(post, onChange) }];
@@ -823,6 +977,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A repost: a record of the post in the user's Profile Room (and a 🔁 on
   // it where they can react), which the bridge sends out as a boost.
   async function repost(post, btn, onChange) {
+    const login = actingRemote();
+    if (login) { remoteRepost(login, post, btn, onChange); return; }
     if (inMatrixOnly()) { matrixRepost(post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("repost"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
@@ -853,6 +1009,85 @@ PAGE = Page(build_page(r"""<!doctype html>
     } finally {
       postActionBusy(btn, false);
     }
+  }
+
+  // A repost as the user's own account: a boost from its instance, a card
+  // in Matrix (see matrixRepost), or both, as askShareTarget says. Again:
+  // all of it is undone.
+  async function remoteRepost(login, post, btn, onChange) {
+    const mine = post.mine || (post.mine = remoteMine(post, login));
+    if (mine.repost) {
+      postActionBusy(btn, true);
+      try {
+        await askPostCaps();
+        if (mine.repost.network) {
+          const found = await remoteStatus(login, post);
+          await onInstance.reblog(login, found.id, true);
+          found.reblogged = false;
+        }
+        if (mine.repost.events) { await redactAll(mine.repost.events); keepMatrixRepost(post.uri, null); }
+        mine.repost = null;
+        bump(post, "reblogs", -1);
+        acted(post);
+        onChange();
+      } catch (e) {
+        toast(e.message || String(e), false);
+      } finally {
+        postActionBusy(btn, false);
+      }
+      return;
+    }
+    const where = await askShareTarget("Repost", login);
+    if (!where) return;
+    postActionBusy(btn, true);
+    try {
+      let room = null;
+      if (where.matrix) {
+        room = await matrixRepostRoom();
+        if (!room) { needProfileToRepost(post, onChange); return; }
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+      }
+      const done = {};
+      if (where.network) {
+        const found = await remoteStatus(login, post);
+        if (!found.reblogged) await onInstance.reblog(login, found.id, false);
+        found.reblogged = true;
+        done.network = true;
+      }
+      if (room) {
+        done.events = [{ room_id: room.room_id, event_id: sent(await widgetHost.sendEvent(room.room_id, "m.room.message", linkCardContent({ body: "" }, externalPost(post)))) }];
+        keepMatrixRepost(post.uri, done.events);
+      }
+      mine.repost = done;
+      bump(post, "reblogs", 1);
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
+  // A quote as the user's own account, on its instance: Mastodon's
+  // quoted_status_id (4.5 and later) and Pleroma's quote_id. An instance
+  // that took neither gets the post's link added, so it still says which.
+  async function remoteQuote(login, post, composed) {
+    const found = await remoteStatus(login, post);
+    const fields = { status: composed.body, quoted_status_id: found.id, quote_id: found.id, media_ids: await remoteMedia(login, composed) };
+    const link = post.url || post.uri;
+    let status;
+    try {
+      status = await onInstance.post(login, fields);
+    } catch (e) {
+      // One that refuses the quote itself (its author's quote policy).
+      if (e.status !== 422) throw e;
+      return onInstance.post(login, { status: (composed.body ? composed.body + "\n\n" : "") + link, media_ids: fields.media_ids });
+    }
+    if (!status.quote && !obj(status.pleroma).quote && !obj(status.pleroma).quote_id) {
+      await onInstance.edit(login, status.id, { status: (composed.body ? composed.body + "\n\n" : "") + link, media_ids: fields.media_ids }).catch(() => {});
+    }
+    return status;
   }
 
   // A repost without the bridge: a card in the user's profile room.
@@ -887,7 +1122,12 @@ PAGE = Page(build_page(r"""<!doctype html>
   // it's a plain repost there.
   async function openQuote(post, onChange, initial) {
     const viaBridge = actingViaBridge();
-    if (!viaBridge && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    const login = actingRemote();
+    if (!viaBridge && !login && !inMatrixOnly()) { needSignIn("quote posts"); return; }
+    // As the user's own account: on its instance, in Matrix, or both.
+    const where = login ? await askShareTarget("Quote", login) : { matrix: true };
+    if (!where) return;
+    if (!where.matrix) { openNetworkQuote(login, post, onChange, initial); return; }
     await askPostCaps();
     const me = ctx.matrix_user_id;
     const profileRoom = viaBridge ? ctx.profile_room : ((await myMatrixProfile()) || {}).room_id;
@@ -920,12 +1160,23 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!target) throw new Error("Choose a room to post to.");
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+        // On the network first: if that fails, nothing went to Matrix.
+        if (where.network) {
+          if (saysSomething(composed)) await remoteQuote(login, post, composed);
+          else if (!(mine.repost && mine.repost.network)) {
+            const found = await remoteStatus(login, post);
+            if (!found.reblogged) await onInstance.reblog(login, found.id, false);
+            found.reblogged = true;
+          }
+        }
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
-          if (!saysSomething(composed) && !mine.repost) {
-            mine.repost = { events: [{ room_id: target.room_id, event_id: id }] };
+          if (!saysSomething(composed) && !(mine.repost && mine.repost.events)) {
+            const had = !!mine.repost;
+            mine.repost = Object.assign({}, mine.repost, { events: [{ room_id: target.room_id, event_id: id }] }, where.network ? { network: true } : {});
             keepMatrixRepost(post.uri, mine.repost.events);
-            bump(post, "reblogs", 1);
+            if (!had) bump(post, "reblogs", 1);
+            acted(post);
           }
           toast(saysSomething(composed) ? "Quoted." : "Reposted.", true);
           onChange();
@@ -947,12 +1198,61 @@ PAGE = Page(build_page(r"""<!doctype html>
     composer.open();
   }
 
+  // A quote on the account's instance only: no room to pick.
+  function openNetworkQuote(login, post, onChange, initial) {
+    composerModal({
+      title: "Quote post", placeholder: "Add your comment\u2026", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
+      footer: el("span", { class: "muted small", text: "As " + (login.handle || "you") + " on " + login.domain }),
+      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", attach: () => null,
+      onSend: async (composed) => {
+        const mine = post.mine || (post.mine = remoteMine(post, login));
+        if (saysSomething(composed)) {
+          await remoteQuote(login, post, composed);
+          toast("Quoted.", true);
+        } else {
+          const found = await remoteStatus(login, post);
+          if (!found.reblogged) await onInstance.reblog(login, found.id, false);
+          found.reblogged = true;
+          if (!mine.repost) bump(post, "reblogs", 1);
+          mine.repost = Object.assign({}, mine.repost, { network: true });
+          acted(post);
+          toast("Reposted.", true);
+        }
+        onChange();
+      },
+    }).open();
+  }
+
+  // A reply as the user's own account, on its instance only, with its
+  // content warning and who may see it.
+  function openNetworkReply(login, post, onChange) {
+    const options = remoteReplyOptions();
+    // Their handle as the account's instance writes it: without its own domain.
+    const full = post.author.handle || "", ownSuffix = "@" + login.domain;
+    const handle = full.endsWith(ownSuffix) ? full.slice(0, -ownSuffix.length) : full;
+    composerModal({
+      title: "Reply to " + (post.author.display_name || post.author.handle), placeholder: "Write a reply\u2026", rows: 4,
+      preview: previewOf(post), previewFirst: true, extra: options.node, initial: handle ? handle + " " : "",
+      footer: el("span", { class: "muted small", text: "As " + (login.handle || "you") + " on " + login.domain }),
+      sendLabel: () => "Reply", attach: () => null,
+      onSend: async (composed) => {
+        const found = await remoteStatus(login, post);
+        await onInstance.post(login, Object.assign({ status: composed.body, in_reply_to_id: found.id, media_ids: await remoteMedia(login, composed) }, options.fields()));
+        bump(post, "replies", 1);
+        toast("Replied.", true);
+        onChange();
+      },
+    }).open();
+  }
+
   // A reply: sent by the user in the post's thread when they are in its
   // room, otherwise by the bridge for them (with their name and picture).
   // With a Profile Room, optionally also cross-posted there (Haven's
   // crossPostReplies), only once the reply itself has gone out.
   const CROSS_POST_KEY = "fediverse-bridge-cross-post-replies";
   function openReply(post, onChange) {
+    const login = actingRemote();
+    if (login) { openNetworkReply(login, post, onChange); return; }
     if (!actingViaBridge()) { needSignIn("reply"); return; }
     askPostCaps();
     let crossPost = !!recall(CROSS_POST_KEY).on;
@@ -1000,6 +1300,11 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function buttonsFor(post, onChange) {
     wantMine(post, onChange);
+    const login = actingRemote();
+    if (post.mine === undefined && login) {
+      const act = myActs.get(post.uri);
+      post.mine = act && performance.now() - act.at < 120000 ? Object.assign({}, act.mine) : remoteMine(post, login);
+    }
     if (post.mine === undefined && inMatrixOnly()) post.mine = { like: null, repost: matrixRepostOf(post.uri), reactions: [] };
     const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
     const mine = post.mine || {};
@@ -1128,7 +1433,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (!family) return { supported: false, needs_login: false, posts: [], next_max_id: "" };
     const token = browserLogins.token(domain);
     try {
-      const page = await direct.timeline(domain, family, scope === "local", cursor, token, timeout);
+      const page = await direct.timeline(domain, family, scope === "home" ? "home" : scope === "local", cursor, token, timeout);
       lookUpInMatrix(page.posts);
       return { supported: true, needs_login: false, posts: page.posts, next_max_id: page.next };
     } catch (e) {
@@ -1138,6 +1443,11 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
   async function loadTimeline(domain, scope, cursor) {
+    // Whom the account signed in here follows: only the instance has it.
+    if (scope === "home") {
+      if (!browserLogins.token(domain)) return { supported: true, needs_login: true, posts: [], next_max_id: "" };
+      return directTimeline(domain, scope, cursor);
+    }
     let failure = null;
     if ((await directDomains([domain])).length) {
       try { return await directTimeline(domain, scope, cursor); } catch (e) { failure = e; /* the bridge may do better */ }
@@ -1474,14 +1784,18 @@ PAGE = Page(build_page(r"""<!doctype html>
     app.appendChild(el("div", { class: "row" }, browseRow));
     if (state.mode === "instance") {
       app.appendChild(el("div", { class: "sub small" }, [
-        "Browsing " + state.domain + " (" + state.scope + "). ",
+        "Browsing " + state.domain + " (" + (state.scope === "home" ? "who you follow" : state.scope) + "). ",
         el("button", { class: "link-btn", type: "button", text: "Back to All Instances", onclick: () => switchToDomain("") }),
       ]));
     }
+    // Following: the home feed of the account signed in to it from here.
+    const ownFeed = state.mode === "instance" && !!browserLogins.token(state.domain);
+    if (state.scope === "home" && !ownFeed) state.scope = "federated";
     app.appendChild(lineTabs([
+      ownFeed ? { label: "Following", active: state.scope === "home", onclick: () => setScope("home") } : null,
       { label: "Local", active: state.scope === "local", onclick: () => setScope("local") },
       { label: "Federated", active: state.scope === "federated", onclick: () => setScope("federated") },
-    ]));
+    ].filter(Boolean)));
 
     const feed = el("div", { class: "feed" });
     app.appendChild(feed);
@@ -2151,6 +2465,7 @@ PAGE = Page(build_page(r"""<!doctype html>
             el("div", { class: "name", text: domain }),
             el("div", { class: "handle", text: (l.handle ? l.handle + " · " : "") + "in this browser" }),
           ]),
+          l.write ? null : small(plainButton("Allow posting", () => signInToPost(domain, loadLogins))),
           small(plainButton("Log out", (e) => { e.currentTarget.disabled = true; browserLogins.signOut(domain).finally(loadLogins); })),
         ])));
         logins.forEach((l) => {
@@ -2264,6 +2579,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // only what's for anyone browsing
+      renderActingCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       renderInstanceLoginsCard(app);
@@ -2275,6 +2591,35 @@ PAGE = Page(build_page(r"""<!doctype html>
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
+  }
+
+  // Settings: who the post buttons act as (actingRemote), and where
+  // reposts and quotes go when that's the user's own account.
+  function renderActingCard(app) {
+    const accounts = browserLogins.posting();
+    const card = el("div", { class: "section" }, [
+      el("h2", { text: "Post as" }),
+      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own fediverse account acts from this browser: its sign-in stays here, and the bridge never sees it." }),
+    ]);
+    const current = actingRemote();
+    if (bridgeUsable() || accounts.length) {
+      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
+        .concat(accounts.map((a) => ({ value: a.domain, label: (a.handle || "My account") + " on " + a.domain })));
+      card.appendChild(el("div", { class: "row" }, [
+        dropdown(options, current ? current.domain : "bridge", (v) => { setActing(v); render(); }, "Post as"),
+      ]));
+    }
+    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add another account" : "Use my fediverse account", () => signInToPost())]));
+    if (current && inMatrixOnly()) {
+      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
+      card.appendChild(el("div", { class: "row" }, [dropdown([
+        { value: "", label: "Ask each time" },
+        { value: "network", label: current.domain + " only" },
+        { value: "matrix", label: "Matrix only" },
+        { value: "both", label: "Both" },
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
+    }
+    app.appendChild(card);
   }
 
   // Settings, without a bridge: the room the Repost button posts to, the
@@ -2354,6 +2699,8 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     renderPreferencesCard(app);
+    renderActingCard(app);
+    if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderSourcesCard(app);
     renderInstanceLoginsCard(app);
     renderRoomRecoveryCard(app);

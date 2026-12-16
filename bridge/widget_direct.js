@@ -28,6 +28,9 @@
   class NeedsLogin extends Error {
     constructor(message, status) { super(message); this.status = status; }
   }
+  class InstanceRefused extends Error {
+    constructor(message, status) { super(message); this.status = status; }
+  }
 
   // {token}: the user's sign-in there, kept in this browser.
   async function askInstance(domain, path, opts) {
@@ -40,14 +43,20 @@
     if (opts.json) headers["Content-Type"] = "application/json";
     try {
       const res = await fetch("https://" + domain + path, {
-        method: opts.json || opts.form ? "POST" : "GET", headers: headers, signal: abort.signal, credentials: "omit", referrerPolicy: "no-referrer",
-        body: opts.json ? JSON.stringify(opts.json) : opts.form ? new URLSearchParams(opts.form) : undefined,
+        method: opts.method || (opts.json || opts.form || opts.multipart ? "POST" : "GET"), headers: headers, signal: abort.signal, credentials: "omit", referrerPolicy: "no-referrer",
+        body: opts.json ? JSON.stringify(opts.json) : opts.form ? new URLSearchParams(opts.form) : opts.multipart || undefined,
       });
+      // Posting: the instance's own reason, as it says it.
+      if (opts.acting && !res.ok) {
+        let said = "";
+        try { said = strOr(obj(await res.json()).error, ""); } catch (e) {}
+        throw new InstanceRefused(said ? domain + ": " + said : domain + " answered " + res.status + ".", res.status);
+      }
       if (res.status === 401 || res.status === 403 || res.status === 422) throw new NeedsLogin(domain + " needs you to be signed in.", res.status);
       if (!res.ok) throw new DirectFailure(domain + " answered " + res.status + ".");
       return await res.json();
     } catch (e) {
-      if (e instanceof NeedsLogin || e instanceof DirectFailure) throw e;
+      if (e instanceof NeedsLogin || e instanceof DirectFailure || e instanceof InstanceRefused) throw e;
       throw new DirectFailure("Couldn't reach " + domain + ".");
     } finally { clearTimeout(timer); }
   }
@@ -142,6 +151,8 @@
         handle: fullAcct(booster, domain), avatar_url: booster.avatar || booster.avatar_static || null,
       } : null,
       instance: hostOf(base.url || base.uri) || domain,
+      // As the signed-in user sees it: what they did to it already.
+      viewer: typeof base.favourited === "boolean" ? { domain: domain, id: base.id, favourited: base.favourited, reblogged: !!base.reblogged } : null,
     };
   }
 
@@ -189,17 +200,19 @@
 
   // Each is given the instance, and the user's sign-in there if any.
   const direct = {
+    // local: true, false, or "home" for whom the signed-in account follows.
     async timeline(domain, family, local, maxId, token, timeout) {
       let raw, posts;
+      const home = local === "home";
       if (family === "misskey") {
         const body = { limit: DIRECT_PAGE };
         if (token) body.i = token;
         if (maxId) body.untilId = maxId;
-        raw = await askInstance(domain, "/api/notes/" + (local ? "local" : "global") + "-timeline", { json: body, timeout: timeout });
+        raw = await askInstance(domain, home ? "/api/notes/timeline" : "/api/notes/" + (local ? "local" : "global") + "-timeline", { json: body, timeout: timeout });
         posts = list(raw).map((n) => directNote(n, domain));
       } else {
-        const q = new URLSearchParams(Object.assign({ local: local ? "true" : "false", limit: DIRECT_PAGE }, maxId ? { max_id: maxId } : {}));
-        raw = await askInstance(domain, "/api/v1/timelines/public?" + q, { token: token, timeout: timeout });
+        const q = new URLSearchParams(Object.assign(home ? { limit: DIRECT_PAGE } : { local: local ? "true" : "false", limit: DIRECT_PAGE }, maxId ? { max_id: maxId } : {}));
+        raw = await askInstance(domain, (home ? "/api/v1/timelines/home?" : "/api/v1/timelines/public?") + q, { token: token, timeout: timeout });
         posts = list(raw).map((s) => directStatus(s, domain));
       }
       if (!Array.isArray(raw)) throw new DirectFailure(domain + " answered something else.");
@@ -266,6 +279,8 @@
   // -- signing in from the page: the token never leaves this browser ------------------
 
   const TOKENS_KEY = "fediverse-bridge-sign-ins", APPS_KEY = "fediverse-bridge-apps";
+  // What a sign-in that may post asks for: everything a client does.
+  const POSTING_SCOPES = "read write";
   // Where an instance sends the user back to: the bridge, which hands the
   // code to the page. Without one, the instance shows the code to copy here.
   const NO_CALLBACK = "urn:ietf:wg:oauth:2.0:oob";
@@ -276,6 +291,8 @@
   const browserLogins = {
     all() { return Object.assign({}, recall(TOKENS_KEY), heldTokens); },
     token(domain) { const l = this.all()[domain]; return l && typeof l.token === "string" ? l.token : null; },
+    // Sign-ins that may post (write scope): [{domain, token, handle}].
+    posting() { return Object.entries(this.all()).filter(([, l]) => l && l.write && typeof l.token === "string").map(([d, l]) => ({ domain: d, token: l.token, handle: l.handle || "" })); },
     keep(domain, login) {
       heldTokens[domain] = login;
       const kept = recall(TOKENS_KEY);
@@ -288,33 +305,45 @@
       delete kept[domain];
       remember(TOKENS_KEY, kept);
     },
-    async app(domain) {
+    // The app registered there for these scopes ("read", or "read write" to
+    // post), one each: an app can't hand out more than it was made with.
+    // pasted: the instance shows the code to copy, instead of sending it to
+    // the bridge (which needs a session there).
+    async app(domain, scopes, pasted) {
+      scopes = scopes || "read";
+      const key = scopes === "read" ? domain : domain + " " + scopes;
       const kept = recall(APPS_KEY);
-      const callback = callbackUrl();
-      if (kept[domain] && kept[domain].callback === callback) return kept[domain];
-      const form = { client_name: "Fediverse Bridge Widget", redirect_uris: callback, scopes: "read" };
+      const callback = pasted ? NO_CALLBACK : callbackUrl();
+      if (kept[key] && kept[key].callback === callback) return kept[key];
+      const form = { client_name: "Fediverse Bridge Widget", redirect_uris: callback, scopes: scopes };
       if (/^https?:$/.test(location.protocol)) form.website = location.origin;
       const made = await askInstance(domain, "/api/v1/apps", { form: form });
       if (typeof made.client_id !== "string" || typeof made.client_secret !== "string") throw new DirectFailure("Sign-in isn't available there.");
-      kept[domain] = { id: made.client_id, secret: made.client_secret, callback: callback };
+      kept[key] = { id: made.client_id, secret: made.client_secret, callback: callback, scopes: scopes };
       remember(APPS_KEY, kept);
-      return kept[domain];
+      return kept[key];
     },
-    async finish(domain, form) {
-      const app = await this.app(domain);
+    async finish(domain, form, scopes, pasted) {
+      scopes = scopes || "read";
+      const app = await this.app(domain, scopes, pasted);
       const answer = await askInstance(domain, "/oauth/token", {
-        form: Object.assign({ client_id: app.id, client_secret: app.secret, redirect_uri: app.callback, scope: "read" }, form),
+        form: Object.assign({ client_id: app.id, client_secret: app.secret, redirect_uri: app.callback, scope: scopes }, form),
       });
       if (typeof answer.access_token !== "string") throw new DirectFailure(domain + " didn't sign you in.");
       let handle = "";
       try { handle = "@" + (await askInstance(domain, "/api/v1/accounts/verify_credentials", { token: answer.access_token })).acct; } catch (e) {}
-      this.keep(domain, { token: answer.access_token, handle: handle });
+      const login = { token: answer.access_token, handle: handle };
+      if (scopes !== "read") Object.assign(login, { write: true, scopes: scopes });
+      this.keep(domain, login);
     },
-    withPassword(domain, username, password) { return this.finish(domain, { grant_type: "password", username: username, password: password }); },
+    withPassword(domain, username, password, write) { return this.finish(domain, { grant_type: "password", username: username, password: password }, write ? POSTING_SCOPES : "read"); },
     // Opens the instance's page, and waits for the user to come back.
     // newState(): a one-time state from the bridge; codeFor(state): the code
-    // the instance sent it there with, once it has.
-    async withOAuth(domain, family, newState, codeFor, open) {
+    // the instance sent it there with, once it has. write: a sign-in that
+    // may post, too.
+    async withOAuth(domain, family, newState, codeFor, open, write) {
+      const scopes = write ? POSTING_SCOPES : "read";
+      if (write && family === "misskey") throw new Error("Posting from Misskey-family instances isn't supported yet.");
       if (family === "misskey") {
         const session = crypto.randomUUID();
         const ask = { name: "Fediverse Bridge Widget", permission: "read:account" };
@@ -331,26 +360,67 @@
         }
         throw new Error("Sign-in wasn't finished.");
       }
-      if (bridge.absent) {
-        const app = await this.app(domain);
-        open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: "read" }));
+      if (bridge.absent || !newState) {
+        const app = await this.app(domain, scopes, true);
+        open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: scopes }));
         const code = await askText("Sign in to " + domain, "Code", "Allow access on " + domain + ", then paste the code it shows here.");
         if (!code) throw new Error("Sign-in wasn't finished.");
-        return this.finish(domain, { grant_type: "authorization_code", code: code.trim() });
+        return this.finish(domain, { grant_type: "authorization_code", code: code.trim() }, scopes, true);
       }
-      const [app, state] = await Promise.all([this.app(domain), newState()]);
-      open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: "read", state: state }));
+      const [app, state] = await Promise.all([this.app(domain, scopes), newState()]);
+      open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: scopes, state: state }));
       for (let i = 0; i < 90; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const answer = await codeFor(state);
         if (answer.error) throw new Error("Sign-in failed or was cancelled.");
-        if (answer.code) return this.finish(domain, { grant_type: "authorization_code", code: answer.code });
+        if (answer.code) return this.finish(domain, { grant_type: "authorization_code", code: answer.code }, scopes);
       }
       throw new Error("Sign-in wasn't finished.");
     },
     async signOut(domain) {
-      const token = this.token(domain), app = recall(APPS_KEY)[domain];
+      const l = this.all()[domain] || {};
+      const token = this.token(domain), app = recall(APPS_KEY)[l.scopes && l.scopes !== "read" ? domain + " " + l.scopes : domain];
       this.drop(domain);
       if (token && app) await askInstance(domain, "/oauth/revoke", { form: { client_id: app.id, client_secret: app.secret, token: token } }).catch(() => {});
     },
+  };
+
+  // Acting as the user's own account: their instance does it.
+
+  // login: {domain, token}. Mastodon's API (Pleroma, Akkoma and
+  // GoToSocial have it too). Errors are the instance's words.
+  const onInstance = {
+    ask(login, path, opts) { return askInstance(login.domain, path, Object.assign({ token: login.token, acting: true, timeout: 30000 }, opts || {})); },
+    // The post as the instance has it, for this account: from it straight,
+    // or looked up (and fetched) by its link. null: it can't be had there.
+    async find(login, post) {
+      if (post.local_domain === login.domain && post.local_id) {
+        try { return await this.ask(login, "/api/v1/statuses/" + encodeURIComponent(post.local_id)); } catch (e) { /* by its link, then */ }
+      }
+      let found = null;
+      try {
+        found = await this.ask(login, "/api/v2/search?" + new URLSearchParams({ q: post.uri, resolve: "true", type: "statuses", limit: "1" }));
+      } catch (e) { return null; }
+      const status = list(obj(found).statuses)[0];
+      return isObject(status) && typeof status.id === "string" ? status : null;
+    },
+    favourite(login, id, undo) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id) + (undo ? "/unfavourite" : "/favourite"), { form: {} }); },
+    reblog(login, id, undo) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id) + (undo ? "/unreblog" : "/reblog"), { form: {} }); },
+    // A file for a post: its media id, once the instance has it ready.
+    async upload(login, file, description) {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      if (description) form.append("description", description);
+      const media = obj(await this.ask(login, "/api/v2/media", { multipart: form, timeout: 120000 }));
+      if (typeof media.id !== "string") throw new Error(login.domain + " didn't take the file.");
+      // A video is ready a little later (202, no url yet).
+      for (let i = 0; !media.url && i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try { if (obj(await this.ask(login, "/api/v1/media/" + encodeURIComponent(media.id))).url) break; } catch (e) { break; }
+      }
+      return media.id;
+    },
+    // fields: Mastodon's POST /api/v1/statuses ones.
+    post(login, fields) { return this.ask(login, "/api/v1/statuses", { json: fields }); },
+    edit(login, id, fields) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id), { json: fields, method: "PUT" }); },
   };

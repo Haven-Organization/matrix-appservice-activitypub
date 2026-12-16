@@ -2199,7 +2199,7 @@
     }), composed);
   }
   // Whether the composer has something of the user's own: words or a file.
-  function saysSomething(composed) { return !!(composed && (composed.body || composed.media)); }
+  function saysSomething(composed) { return !!(composed && (composed.body || composed.media || composed.file)); }
   // The composer's words alone, without its file (composed.media).
   function ownContent(composed) {
     const out = { body: composed.body };
@@ -2475,10 +2475,11 @@
   // preview (node), previewFirst, placeholder, rows, initial (text), extra
   // (a node under the text), footer (node, before the buttons),
   // sendLabel(text, hasFile) (the send button's title), allowEmpty, packs,
-  // attach(file) (uploads a picked file, resolving to its mxc; without it
-  // nothing can be attached), onSend(content) (a promise: resolved closes
-  // the dialog, rejected shows its message)}. content carries the file as
-  // media, see withMedia. Returns {open, suspend, resume}.
+  // attach(file) (uploads a picked file to Matrix, resolving to its mxc,
+  // or to null where it isn't for Matrix; without it nothing can be
+  // attached), onSend(content) (a promise: resolved closes the dialog,
+  // rejected shows its message)}. content carries the file as file, and
+  // once in Matrix as media, see withMedia. Returns {open, suspend, resume}.
   function composerModal(o) {
     const customs = new Map();
     let file = null;
@@ -2544,7 +2545,12 @@
       const composed = composedContent(text.value.trim(), customs);
       const sending = file;
       Promise.resolve().then(async () => {
-        if (sending) composed.media = await withMedia(sending, await o.attach(sending));
+        if (sending) {
+          // The file itself too, for a network that takes it on its own.
+          composed.file = sending;
+          const mxc = await o.attach(sending);
+          if (mxc) composed.media = await withMedia(sending, mxc);
+        }
         return o.onSend(composed);
       }).then(() => {
         busy = false;
