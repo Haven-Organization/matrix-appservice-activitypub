@@ -12,7 +12,7 @@ import re
 
 import httpx
 
-from bridge.backstage_space import join_ghost_to_backstage_space
+from bridge.backstage_space import join_ghost_to_backstage_space_soon
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
     FORMATTED_ROOM_NAME_FIELD,
@@ -101,7 +101,7 @@ async def ensure_ghost_user(
         except SynapseError:
             logger.debug("Could not set avatar for ghost %s", mxid, exc_info=True)
 
-    await join_ghost_to_backstage_space(synapse, repository, config, mxid)
+    join_ghost_to_backstage_space_soon(synapse, repository, config, mxid)
     return mxid
 
 
@@ -490,7 +490,7 @@ async def sync_ghost_profile(
         )
     # After the profile, so a new ghost's first joins already have its name
     # and avatar, and the homeserver isn't still copying them into its rooms.
-    await join_ghost_to_backstage_space(synapse, repository, config, mxid)
+    join_ghost_to_backstage_space_soon(synapse, repository, config, mxid)
     if name_changed:
         # The Remote User Room's name follows the ghost's displayname, with
         # its formatted version (MSC4591) when there is one, in one event:

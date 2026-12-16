@@ -63,7 +63,10 @@ primary path.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+
+import httpx
 
 from bridge.domain_bots import domain_bots
 from bridge.repository import ActorRepository
@@ -161,6 +164,30 @@ async def join_ghost_to_backstage_space(
     return await _join_to_space(synapse, config, space_room_id, ghost_mxid)
 
 
+# Joins under way (join_ghost_to_backstage_space_soon), held so none is
+# collected before it finishes.
+_joining: set[asyncio.Task] = set()
+
+
+def join_ghost_to_backstage_space_soon(synapse: SynapseClient, repository: ActorRepository, config, ghost_mxid: str) -> None:
+    """``join_ghost_to_backstage_space`` without waiting for it: joining a
+    space with thousands of members can take Synapse half a minute, and
+    nothing a new ghost does first needs it (bridge.inviting joins by
+    invite until then)."""
+    if not config.bridge.backstage_space_enabled:
+        return
+
+    async def join() -> None:
+        try:
+            await join_ghost_to_backstage_space(synapse, repository, config, ghost_mxid)
+        except Exception:
+            logger.warning("Could not join %s to the backstage space", ghost_mxid, exc_info=True)
+
+    task = asyncio.create_task(join())
+    _joining.add(task)
+    task.add_done_callback(_joining.discard)
+
+
 async def _join_to_space(synapse: SynapseClient, config, space_room_id: str, mxid: str) -> bool:
     """The primary bot invites ``mxid`` into the backstage space and it
     joins, unless it already has. Whether it is a member afterwards."""
@@ -176,7 +203,9 @@ async def _join_to_space(synapse: SynapseClient, config, space_room_id: str, mxi
         if membership != "invite":
             await synapse.invite_user(space_room_id, mxid, as_user_id=bot)
         await synapse.join_room(space_room_id, as_user_id=mxid)
-    except SynapseError:
+    except (SynapseError, httpx.HTTPError):
+        # Not being in the space only means invites instead of plain joins:
+        # a slow homeserver mustn't fail what made the ghost.
         logger.warning("Could not join %s to backstage space", mxid, exc_info=True)
         return False
     return True
