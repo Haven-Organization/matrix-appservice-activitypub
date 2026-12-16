@@ -1271,6 +1271,14 @@
     openHavenCreateProfile() {
       return this.present() ? this.send(HAVEN_CREATE_PROFILE, {}, 10000) : Promise.resolve(null);
     },
+    // Uploads a file through the client (MSC4039), as the user: its mxc.
+    // Throws where the client can't.
+    async upload(file) {
+      if (!this.has("org.matrix.msc4039.upload_file")) throw new Error("Your Matrix client doesn't let widgets attach files.");
+      const r = await this.send("org.matrix.msc4039.upload_file", { file: file }, 120000);
+      if (!r || r.error || !r.content_uri) throw new Error(widgetError(r) || "Couldn't upload the file.");
+      return r.content_uri;
+    },
     // An object URL of the file, or "".
     async download(mxc) {
       if (!mxc || !this.has("org.matrix.msc4039.download_file")) return "";
@@ -2056,7 +2064,7 @@
     const receive = (t) => "org.matrix.msc2762.receive.state_event:" + t;
     return ["org.matrix.msc2762.timeline:*",
       "org.matrix.msc2762.send.event:m.room.message", "org.matrix.msc2762.send.event:m.reaction",
-      "org.matrix.msc2762.send.event:m.room.redaction", "org.matrix.msc4039.download_file",
+      "org.matrix.msc2762.send.event:m.room.redaction", "org.matrix.msc4039.download_file", "org.matrix.msc4039.upload_file",
       receive("m.room.create"), receive("m.room.name"), receive("m.room.avatar"), receive("m.room.canonical_alias"),
       receive("m.room.power_levels"), receive("m.room.member#" + me), receive("m.bridge"), receive("uk.half-shot.bridge"),
       receive("m.space.parent"), receive("org.matrix.msc4501.social.profile_user_id"),
@@ -2140,14 +2148,14 @@
     const ownHtml = composed.formatted_body || textHtml(composed.body);
     const out = {
       msgtype: "m.text",
-      body: composed.body + "\n\n\u{1F501} reposted " + h.name + "'s post:\n" + quoted.text.split("\n").map((l) => "> " + l).join("\n") + "\n" + h.link,
+      body: (composed.body ? composed.body + "\n\n" : "") + "\u{1F501} reposted " + h.name + "'s post:\n" + quoted.text.split("\n").map((l) => "> " + l).join("\n") + "\n" + h.link,
       format: "org.matrix.custom.html",
       formatted_body: ownHtml + h.html + "<blockquote>" + quoted.html + "</blockquote>",
     };
     out[SOCIAL_BODY] = composed.body;
     out[SOCIAL_FORMATTED_BODY] = ownHtml;
     out[SOCIAL_RELATES] = Object.assign(repostRelation(orig), { content: c });
-    return out;
+    return withFile(out, composed);
   }
   // Haven's cross-post of a reply to one's own profile (Social.crossPostReplies):
   // one's words, with the post replied to carried whole.
@@ -2166,7 +2174,7 @@
     out[SOCIAL_BODY] = composed.body;
     out[SOCIAL_FORMATTED_BODY] = ownHtml;
     out[SOCIAL_RELATES] = relation;
-    return out;
+    return withFile(out, composed);
   }
   // A repost or quote of a post the page can't tie to a Matrix event
   // (without a bridge it can't know whether, or where, the post is in
@@ -2175,20 +2183,69 @@
   function linkCardContent(composed, ext) {
     const quoted = ext.text ? ext.text.split("\n").map((l) => "> " + l).join("\n") + "\n" : "";
     const ownHtml = composed.body ? (composed.formatted_body || textHtml(composed.body)) : "";
-    return {
+    return withFile({
       msgtype: "m.text",
       body: (composed.body ? composed.body + "\n\n" : "") + "\u{1F501} reposted " + ext.name + "'s post:\n" + quoted + ext.url,
       format: "org.matrix.custom.html",
       formatted_body: ownHtml + "<p>\u{1F501} reposted " + htmlEscape(ext.name) + "'s <a href=\"" + htmlEscape(ext.url) + '">post</a>:</p>'
         + (ext.text ? "<blockquote>" + textHtml(ext.text) + "</blockquote>" : ""),
-    };
+    }, composed);
   }
   // A thread reply, as Haven's sendComment makes it.
   function replyContent(composed, rootId, parentId) {
-    return Object.assign({ msgtype: "m.text" }, composed, {
+    return withFile(Object.assign({ msgtype: "m.text" }, ownContent(composed), {
       "m.mentions": {},
       "m.relates_to": { rel_type: "m.thread", event_id: rootId, is_falling_back: false, "m.in_reply_to": { event_id: parentId } },
+    }), composed);
+  }
+  // Whether the composer has something of the user's own: words or a file.
+  function saysSomething(composed) { return !!(composed && (composed.body || composed.media)); }
+  // The composer's words alone, without its file (composed.media).
+  function ownContent(composed) {
+    const out = { body: composed.body };
+    if (composed.format) { out.format = composed.format; out.formatted_body = composed.formatted_body; }
+    return out;
+  }
+
+  // Attachments: one file per event, as Matrix has it, the words its caption
+  // (MSC2530: a body other than the file's name).
+  const ATTACH_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "audio/mpeg", "audio/ogg"];
+  // The event fields for an uploaded file: {msgtype, url, filename, info}.
+  async function withMedia(file, mxc) {
+    const kind = file.type.split("/")[0];
+    const info = { mimetype: file.type, size: file.size };
+    const dims = await mediaSize(file, kind).catch(() => null);
+    if (dims) Object.assign(info, dims);
+    return { msgtype: kind === "image" ? "m.image" : kind === "video" ? "m.video" : "m.audio", url: mxc, filename: file.name, info: info };
+  }
+  function mediaSize(file, kind) {
+    if (kind !== "image" && kind !== "video") return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const node = kind === "image" ? new Image() : document.createElement("video");
+      const done = (dims) => { URL.revokeObjectURL(url); resolve(dims); };
+      if (kind === "image") node.onload = () => done({ w: node.naturalWidth, h: node.naturalHeight });
+      else {
+        node.preload = "metadata";
+        node.onloadedmetadata = () => done({ w: node.videoWidth, h: node.videoHeight, duration: Math.round(node.duration * 1000) || undefined });
+      }
+      node.onerror = () => { URL.revokeObjectURL(url); reject(new Error("unreadable")); };
+      setTimeout(() => done(null), 5000);
+      node.src = url;
     });
+  }
+  // content made a media event when composed has a file: the file's fields,
+  // with content's body as the caption (or the file's name, with none).
+  function withFile(content, composed) {
+    const m = composed && composed.media;
+    if (!m) return content;
+    Object.assign(content, { msgtype: m.msgtype, url: m.url, filename: m.filename, info: m.info });
+    if (!String(content.body || "").trim()) {
+      content.body = m.filename;
+      delete content.format;
+      delete content.formatted_body;
+    }
+    return content;
   }
   // What the composer's text becomes: custom emoji picked into it (":name:"
   // to mxc in customs) as images, which makes it HTML; plain text otherwise.
@@ -2417,11 +2474,14 @@
   // A dialog for writing a reply or a quote, as Haven's. o: {title,
   // preview (node), previewFirst, placeholder, rows, initial (text), extra
   // (a node under the text), footer (node, before the buttons),
-  // sendLabel(text) (the send button's title), allowEmpty, packs,
-  // onSend(content) (a promise: resolved closes the dialog, rejected shows
-  // its message)}. Returns {open, suspend, resume}.
+  // sendLabel(text, hasFile) (the send button's title), allowEmpty, packs,
+  // attach(file) (uploads a picked file, resolving to its mxc; without it
+  // nothing can be attached), onSend(content) (a promise: resolved closes
+  // the dialog, rejected shows its message)}. content carries the file as
+  // media, see withMedia. Returns {open, suspend, resume}.
   function composerModal(o) {
     const customs = new Map();
+    let file = null;
     const body = modalBody(o.title, false);
     body.classList.add("composer");
     const text = el("textarea", { class: "composer-text", rows: String(o.rows || 4), "aria-label": o.placeholder });
@@ -2442,10 +2502,34 @@
         },
       });
     }, "composer-tool");
+    // One file, as Matrix events carry: a picture, video or sound.
+    const picker = el("input", { type: "file", accept: ATTACH_TYPES.join(","), class: "hidden" });
+    const chosen = el("div", { class: "composer-file hidden" });
+    function showFile() {
+      chosen.replaceChildren();
+      chosen.classList.toggle("hidden", !file);
+      if (!file) return;
+      const thumb = file.type.startsWith("image/") ? el("img", { class: "composer-file-thumb", alt: "", src: URL.createObjectURL(file) })
+        : el("span", { class: "composer-file-thumb" }, [icon(file.type.startsWith("video/") ? "video-call" : "attachment")]);
+      chosen.appendChild(thumb);
+      chosen.appendChild(el("span", { class: "composer-file-name", text: file.name }));
+      chosen.appendChild(iconButton("close", "Remove " + file.name, () => { file = null; showFile(); refresh(); }, "composer-file-x"));
+    }
+    picker.addEventListener("change", () => {
+      const f = picker.files[0];
+      picker.value = "";
+      if (!f) return;
+      if (!ATTACH_TYPES.includes(f.type)) { error.show("Attach a picture (PNG, JPEG, GIF, WebP), a video (MP4, WebM) or a sound (MP3, Ogg)."); return; }
+      error.hide();
+      file = f;
+      showFile();
+      refresh();
+    });
+    const attachButton = o.attach ? iconButton("attachment", "Attach a file", () => picker.click(), "composer-tool") : null;
     let busy = false, suspended = false;
     function refresh() {
-      const has = !!text.value.trim();
-      const label = o.sendLabel ? o.sendLabel(text.value) : "Send";
+      const has = !!text.value.trim() || !!file;
+      const label = o.sendLabel ? o.sendLabel(text.value, !!file) : "Send";
       send.title = label;
       send.setAttribute("aria-label", label);
       send.disabled = busy || (!has && !o.allowEmpty);
@@ -2458,7 +2542,11 @@
       send.classList.add("busy");
       error.hide();
       const composed = composedContent(text.value.trim(), customs);
-      Promise.resolve().then(() => o.onSend(composed)).then(() => {
+      const sending = file;
+      Promise.resolve().then(async () => {
+        if (sending) composed.media = await withMedia(sending, await o.attach(sending));
+        return o.onSend(composed);
+      }).then(() => {
         busy = false;
         closeModal();
       }, (e) => {
@@ -2471,8 +2559,8 @@
     send.addEventListener("click", submit);
     text.addEventListener("input", refresh);
     text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } });
-    const tools = el("div", { class: "composer-bar" }, [o.footer || el("span"), el("div", { class: "push composer-tools" }, [emoji, send])]);
-    const parts = o.previewFirst ? [o.preview, text] : [text, o.preview];
+    const tools = el("div", { class: "composer-bar" }, [o.footer || el("span"), el("div", { class: "push composer-tools" }, [attachButton, emoji, send, picker])]);
+    const parts = o.previewFirst ? [o.preview, text, chosen] : [text, chosen, o.preview];
     parts.forEach((n) => { if (n) body.appendChild(n); });
     if (o.extra) body.appendChild(o.extra);
     body.appendChild(error);

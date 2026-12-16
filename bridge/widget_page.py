@@ -915,32 +915,32 @@ PAGE = Page(build_page(r"""<!doctype html>
     composer = composerModal({
       title: "Quote post", placeholder: "Add your comment…", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
       footer: el("div", { class: "post-to" }, [el("span", { text: "Post to:" }), postTo]),
-      sendLabel: (text) => text.trim() ? "Quote Post" : "Repost", packs: myPacks(),
+      sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", packs: myPacks(), attach: (file) => widgetHost.upload(file),
       onSend: async (composed) => {
         if (!target) throw new Error("Choose a room to post to.");
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
-          if (!composed.body && !mine.repost) {
+          if (!saysSomething(composed) && !mine.repost) {
             mine.repost = { events: [{ room_id: target.room_id, event_id: id }] };
             keepMatrixRepost(post.uri, mine.repost.events);
             bump(post, "reblogs", 1);
           }
-          toast(composed.body ? "Quoted." : "Reposted.", true);
+          toast(saysSomething(composed) ? "Quoted." : "Reposted.", true);
           onChange();
           return;
         }
         const p = await preparePost(post, "quote");
-        const content = composed.body ? quoteContent(composed, p) : repostContent(p);
+        const content = saysSomething(composed) ? quoteContent(composed, p) : repostContent(p);
         const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", content));
         const events = [{ room_id: target.room_id, event_id: id }];
         if (p.member && canSend("m.reaction")) {
           const r = await widgetHost.sendEvent(p.room_id, "m.reaction", { "m.relates_to": { rel_type: "m.annotation", event_id: p.event_id, key: REPOST_KEY } });
           if (!widgetError(r)) events.push({ room_id: p.room_id, event_id: r.event_id });
         }
-        if (!composed.body && !mine.repost) { mine.repost = { events: events }; bump(post, "reblogs", 1); acted(post); }
-        toast(composed.body ? "Quoted." : "Reposted.", true);
+        if (!saysSomething(composed) && !mine.repost) { mine.repost = { events: events }; bump(post, "reblogs", 1); acted(post); }
+        toast(saysSomething(composed) ? "Quoted." : "Reposted.", true);
         onChange();
       },
     });
@@ -961,7 +961,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       : null;
     composerModal({
       title: "Reply to " + (post.author.display_name || post.author.handle), placeholder: "Write a reply\u2026", rows: 4,
-      preview: previewOf(post), previewFirst: true, extra: extra, sendLabel: () => "Reply", packs: myPacks(),
+      preview: previewOf(post), previewFirst: true, extra: extra, sendLabel: () => "Reply", packs: myPacks(), attach: (file) => widgetHost.upload(file),
       onSend: async (composed) => {
         await askPostCaps();
         let p;

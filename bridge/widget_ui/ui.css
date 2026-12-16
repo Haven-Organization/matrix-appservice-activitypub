@@ -439,6 +439,10 @@
   .composer-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; }
   .composer-tools { display: flex; align-items: center; gap: 4px; }
   .composer-tool { color: var(--text-2); }
+  .composer-file { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .composer-file-thumb { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; display: flex; align-items: center; justify-content: center; background: var(--system); color: var(--text-2); }
+  .composer-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .composer-file-x { flex: none; }
   .composer-send {
     position: relative; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: 50%;
     background: var(--accent); color: var(--on-accent, #fff); cursor: pointer;

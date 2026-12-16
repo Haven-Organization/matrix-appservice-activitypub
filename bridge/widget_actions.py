@@ -407,18 +407,53 @@ async def post_react(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+_MEDIA_MSGTYPES = {"m.image", "m.video", "m.audio"}
+
+
+def _reply_media(media: Any) -> dict[str, Any] | None:
+    """The file the composer attached (uploaded by the user's client): its
+    msgtype, mxc and info, or None. Only what an outgoing post can carry."""
+    if not isinstance(media, dict):
+        return None
+    msgtype, url = media.get("msgtype"), media.get("url")
+    if msgtype not in _MEDIA_MSGTYPES or not isinstance(url, str) or not url.startswith("mxc://") or len(url) > 255:
+        raise HTTPException(400, "That attachment can't be sent.")
+    out: dict[str, Any] = {"msgtype": msgtype, "url": url}
+    name = media.get("filename")
+    if isinstance(name, str) and name.strip():
+        out["filename"] = name.strip()[:255]
+    info = media.get("info")
+    if isinstance(info, dict):
+        kept = {k: info[k] for k in ("mimetype", "size", "w", "h", "duration") if isinstance(info.get(k), (str, int)) and not isinstance(info.get(k), bool)}
+        if kept:
+            out["info"] = kept
+    return out
+
+
 def _reply_content(body: dict[str, Any]) -> dict[str, Any]:
-    """The reply's text, as the widget's composer made it: body and,
-    optionally, formatted_body. The relation and profile are the bridge's."""
+    """The reply as the widget's composer made it: body and, optionally,
+    formatted_body and one attached file, its caption the body (MSC2530).
+    The relation and profile are the bridge's."""
     content = body.get("content")
     if not isinstance(content, dict):
         raise HTTPException(400, "content is required.")
+    media = _reply_media(content.get("media"))
     text = content.get("body")
-    if not isinstance(text, str) or not text.strip() or len(text) > _MAX_BODY:
+    if not isinstance(text, str) or len(text) > _MAX_BODY or not (text.strip() or media):
         raise HTTPException(400, "Write something first.")
-    out: dict[str, Any] = {"msgtype": "m.text", "body": text}
+    if media:
+        out: dict[str, Any] = dict(media)
+        out.setdefault("filename", "attachment")
+        if not text.strip():
+            # No caption: the body is the file's name (media_caption).
+            out["body"] = out["filename"]
+            text = ""
+        else:
+            out["body"] = text
+    else:
+        out = {"msgtype": "m.text", "body": text}
     formatted = content.get("formatted_body")
-    if isinstance(formatted, str) and formatted and len(formatted) <= _MAX_BODY * 4:
+    if text and isinstance(formatted, str) and formatted and len(formatted) <= _MAX_BODY * 4:
         out["format"] = "org.matrix.custom.html"
         out["formatted_body"] = formatted
     mentions = content.get("m.mentions")
