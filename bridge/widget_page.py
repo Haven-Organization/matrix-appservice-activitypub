@@ -707,7 +707,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       toast("Signed in. The buttons now act as your " + domain + " account.", true);
       if (then) then(); else render();
     } catch (e) {
-      toast(e.message || String(e), false);
+      if (!e.cancelled) toast(e.message || String(e), false);
     }
   }
   // Without the bridge (signed out, or only signed in to instances), what
@@ -1729,7 +1729,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       closeModal();
       onAdded(domain);
     }
-    domainInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    domainInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
     body.appendChild(modalActions([primaryButton("Add", submit)]));
     openModal(body);
     setTimeout(() => domainInput.focus(), 0);
@@ -2456,21 +2456,22 @@ PAGE = Page(build_page(r"""<!doctype html>
           (state) => api("/widget/api/direct_login/code?state=" + encodeURIComponent(state)),
           (url) => window.open(url, "fediverse-bridge-login", "width=500,height=700"));
       }).then(() => { toast("Signed in.", true); if (onDone) onDone(); })
-        .catch((e) => toast(e.message, false))
+        .catch((e) => { if (!e.cancelled) toast(e.message, false); })
         .finally(() => { if (btn) btn.disabled = false; });
       return;
     }
     api("/widget/api/browse/login/start", { method: "POST", body: { domain: domain } })
       .then((data) => {
-        window.open(data.authorize_url, "fediverse-bridge-login", "width=500,height=700");
         let settled = false;
         let pollTimer = null;
+        const waiting = signInWaiting(domain, () => window.open(data.authorize_url, "fediverse-bridge-login", "width=500,height=700"), () => finish(false));
         function finish(ok) {
           if (settled) return;
           settled = true;
           window.removeEventListener("message", onMessage);
           if (pollTimer) clearInterval(pollTimer);
           if (btn) btn.disabled = false;
+          waiting.close();
           if (ok) { toast("Signed in.", true); if (onDone) onDone(); }
         }
         function onMessage(ev) {
@@ -2488,7 +2489,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         let attempts = 0;
         pollTimer = setInterval(() => {
           attempts++;
-          if (attempts > 60) { finish(false); return; }
+          if (attempts > 60) { toast("Sign-in wasn't finished.", false); finish(false); return; }
           api("/widget/api/browse/login/list").then((d) => {
             if ((d.logins || []).some((l) => l.domain === domain)) finish(true);
           }).catch(() => {});

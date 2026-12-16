@@ -258,7 +258,7 @@
       closeModal();
       if (bridge.restart) bridge.restart();
     }
-    typed.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    typed.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
     const go = primaryButton("Sign In", submit);
     body.appendChild(el("div", { class: "sub", text: "Choose the server whose " + network + " bridge has given you access. Signing in tells that bridge your Matrix ID." }));
     body.appendChild(list);
@@ -509,6 +509,35 @@
     });
   }
 
+  // Shown while something is waited on elsewhere, such as a sign-in to be
+  // approved on another page. o: { title, text, again (opens that page once
+  // more), onstop (the user gave up) }. check() throws once they have, an
+  // error with .cancelled; close() is for when the wait is over.
+  function waitingDialog(o) {
+    let over = false, stopped = false;
+    const body = modalBody(o.title);
+    body.appendChild(el("div", { class: "sub", role: "status", text: o.text }));
+    body.appendChild(modalActions([o.again ? plainButton("Open Page Again", o.again) : null, plainButton("Cancel", closeModal)].filter(Boolean)));
+    // Another dialog taking its place isn't the user giving up.
+    openModal(body, (replaced) => {
+      if (over || replaced) return;
+      stopped = true;
+      if (o.onstop) o.onstop();
+    }, true);
+    return {
+      check() {
+        if (!stopped) return;
+        const e = new Error("Sign-in cancelled.");
+        e.cancelled = true;
+        throw e;
+      },
+      close() {
+        over = true;
+        if (body.isConnected) closeModal();
+      },
+    };
+  }
+
   // Asks for one value in a dialog: resolves to what check(text) makes of
   // it, or null if cancelled. check returns an error message as { error }.
   function askValue(title, label, note, input, check) {
@@ -522,7 +551,7 @@
         value = got;
         closeModal();
       }
-      input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
       if (note) body.appendChild(el("div", { class: "sub", text: note }));
       body.appendChild(field(label, input));
       body.appendChild(error);
@@ -598,7 +627,7 @@
   }
   function searchField(placeholder, onsubmit) {
     const input = el("input", { type: "text", placeholder: placeholder, "aria-label": placeholder });
-    if (onsubmit) input.addEventListener("keydown", (e) => { if (e.key === "Enter") onsubmit(); });
+    if (onsubmit) input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); onsubmit(); } });
     const node = el("div", { class: "search-field" }, [input, iconButton("search", "Search", () => { if (onsubmit) onsubmit(); else input.focus(); })]);
     node.input = input;
     return node;
@@ -820,10 +849,11 @@
     ]);
   }
   function modalActions(buttons) { return el("div", { class: "row modal-actions" }, buttons); }
-  // onclose: called however the dialog is closed.
-  function openModal(body, onclose) {
+  // onclose: called however the dialog is closed, with true when another one
+  // took its place. held: a click beside it doesn't close it.
+  function openModal(body, onclose, held) {
     const returnTo = modalReturnFocus || document.activeElement;
-    closeModal();
+    closeModal(true);
     modalReturnFocus = returnTo;
     modalClosed = onclose || null;
     // Labels on the fields' borders, from their placeholders.
@@ -836,7 +866,7 @@
       slot.replaceWith(field(label, input));
     });
     const backdrop = el("div", { id: "modal-backdrop", class: "modal-backdrop" }, [el("div", { class: "modal-glass" }, [body])]);
-    backdrop.addEventListener("pointerdown", (e) => { if (e.target === backdrop || e.target === backdrop.firstChild) closeModal(); });
+    backdrop.addEventListener("pointerdown", (e) => { if (!held && (e.target === backdrop || e.target === backdrop.firstChild)) closeModal(); });
     // On the document: a button that disables itself loses the focus.
     modalKeys = (e) => {
       if (e.key === "Escape" && !document.querySelector(".dropdown-menu")) { e.preventDefault(); closeModal(); return; }
@@ -854,7 +884,10 @@
     document.body.style.overflow = "hidden";
     body.focus();
   }
-  function closeModal() {
+  // Called by buttons too, with their event: only true counts. It gives the
+  // focus back, so a key that closes a dialog has to preventDefault(), or
+  // Enter goes on to press the button the dialog was opened with.
+  function closeModal(replaced) {
     const existing = document.getElementById("modal-backdrop");
     if (!existing) return;
     existing.remove();
@@ -865,7 +898,7 @@
     if (returnTo && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
     const closed = modalClosed;
     modalClosed = null;
-    if (closed) closed();
+    if (closed) closed(replaced === true);
   }
 
   // -- rooms ------------------------------------------------------------------------------------------
@@ -906,7 +939,7 @@
           if (!found.length) list.appendChild(el("div", { class: "muted", text: all.length ? "None of your bridged rooms." : "You have no bridged rooms." }));
         }
         input.addEventListener("input", fill);
-        input.addEventListener("keydown", (e) => { if (e.key === "Enter") use(input.value.trim()); });
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); use(input.value.trim()); } });
         if (note) body.appendChild(el("div", { class: "sub", text: note }));
         body.appendChild(field("Filter, or a room's ID, address or link", input));
         body.appendChild(list);

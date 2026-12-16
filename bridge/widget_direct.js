@@ -287,6 +287,20 @@
   function callbackUrl() {
     return bridge.absent ? NO_CALLBACK : new URL(bridge.url("/widget/api/direct_login/callback"), location.href).href;
   }
+  // Said while an instance's sign-in page is open. open(): opens it, now and
+  // again if asked, and gives its window; onstop: the user gave up.
+  function signInWaiting(domain, open, onstop) {
+    let page = open();
+    return waitingDialog({
+      title: "Waiting for " + domain,
+      text: "Approve the sign-in on the page that opened. This closes by itself once you have.",
+      again: () => { page = open(); },
+      onstop: () => {
+        try { if (page && !page.closed) page.close(); } catch (e) { /* it stays, then */ }
+        if (onstop) onstop();
+      },
+    });
+  }
   const heldTokens = {}; // when the browser keeps nothing
   const browserLogins = {
     all() { return Object.assign({}, recall(TOKENS_KEY), heldTokens); },
@@ -340,19 +354,35 @@
     // Opens the instance's page, and waits for the user to come back.
     // newState(): a one-time state from the bridge; codeFor(state): the code
     // the instance sent it there with, once it has. write: a sign-in that
-    // may post, too.
+    // may post, too. open(url) gives the window, if it can.
     async withOAuth(domain, family, newState, codeFor, open, write) {
+      let waiting = null;
+      try {
+        return await this.askedThere(domain, family, newState, codeFor, (url, wait) => {
+          if (wait) waiting = signInWaiting(domain, () => open(url));
+          else open(url);
+          return waiting;
+        }, write);
+      } finally {
+        if (waiting) waiting.close();
+      }
+    },
+    // open(url, wait): opens the page and, to wait on it, says so in a
+    // dialog, which it gives.
+    async askedThere(domain, family, newState, codeFor, open, write) {
       const scopes = write ? POSTING_SCOPES : "read";
       if (write && family === "misskey") throw new Error("Posting from Misskey-family instances isn't supported yet.");
       if (family === "misskey") {
         const session = crypto.randomUUID();
         const ask = { name: "Fediverse Bridge Widget", permission: "read:account" };
         if (!bridge.absent) ask.callback = callbackUrl();
-        open("https://" + domain + "/miauth/" + session + "?" + new URLSearchParams(ask));
+        const waiting = open("https://" + domain + "/miauth/" + session + "?" + new URLSearchParams(ask), true);
         for (let i = 0; i < 90; i++) {
           await new Promise((r) => setTimeout(r, 2000));
+          waiting.check();
           let answer = {};
           try { answer = await askInstance(domain, "/api/miauth/" + session + "/check", { json: {} }); } catch (e) {}
+          waiting.check();
           if (answer.ok && typeof answer.token === "string") {
             this.keep(domain, { token: answer.token, handle: obj(answer.user).username ? "@" + answer.user.username : "" });
             return;
@@ -368,10 +398,12 @@
         return this.finish(domain, { grant_type: "authorization_code", code: code.trim() }, scopes, true);
       }
       const [app, state] = await Promise.all([this.app(domain, scopes), newState()]);
-      open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: scopes, state: state }));
+      const waiting = open("https://" + domain + "/oauth/authorize?" + new URLSearchParams({ client_id: app.id, redirect_uri: app.callback, response_type: "code", scope: scopes, state: state }), true);
       for (let i = 0; i < 90; i++) {
         await new Promise((r) => setTimeout(r, 2000));
+        waiting.check();
         const answer = await codeFor(state);
+        waiting.check();
         if (answer.error) throw new Error("Sign-in failed or was cancelled.");
         if (answer.code) return this.finish(domain, { grant_type: "authorization_code", code: answer.code }, scopes);
       }
