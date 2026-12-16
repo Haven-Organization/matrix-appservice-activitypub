@@ -143,6 +143,10 @@ _OPEN_TO_ALL = (
 _SHADOW_TIER = frozenset(f"/widget/api/{name}" for name in (
     "follow", "unfollow", "block", "unblock", "mute", "unmute", "import", "import_follows", "leave_unfollowed/execute",
     "rejoin_room", "identities/switch", "visibility", "general_settings", "notification_settings", "guilds/join", "guilds/leave",
+    # The posts' buttons, as reacting and replying in Matrix: a grant for
+    # the user or their homeserver (never a room's, see _tier). Repost and
+    # quote check for a Profile Room themselves (post/prepare).
+    "post/mine", "post/prepare", "post/react", "post/reply",
 ))
 
 
