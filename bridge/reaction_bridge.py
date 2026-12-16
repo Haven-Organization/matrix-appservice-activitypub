@@ -890,6 +890,117 @@ async def send_cross_bridge_quote(
     return True
 
 
+async def build_reaction_activity(
+    request: Request, *, key: str, content: dict, activity_id: str, own_actor_id: str,
+    target_object_id: str, video_room_id: str | None,
+) -> Activity:
+    """The Like, Dislike or EmojiReact a local user's reaction ``key`` to
+    ``target_object_id`` goes out as. ``content``: the Matrix reaction's
+    content, for a custom emoji's shortcode ({} without one).
+    ``video_room_id``: the room the post is mirrored in, if it is (a 👎
+    there is a Dislike when that's a video channel's room)."""
+    repository = request.app.state.repository
+    config = request.app.state.config
+    base = config.bridge.public_base_url
+    if _is_custom_image_reaction_key(key):
+        # An MSC4027 custom-image reaction -- never a bare Like (there's no
+        # "favorite" analog for an arbitrary image pack sticker), always an
+        # EmojiReact carrying a real Emoji tag, same shape Pleroma/Misskey/
+        # Akkoma already use for their own custom-emoji reactions (see
+        # bridge.custom_emoji.resolve_custom_emoji_image, which resolves
+        # this exact tag shape on the INBOUND side).
+        #
+        # `key` here is often an mxc:// this bridge itself downloaded for an
+        # INBOUND reaction (see resolve_custom_emoji_image), reused by this
+        # Matrix user clicking that same reaction's pill rather than picking
+        # a fresh image pack entry (a click like that carries no shortcode
+        # of its own in the Matrix event, confirmed against a real one,
+        # unlike picking a fresh entry from an image pack). When that's the
+        # case (get_custom_emoji_source finds it), federate back out under
+        # the emoji's own original shortcode and source image instead of
+        # minting a brand new, differently-named copy hosted under this
+        # bridge's own domain, which a real user report (2026-10-12) showed
+        # Pleroma/Akkoma treating as an entirely separate emoji from the one
+        # already on the post.
+        remembered = await repository.get_custom_emoji_source(key)
+        if remembered:
+            # Either an inbound-imported emoji's own remote identity, or
+            # (see the else branch below) a self-published sticker this
+            # bridge has already federated once before under its own
+            # settled name. Either way, this mxc's real source is already
+            # known, so icon_url is settled regardless of name.
+            source_url, remembered_name = remembered
+            if remembered_name:
+                shortcode = (
+                    remembered_name if remembered_name.startswith(":") and remembered_name.endswith(":")
+                    else f":{remembered_name.strip(':')}:"
+                )
+            else:
+                # Confirmed live (2026-10-12): a row cached before this
+                # bridge started tracking names at all (an inbound import
+                # from before today) has a real source_url but no name yet.
+                # Derive the best available text and backfill it onto this
+                # SAME row, rather than falling through to the else branch
+                # below and minting a second, wrongly self-published
+                # identity for an mxc that's already tied to a real source.
+                shortcode = _reaction_shortcode(content, key)
+                await repository.record_custom_emoji_mxc(source_url, key, shortcode)
+            icon_url = source_url
+        else:
+            # A genuinely local image-pack sticker, never seen before: has
+            # to be published through the bridge's own public media proxy
+            # first, since an ordinary Matrix image-pack upload was never
+            # exposed publicly before now, unlike an avatar/attachment mxc
+            # that's already been through mark_media_published by the time
+            # it's federated.
+            await repository.mark_media_published(key)
+            icon_url = media_url(base, key)
+            shortcode = _reaction_shortcode(content, key)
+            # The Matrix event's own shortcode (used above) is already
+            # readable, unlike the media-id fallback _reaction_shortcode
+            # falls back to when a client reuses an existing pill with no
+            # shortcode field of its own. That fallback only still fires
+            # here on a mxc this bridge has truly never recorded before,
+            # since every later reuse of the SAME mxc hits the `remembered`
+            # branch above instead. If a DIFFERENT sticker already settled
+            # on this exact shortcode text under this bridge's own domain,
+            # append a short random suffix so the two don't collide under
+            # one AP identity for whoever receives both.
+            colliding_mxc = await repository.get_custom_emoji_mxc_by_source_prefix_and_name(
+                f"{base}/media/", shortcode
+            )
+            if colliding_mxc and colliding_mxc != key:
+                shortcode = f":{shortcode.strip(':')}_{uuid.uuid4().hex[:6]}:"
+            await repository.record_custom_emoji_mxc(icon_url, key, shortcode)
+        reaction_activity = Activity(
+            id=activity_id,
+            type="EmojiReact",
+            actor=own_actor_id,
+            object=target_object_id,
+            content=shortcode,
+            tag=[{"type": "Emoji", "name": shortcode, "icon": {"type": "Image", "url": icon_url}}],
+        )
+    else:
+        if _is_favorite_emoji(key):
+            activity_type = "Like"
+        elif _is_thumbs_down_emoji(key) and video_room_id and await repository.get_peertube_channel_by_room_id(video_room_id):
+            # A real Dislike: a video-specific special case (see
+            # _THUMBS_DOWN's own comment): only when the reacted-to message
+            # lives in a channel room (so it's a published video, not an
+            # ordinary post), never otherwise.
+            activity_type = "Dislike"
+        else:
+            activity_type = "EmojiReact"
+        reaction_activity = Activity(
+            id=activity_id,
+            type=activity_type,
+            actor=own_actor_id,
+            object=target_object_id,
+            content=key if activity_type == "EmojiReact" else None,
+        )
+    return reaction_activity
+
+
 async def maybe_federate_reaction(request: Request, event: dict) -> bool:
     """Returns True if this event was a reaction to a federated post (handled,
     successfully or not) -- callers should not process it any further."""
@@ -1064,102 +1175,10 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
     ):
         return True
 
-    if _is_custom_image_reaction_key(key):
-        # An MSC4027 custom-image reaction -- never a bare Like (there's no
-        # "favorite" analog for an arbitrary image pack sticker), always an
-        # EmojiReact carrying a real Emoji tag, same shape Pleroma/Misskey/
-        # Akkoma already use for their own custom-emoji reactions (see
-        # bridge.custom_emoji.resolve_custom_emoji_image, which resolves
-        # this exact tag shape on the INBOUND side).
-        #
-        # `key` here is often an mxc:// this bridge itself downloaded for an
-        # INBOUND reaction (see resolve_custom_emoji_image), reused by this
-        # Matrix user clicking that same reaction's pill rather than picking
-        # a fresh image pack entry (a click like that carries no shortcode
-        # of its own in the Matrix event, confirmed against a real one,
-        # unlike picking a fresh entry from an image pack). When that's the
-        # case (get_custom_emoji_source finds it), federate back out under
-        # the emoji's own original shortcode and source image instead of
-        # minting a brand new, differently-named copy hosted under this
-        # bridge's own domain, which a real user report (2026-10-12) showed
-        # Pleroma/Akkoma treating as an entirely separate emoji from the one
-        # already on the post.
-        remembered = await repository.get_custom_emoji_source(key)
-        if remembered:
-            # Either an inbound-imported emoji's own remote identity, or
-            # (see the else branch below) a self-published sticker this
-            # bridge has already federated once before under its own
-            # settled name. Either way, this mxc's real source is already
-            # known, so icon_url is settled regardless of name.
-            source_url, remembered_name = remembered
-            if remembered_name:
-                shortcode = (
-                    remembered_name if remembered_name.startswith(":") and remembered_name.endswith(":")
-                    else f":{remembered_name.strip(':')}:"
-                )
-            else:
-                # Confirmed live (2026-10-12): a row cached before this
-                # bridge started tracking names at all (an inbound import
-                # from before today) has a real source_url but no name yet.
-                # Derive the best available text and backfill it onto this
-                # SAME row, rather than falling through to the else branch
-                # below and minting a second, wrongly self-published
-                # identity for an mxc that's already tied to a real source.
-                shortcode = _reaction_shortcode(content, key)
-                await repository.record_custom_emoji_mxc(source_url, key, shortcode)
-            icon_url = source_url
-        else:
-            # A genuinely local image-pack sticker, never seen before: has
-            # to be published through the bridge's own public media proxy
-            # first, since an ordinary Matrix image-pack upload was never
-            # exposed publicly before now, unlike an avatar/attachment mxc
-            # that's already been through mark_media_published by the time
-            # it's federated.
-            await repository.mark_media_published(key)
-            icon_url = media_url(base, key)
-            shortcode = _reaction_shortcode(content, key)
-            # The Matrix event's own shortcode (used above) is already
-            # readable, unlike the media-id fallback _reaction_shortcode
-            # falls back to when a client reuses an existing pill with no
-            # shortcode field of its own. That fallback only still fires
-            # here on a mxc this bridge has truly never recorded before,
-            # since every later reuse of the SAME mxc hits the `remembered`
-            # branch above instead. If a DIFFERENT sticker already settled
-            # on this exact shortcode text under this bridge's own domain,
-            # append a short random suffix so the two don't collide under
-            # one AP identity for whoever receives both.
-            colliding_mxc = await repository.get_custom_emoji_mxc_by_source_prefix_and_name(
-                f"{base}/media/", shortcode
-            )
-            if colliding_mxc and colliding_mxc != key:
-                shortcode = f":{shortcode.strip(':')}_{uuid.uuid4().hex[:6]}:"
-            await repository.record_custom_emoji_mxc(icon_url, key, shortcode)
-        reaction_activity = Activity(
-            id=activity_id,
-            type="EmojiReact",
-            actor=own_actor_id,
-            object=target_object_id,
-            content=shortcode,
-            tag=[{"type": "Emoji", "name": shortcode, "icon": {"type": "Image", "url": icon_url}}],
-        )
-    else:
-        if _is_favorite_emoji(key):
-            activity_type = "Like"
-        elif _is_thumbs_down_emoji(key) and await repository.get_peertube_channel_by_room_id(parent.room_id):
-            # A real Dislike: a video-specific special case (see
-            # _THUMBS_DOWN's own comment): only when the reacted-to message
-            # lives in a channel room (so it's a published video, not an
-            # ordinary post), never otherwise.
-            activity_type = "Dislike"
-        else:
-            activity_type = "EmojiReact"
-        reaction_activity = Activity(
-            id=activity_id,
-            type=activity_type,
-            actor=own_actor_id,
-            object=target_object_id,
-            content=key if activity_type == "EmojiReact" else None,
-        )
+    reaction_activity = await build_reaction_activity(
+        request, key=key, content=content, activity_id=activity_id, own_actor_id=own_actor_id,
+        target_object_id=target_object_id, video_room_id=parent.room_id,
+    )
 
     await deliver_to_actor_or_followers(
         request,
@@ -1187,6 +1206,43 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
         )
     refresh_counts(request, target_object_id)
     return True
+
+
+async def send_reaction_undo(
+    request: Request, actor_record: ActorRecord, activity_id: str, target_author_actor_id: str
+) -> None:
+    """Undo ``activity_id`` (a Like, EmojiReact or Announce ``actor_record``
+    sent), to the post's author and, for an Announce, the reposter's own
+    followers."""
+    config = request.app.state.config
+    base = config.bridge.public_base_url
+    own_actor_id = actor_url(base, actor_record.username)
+    undo = Activity(
+        id=f"{own_actor_id}/undos/{uuid.uuid4().hex}",
+        type="Undo",
+        actor=own_actor_id,
+        object=activity_id,
+    )
+    undo_dict = undo.to_dict()
+    await deliver_to_actor_or_followers(
+        request,
+        target_actor_id=target_author_actor_id,
+        activity=undo_dict,
+        key_id=main_key_id(base, actor_record.username),
+        private_key_pem=actor_record.private_key_pem,
+    )
+    # An Announce (see send_repost) is ALSO fanned out to the reposter's own
+    # followers, unlike a Like/EmojiReact (only ever delivered privately to
+    # the target author), so undoing one has to reach them too. Told apart
+    # by send_repost's own "/announces/" minting convention.
+    if "/announces/" in activity_id and target_author_actor_id != own_actor_id:
+        await deliver_to_actor_or_followers(
+            request,
+            target_actor_id=own_actor_id,
+            activity=undo_dict,
+            key_id=main_key_id(base, actor_record.username),
+            private_key_pem=actor_record.private_key_pem,
+        )
 
 
 async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool:
@@ -1265,37 +1321,7 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
     # who actually received the original reaction and needs the Undo.
     target_author_actor_id = parent.reposted_author_actor_id or parent.author_actor_id
 
-    config = request.app.state.config
-    base = config.bridge.public_base_url
-    own_actor_id = actor_url(base, actor_record.username)
-    undo = Activity(
-        id=f"{own_actor_id}/undos/{uuid.uuid4().hex}",
-        type="Undo",
-        actor=own_actor_id,
-        object=reaction.activity_id,
-    )
-    undo_dict = undo.to_dict()
-    await deliver_to_actor_or_followers(
-        request,
-        target_actor_id=target_author_actor_id,
-        activity=undo_dict,
-        key_id=main_key_id(base, actor_record.username),
-        private_key_pem=actor_record.private_key_pem,
-    )
-    # An Announce (see send_repost) is ALSO fanned out to the reposter's own
-    # followers, unlike a Like/EmojiReact (only ever delivered privately to
-    # the target author) -- so undoing one has to reach them too, or their
-    # timeline keeps showing a "repost" that's since been retracted. Told
-    # apart from a Like/EmojiReact's activity_id by send_repost's own
-    # "/announces/" minting convention (see maybe_federate_reaction).
-    if "/announces/" in reaction.activity_id and target_author_actor_id != own_actor_id:
-        await deliver_to_actor_or_followers(
-            request,
-            target_actor_id=own_actor_id,
-            activity=undo_dict,
-            key_id=main_key_id(base, actor_record.username),
-            private_key_pem=actor_record.private_key_pem,
-        )
+    await send_reaction_undo(request, actor_record, reaction.activity_id, target_author_actor_id)
 
     await repository.remove_reaction(reaction.activity_id)
     forget_reaction_repost(reaction.event_id)

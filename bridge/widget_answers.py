@@ -54,6 +54,13 @@ async def say(room_id: str, message: str, later_room: Callable[[str], Awaitable[
     return await later_room(answers.user)
 
 
+def said() -> list[str]:
+    """What the bot has said without a room so far in this request: for an
+    error that explains itself with it."""
+    answers = _current.get()
+    return list(answers.messages) if answers is not None else []
+
+
 class AnsweringRoute(APIRoute):
     """Adds what the bot said without a room to a JSON response."""
 

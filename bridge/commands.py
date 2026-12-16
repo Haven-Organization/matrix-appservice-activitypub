@@ -212,11 +212,13 @@ import dataclasses
 import html
 import inspect
 import logging
+import mimetypes
 import re
 import time
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -233,6 +235,7 @@ from bridge.activitypub.remote_actor import (
     extract_banner_url,
     extract_icon_url,
     fetch_actor,
+    known_documents,
     resolve_actor_inbox,
 )
 from bridge.activitypub.sanitize import html_to_plain_text, strip_reply_fallback, strip_to_matrix_message
@@ -5062,6 +5065,167 @@ async def may_import(request: Request, sender: str) -> bool:
     return await has_full_profile(request, sender)
 
 
+# Set while the widget's post buttons import a post (import_quietly): the
+# user acts on it from the widget, so isn't invited to its room.
+_importing_quietly: ContextVar[bool] = ContextVar("_importing_quietly", default=False)
+# The instance the post was seen on in the widget, if any: where to look for
+# the author's avatar when their own server's is gone (_avatar_seen_on).
+_import_seen_on: ContextVar[str | None] = ContextVar("_import_seen_on", default=None)
+_DOMAIN_NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
+
+
+async def import_quietly(request: Request, *, sender: str, url: str, seen_on: str | None = None) -> None:
+    """``_handle_import`` for the widget's post buttons: the post is
+    brought into Matrix without inviting ``sender`` to its room.
+    ``seen_on``: the instance the widget showed it from."""
+    quiet = _importing_quietly.set(True)
+    seen = _import_seen_on.set(seen_on.lower() if isinstance(seen_on, str) and _DOMAIN_NAME.fullmatch(seen_on.lower()) else None)
+    try:
+        await _handle_import(request, sender=sender, room_id="", url=url)
+    finally:
+        _import_seen_on.reset(seen)
+        _importing_quietly.reset(quiet)
+
+
+_PUBLIC = "https://www.w3.org/ns/activitystreams#Public"
+_MEDIA_TYPES = {"image": "image/jpeg", "gifv": "video/mp4", "video": "video/mp4", "audio": "audio/mpeg"}
+
+
+def _real_image(url: Any) -> str | None:
+    """A Mastodon API image URL, unless it is the placeholder for none."""
+    return url if isinstance(url, str) and url.startswith("https://") and "/missing." not in url else None
+
+
+def _emoji_tags(emojis: Any) -> list[dict]:
+    return [
+        {"type": "Emoji", "name": f":{e['shortcode']}:", "icon": {"type": "Image", "url": e.get("static_url") or e["url"]}}
+        for e in emojis or [] if isinstance(e, dict) and isinstance(e.get("shortcode"), str) and isinstance(e.get("url"), str)
+    ]
+
+
+def _actor_from_account(account: dict) -> dict:
+    """A Mastodon API account as the ActivityPub actor it stands for, with
+    the inbox and collections at Mastodon's usual paths."""
+    actor_id = account["uri"]
+    host = urlsplit(actor_id).hostname
+    actor: dict[str, Any] = {
+        "id": actor_id, "type": "Service" if account.get("bot") else "Person",
+        "preferredUsername": account.get("username"), "name": account.get("display_name") or None,
+        "summary": account.get("note") or "", "url": account.get("url") or actor_id,
+        "inbox": f"{actor_id}/inbox", "outbox": f"{actor_id}/outbox",
+        "followers": f"{actor_id}/followers", "following": f"{actor_id}/following",
+        "endpoints": {"sharedInbox": f"https://{host}/inbox"},
+        "tag": _emoji_tags(account.get("emojis")),
+    }
+    if avatar := _real_image(account.get("avatar_static") or account.get("avatar")):
+        actor["icon"] = {"type": "Image", "url": avatar}
+    if header := _real_image(account.get("header_static") or account.get("header")):
+        actor["image"] = {"type": "Image", "url": header}
+    return actor
+
+
+def _note_from_status(status: dict) -> dict:
+    """A Mastodon API status as the ActivityPub Note it stands for. Without
+    its mentions and what it replies to: each would be one more fetch the
+    same server refuses."""
+    attachments = []
+    for media in status.get("media_attachments") or []:
+        if not isinstance(media, dict) or not isinstance(media.get("url"), str):
+            continue
+        original = (media.get("meta") or {}).get("original") or {}
+        attachment: dict[str, Any] = {
+            "type": "Document", "url": media["url"], "name": media.get("description") or None,
+            "mediaType": mimetypes.guess_type(urlsplit(media["url"]).path)[0] or _MEDIA_TYPES.get(media.get("type"), "application/octet-stream"),
+        }
+        if isinstance(original.get("width"), int) and isinstance(original.get("height"), int):
+            attachment["width"], attachment["height"] = original["width"], original["height"]
+        if media.get("blurhash"):
+            attachment["blurhash"] = media["blurhash"]
+        if media.get("type") in ("video", "gifv") and isinstance(media.get("preview_url"), str):
+            attachment["icon"] = {"type": "Image", "url": media["preview_url"]}
+        attachments.append(attachment)
+    tags = _emoji_tags(status.get("emojis")) + [
+        {"type": "Hashtag", "name": f"#{t['name']}", "href": t.get("url")}
+        for t in status.get("tags") or [] if isinstance(t, dict) and isinstance(t.get("name"), str)
+    ]
+    return {
+        "id": status["uri"], "type": "Note", "attributedTo": status["account"]["uri"],
+        "content": status.get("content") or "", "published": status.get("created_at"),
+        "url": status.get("url") or status["uri"], "to": [_PUBLIC], "cc": [],
+        "sensitive": bool(status.get("sensitive")), "summary": status.get("spoiler_text") or None,
+        "attachment": attachments, "tag": tags,
+    }
+
+
+async def _public_status(request: Request, uri: str, seen_on: str | None, local_id: str | None) -> dict | None:
+    """The public post ``uri`` from a Mastodon API: the instance the widget
+    showed it from, by its id there, else the post's own server, by the id
+    at the end of a Mastodon post URI."""
+    candidates = []
+    if seen_on and isinstance(local_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", local_id):
+        candidates.append(f"https://{seen_on}/api/v1/statuses/{local_id}")
+    own = re.fullmatch(r"https://([^/]+)/users/[^/]+/statuses/(\d{1,32})", uri)
+    if own:
+        candidates.append(f"https://{own.group(1)}/api/v1/statuses/{own.group(2)}")
+    for api_url in candidates:
+        try:
+            response = await request.app.state.http_client.get(api_url, headers={"Accept": "application/json"})
+            status = response.json() if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            continue
+        if (
+            isinstance(status, dict) and status.get("uri") == uri and status.get("visibility") == "public"
+            and isinstance(status.get("account"), dict) and isinstance(status["account"].get("uri"), str)
+            and not status.get("reblog")
+        ):
+            return status
+    return None
+
+
+async def import_from_public_api(
+    request: Request, *, sender: str, uri: str, seen_on: str | None = None, local_id: str | None = None
+) -> bool:
+    """Imports the public post ``uri`` as read from a Mastodon API, for a
+    server that refuses this bridge's signed fetches (one that has blocked
+    it): the import ``import_quietly`` does, with the post and its author
+    rebuilt from the API instead of fetched. Whether there was such a post."""
+    seen = seen_on.lower() if isinstance(seen_on, str) and _DOMAIN_NAME.fullmatch(seen_on.lower()) else None
+    status = await _public_status(request, uri, seen, local_id)
+    if status is None:
+        return False
+    note = _note_from_status(status)
+    known = known_documents.set({note["id"]: note, note["attributedTo"]: _actor_from_account(status["account"])})
+    try:
+        await import_quietly(request, sender=sender, url=uri, seen_on=seen)
+    finally:
+        known_documents.reset(known)
+    return True
+
+
+async def _avatar_seen_on(request: Request, author_actor_id: str, username: str, domain: str) -> str | None:
+    """The author's avatar as the instance the widget showed the post from
+    keeps it (Mastodon API), uploaded: for an author whose own server no
+    longer serves theirs, which that instance may still have a copy of."""
+    seen_on = _import_seen_on.get()
+    if not seen_on or seen_on == domain:
+        return None
+    http_client = request.app.state.http_client
+    try:
+        response = await http_client.get(
+            f"https://{seen_on}/api/v1/accounts/lookup", params={"acct": f"{username}@{domain}"},
+            headers={"Accept": "application/json"},
+        )
+        account = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(account, dict) or account.get("uri", author_actor_id) != author_actor_id:
+        return None
+    url = account.get("avatar_static") or account.get("avatar")
+    if not isinstance(url, str) or not url.startswith("https://") or "/missing." in url:
+        return None
+    return await fetch_and_upload_media(http_client, request.app.state.synapse, url)
+
+
 async def _handle_import(request: Request, *, sender: str, room_id: str, url: str) -> None:
     """Fetch a single post by its source URL and force-mirror it, regardless
     of whether anyone follows its author -- for pulling in one specific post
@@ -5144,7 +5308,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"{url} looks like a local post, but that profile no longer exists.")
             return
         try:
-            await invite_into_bridge_room(request.app, local_author.room_id, sender, bot_mxid)
+            if not _importing_quietly.get():
+                await invite_into_bridge_room(request.app, local_author.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, local_author.room_id, exc)
@@ -5162,7 +5327,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
     existing = await repository.get_federated_event_by_ap_object(ap_object_id) if ap_object_id else None
     if existing is not None:
         try:
-            await invite_into_bridge_room(request.app, existing.room_id, sender, bot_mxid)
+            if not _importing_quietly.get():
+                await invite_into_bridge_room(request.app, existing.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, existing.room_id, exc)
@@ -5183,7 +5349,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Could not fetch the poll's author ({author_actor_id}): {exc}")
             return
         imported = await import_question(
-            request, question=obj, author_actor_id=author_actor_id, author_doc=author_doc, inviter=sender
+            request, question=obj, author_actor_id=author_actor_id, author_doc=author_doc, inviter=None if _importing_quietly.get() else sender
         )
         if imported.federated_event is None:
             await _notice(request, room_id, f"Fetched {url}, but failed to post it into Matrix.")
@@ -5212,7 +5378,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Could not fetch the video's author ({author_actor_id}): {exc}")
             return
         remote_room, _ = await ensure_remote_actor_room(
-            request, author_actor_id=author_actor_id, author_doc=author_doc, inviter=sender
+            request, author_actor_id=author_actor_id, author_doc=author_doc, inviter=None if _importing_quietly.get() else sender
         )
         if remote_room is None:
             await _notice(request, room_id, f"Could not set up a room to import {url} into.")
@@ -5264,7 +5430,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Fetched {url}, but failed to post it into Matrix.")
             return
         try:
-            await invite_into_bridge_room(request.app, community_room.room_id, sender, bot_mxid)
+            if not _importing_quietly.get():
+                await invite_into_bridge_room(request.app, community_room.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, community_room.room_id, exc)
@@ -5317,7 +5484,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             await _notice(request, room_id, f"Fetched {url}, but failed to post it into Matrix.")
             return
         try:
-            await invite_into_bridge_room(request.app, new_federated_event.room_id, sender, bot_mxid)
+            if not _importing_quietly.get():
+                await invite_into_bridge_room(request.app, new_federated_event.room_id, sender, bot_mxid)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, new_federated_event.room_id, exc)
@@ -5350,6 +5518,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
         display_name = resolve_actor_display_name(author_doc, username)
         icon_url = extract_icon_url(author_doc)
         avatar_mxc = await fetch_and_upload_media(http_client, synapse, icon_url) if icon_url else None
+        if avatar_mxc is None:
+            avatar_mxc = await _avatar_seen_on(request, author_actor_id, username, domain)
         banner_url = extract_banner_url(author_doc)
         banner_mxc = await fetch_and_upload_media(http_client, synapse, banner_url) if banner_url else None
 
@@ -5369,7 +5539,7 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
             )
         )
         # A person a domain bot invites (bridge.inviting) is invited once the room exists.
-        invite_now, invite_later = await creation_invites(request.app, mxid, [sender])
+        invite_now, invite_later = await creation_invites(request.app, mxid, [] if _importing_quietly.get() else [sender])
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
@@ -5415,7 +5585,8 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
         await invite_after_creation(request.app, new_room_id, invite_later, mxid)
     else:
         try:
-            await invite_into_bridge_room(request.app, remote_room.room_id, sender, remote_room.ghost_user_id)
+            if not _importing_quietly.get():
+                await invite_into_bridge_room(request.app, remote_room.room_id, sender, remote_room.ghost_user_id)
         except SynapseError as exc:
             if exc.errcode != "M_FORBIDDEN":
                 logger.warning("Could not invite %s to %s: %s", sender, remote_room.room_id, exc)

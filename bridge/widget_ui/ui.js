@@ -1239,6 +1239,16 @@
     sendState(roomId, type, stateKey, content) {
       return this.send("send_event", { type: type, state_key: stateKey, content: content, room_id: roomId }, 30000);
     },
+    // A message-like event (send_event with room_id): {event_id},
+    // {error: {message}} or null, like sendState.
+    sendEvent(roomId, type, content) {
+      return this.send("send_event", { type: type, content: content, room_id: roomId }, 30000);
+    },
+    // Redacts one of the user's events (send_event of an m.room.redaction,
+    // which the client turns into a redaction).
+    redact(roomId, eventId) {
+      return this.send("send_event", { type: "m.room.redaction", content: { redacts: eventId }, redacts: eventId, room_id: roomId }, 30000);
+    },
     // An object URL of the file, or "".
     async download(mxc) {
       if (!mxc || !this.has("org.matrix.msc4039.download_file")) return "";
@@ -1996,6 +2006,580 @@
         : [r.post]))));
     }
     return node;
+  }
+
+  // -- post buttons -----------------------------------------------------------------------------------
+  //
+  // Reply, Repost, Quote and Like as Haven's Social app has them
+  // (SocialEventTile, ReplyComposerDialog, RepostDialog, RoomPickerModal,
+  // LikeButton), and the MSC4501 records Haven sends for them. A page
+  // supplies what is its own: postButtons' o.
+
+  const SOCIAL_RELATES = "org.matrix.msc4501.social.relates_to";
+  const SOCIAL_REPOST = "org.matrix.msc4501.social.repost";
+  const SOCIAL_REPLY = "org.matrix.msc4501.social.reply";
+  const SOCIAL_BODY = "org.matrix.msc4501.social.body";
+  const SOCIAL_FORMATTED_BODY = "org.matrix.msc4501.social.formatted_body";
+  const SOCIAL_ROOM_TYPES = ["org.matrix.msc4501.social.profile", "org.matrix.msc4501.social.group",
+    "org.matrix.msc3639.social.profile", "org.matrix.msc3639.social.group"];
+  const PROFILE_ROOM_TYPES = ["org.matrix.msc4501.social.profile", "org.matrix.msc3639.social.profile"];
+  const MEDIA_MSGTYPES = ["m.image", "m.video", "m.audio", "m.file"];
+  // The stable name first: on the same state key it wins.
+  const IMAGE_PACK_TYPES = ["m.room.image_pack", "im.ponies.room_emotes"];
+  const LIKE_KEY = "\u{1F44D}";
+  const REPOST_KEY = "\u{1F501}";
+
+  // What the post buttons ask the client for, all at once on first use.
+  function postCapabilities(me) {
+    const receive = (t) => "org.matrix.msc2762.receive.state_event:" + t;
+    return ["org.matrix.msc2762.timeline:*",
+      "org.matrix.msc2762.send.event:m.room.message", "org.matrix.msc2762.send.event:m.reaction",
+      "org.matrix.msc2762.send.event:m.room.redaction", "org.matrix.msc4039.download_file",
+      receive("m.room.create"), receive("m.room.name"), receive("m.room.avatar"), receive("m.room.canonical_alias"),
+      receive("m.room.power_levels"), receive("m.room.member#" + me), receive("m.bridge"), receive("uk.half-shot.bridge"),
+      receive("m.space.parent"),
+    ].concat(IMAGE_PACK_TYPES.map(receive));
+  }
+  function canSend(type) { return widgetHost.has("org.matrix.msc2762.timeline:*") && widgetHost.has("org.matrix.msc2762.send.event:" + type); }
+
+  function htmlEscape(text) {
+    return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+  function textHtml(text) { return htmlEscape(text).replace(/\n/g, "<br>"); }
+  function eventPermalink(roomId, eventId, via) {
+    return "https://matrix.to/#/" + encodeURIComponent(roomId) + "/" + encodeURIComponent(eventId)
+      + (via && via.length ? "?" + via.map((v) => "via=" + encodeURIComponent(v)).join("&") : "");
+  }
+  const PERMALINK_ONLY = /^https:\/\/matrix\.to\/#\/\S+$/;
+
+  // A post's own words: its MSC4501 social body if it has one (the bridges'
+  // posts do), otherwise its body (a media post's caption, if any).
+  function ownWords(c) {
+    const media = MEDIA_MSGTYPES.includes(c.msgtype);
+    const text = typeof c[SOCIAL_BODY] === "string" ? c[SOCIAL_BODY]
+      : media ? (c.filename && c.body !== c.filename ? c.body || "" : "") : (c.body || "");
+    let html = typeof c[SOCIAL_FORMATTED_BODY] === "string" ? c[SOCIAL_FORMATTED_BODY] : "";
+    if (!html && typeof c[SOCIAL_BODY] !== "string" && c.format === "org.matrix.custom.html" && typeof c.formatted_body === "string") html = c.formatted_body;
+    return { text: text, html: html || (text ? textHtml(text) : "") };
+  }
+
+  // orig: the post in Matrix, from the bridge: {room_id, event_id, sender,
+  // displayname, content, via}.
+  function repostRelation(orig) {
+    const r = { rel_type: SOCIAL_REPOST, event_id: orig.event_id, room_id: orig.room_id, sender: orig.sender };
+    if (orig.via && orig.via.length) r.via = orig.via;
+    if (orig.displayname) r.displayname = orig.displayname;
+    return r;
+  }
+  function repostHeader(orig) {
+    const link = eventPermalink(orig.room_id, orig.event_id, orig.via);
+    const name = orig.displayname || orig.sender;
+    return {
+      link: link, name: name,
+      html: '<p>\u{1F501} reposted <a href="https://matrix.to/#/' + htmlEscape(orig.sender) + '">' + htmlEscape(name)
+        + "</a>'s <a href=\"" + htmlEscape(link) + '">post</a>:</p>',
+    };
+  }
+  // A repost without words of one's own (Haven's plainRepostContent): the
+  // post copied in when it can be (content_inline), else carried whole.
+  function repostContent(orig) {
+    const c = orig.content || {};
+    const h = repostHeader(orig);
+    const media = MEDIA_MSGTYPES.includes(c.msgtype);
+    const words = ownWords(c);
+    const inline = (media || ["m.text", "m.emote", "m.notice"].includes(c.msgtype))
+      && (!c[SOCIAL_RELATES] || media || (!!words.text.trim() && !PERMALINK_ONLY.test(words.text.trim())));
+    const out = {
+      msgtype: inline && media ? c.msgtype : "m.text", body: h.link, format: "org.matrix.custom.html",
+      formatted_body: h.html + "<blockquote>" + words.html + "</blockquote>",
+    };
+    if (typeof c.external_url === "string") out.external_url = c.external_url;
+    if (inline) {
+      if (media) {
+        ["url", "file", "info"].forEach((k) => { if (c[k] !== undefined) out[k] = c[k]; });
+        out.filename = c.filename || c.body;
+      }
+      out[SOCIAL_BODY] = words.text;
+      out[SOCIAL_FORMATTED_BODY] = words.html;
+      out[SOCIAL_RELATES] = Object.assign(repostRelation(orig), { content_inline: true });
+    } else {
+      out[SOCIAL_BODY] = "";
+      out[SOCIAL_FORMATTED_BODY] = "";
+      out[SOCIAL_RELATES] = Object.assign(repostRelation(orig), { content: c });
+    }
+    return out;
+  }
+  // A quote: one's own words (composed: {body, formatted_body?}) and the
+  // post carried whole, with Haven's fallback for other clients.
+  function quoteContent(composed, orig) {
+    const c = orig.content || {};
+    const h = repostHeader(orig);
+    const quoted = ownWords(c);
+    const ownHtml = composed.formatted_body || textHtml(composed.body);
+    const out = {
+      msgtype: "m.text",
+      body: composed.body + "\n\n\u{1F501} reposted " + h.name + "'s post:\n" + quoted.text.split("\n").map((l) => "> " + l).join("\n") + "\n" + h.link,
+      format: "org.matrix.custom.html",
+      formatted_body: ownHtml + h.html + "<blockquote>" + quoted.html + "</blockquote>",
+    };
+    out[SOCIAL_BODY] = composed.body;
+    out[SOCIAL_FORMATTED_BODY] = ownHtml;
+    out[SOCIAL_RELATES] = Object.assign(repostRelation(orig), { content: c });
+    return out;
+  }
+  // Haven's cross-post of a reply to one's own profile (Social.crossPostReplies):
+  // one's words, with the post replied to carried whole.
+  function replyRecordContent(composed, orig) {
+    const link = eventPermalink(orig.room_id, orig.event_id, orig.via);
+    const name = orig.displayname || orig.sender;
+    const ownHtml = composed.formatted_body || textHtml(composed.body);
+    const relation = Object.assign(repostRelation(orig), { rel_type: SOCIAL_REPLY, content: orig.content || {} });
+    const out = {
+      msgtype: "m.text",
+      body: "\u2935\uFE0F Reply to " + name + "'s post:\n\n" + composed.body + "\n\n" + link,
+      format: "org.matrix.custom.html",
+      formatted_body: '<p>\u2935\uFE0F Reply to <a href="https://matrix.to/#/' + htmlEscape(orig.sender) + '">' + htmlEscape(name)
+        + "</a>'s <a href=\"" + htmlEscape(link) + '">post</a>:</p>' + ownHtml,
+    };
+    out[SOCIAL_BODY] = composed.body;
+    out[SOCIAL_FORMATTED_BODY] = ownHtml;
+    out[SOCIAL_RELATES] = relation;
+    return out;
+  }
+  // A thread reply, as Haven's sendComment makes it.
+  function replyContent(composed, rootId, parentId) {
+    return Object.assign({ msgtype: "m.text" }, composed, {
+      "m.mentions": {},
+      "m.relates_to": { rel_type: "m.thread", event_id: rootId, is_falling_back: false, "m.in_reply_to": { event_id: parentId } },
+    });
+  }
+  // What the composer's text becomes: custom emoji picked into it (":name:"
+  // to mxc in customs) as images, which makes it HTML; plain text otherwise.
+  function composedContent(text, customs) {
+    let html = htmlEscape(text), rich = false;
+    customs.forEach((mxc, shortcode) => {
+      if (!text.includes(shortcode)) return;
+      rich = true;
+      html = html.split(htmlEscape(shortcode)).join('<img data-mx-emoticon height="32" src="' + htmlEscape(mxc) + '" alt="'
+        + htmlEscape(shortcode) + '" title="' + htmlEscape(shortcode) + '">');
+    });
+    return rich ? { body: text, format: "org.matrix.custom.html", formatted_body: html.replace(/\n/g, "<br>") } : { body: text };
+  }
+
+  // -- Matrix rooms and emoji the client lets the page see --
+
+  const mxcImages = new Map();
+  function mxcImage(mxc) {
+    if (!mxcImages.has(mxc)) mxcImages.set(mxc, widgetHost.download(mxc));
+    return mxcImages.get(mxc);
+  }
+  function mxcAvatar(mxc, name, cls) {
+    const node = avatarEl("", name, cls);
+    if (mxc) mxcImage(mxc).then((url) => { if (url) node.replaceWith(avatarEl(url, name, cls)); });
+    return node;
+  }
+  async function stateOf(type, stateKey) {
+    const cap = "org.matrix.msc2762.receive.state_event:" + type + (stateKey ? "#" + stateKey : "");
+    if (!widgetHost.has(cap) && !widgetHost.has("org.matrix.msc2762.receive.state_event:" + type)) return [];
+    try { return await widgetHost.readState(type, stateKey === undefined ? undefined : stateKey); } catch (e) { return []; }
+  }
+  // The user's rooms they may post in, for "Post to": {room_id, name,
+  // avatar (mxc), social, bridges: [names], detail, version}.
+  // The rooms one may post in, as Haven's RoomPickerModal lists them: joined,
+  // not spaces, where one may send messages and, in a profile or group,
+  // post at the top level (Haven's canPostAtRoot) rather than only chat:
+  // a followed account's profile room is never one. [{room_id, name,
+  // avatar, social, bridges: [{name, avatar}], detail}], firstId's room
+  // first, then by name.
+  const ROOT_POST_KEY = "software.haven.social.root_post";
+  async function postableRooms(me, firstId) {
+    const rooms = new Map();
+    const room = (id) => { if (!rooms.has(id)) rooms.set(id, { room_id: id, name: "", avatar: "", social: false, bridges: [], detail: "", parents: [] }); return rooms.get(id); };
+    const [creates, members, names, avatars, aliases, levels, bridges, oldBridges, parents] = await Promise.all([
+      stateOf("m.room.create", ""), stateOf("m.room.member", me), stateOf("m.room.name", ""), stateOf("m.room.avatar", ""),
+      stateOf("m.room.canonical_alias", ""), stateOf("m.room.power_levels", ""), stateOf("m.bridge"), stateOf("uk.half-shot.bridge"),
+      stateOf("m.space.parent"),
+    ]);
+    const joined = new Set(members.filter((e) => (e.content || {}).membership === "join").map((e) => e.room_id));
+    creates.forEach((e) => { const r = room(e.room_id); r.create = e; r.type = (e.content || {}).type || ""; r.social = SOCIAL_ROOM_TYPES.includes(r.type); });
+    names.forEach((e) => { room(e.room_id).name = (e.content || {}).name || ""; });
+    avatars.forEach((e) => { room(e.room_id).avatar = (e.content || {}).url || ""; });
+    aliases.forEach((e) => { room(e.room_id).detail = (e.content || {}).alias || ""; });
+    levels.forEach((e) => { room(e.room_id).pl = e.content || {}; });
+    bridges.concat(oldBridges).forEach((e) => {
+      const p = (e.content || {}).protocol || {};
+      const name = p.displayname || p.id;
+      const r = room(e.room_id);
+      if (name && !r.bridges.some((b) => b.name === name)) r.bridges.push({ name: name, avatar: typeof p.avatar_url === "string" ? p.avatar_url : "" });
+    });
+    parents.forEach((e) => { if (e.state_key && Object.keys(e.content || {}).length) room(e.room_id).parents.push(e.state_key); });
+    function creators(r) {
+      const create = r.create || {};
+      const version = String((create.content || {}).room_version || "");
+      return /^\d+$/.test(version) && Number(version) >= 12 ? [create.sender].concat((create.content || {}).additional_creators || []) : [];
+    }
+    function level(r, user) {
+      if (creators(r).includes(user)) return Infinity;
+      const pl = r.pl || {};
+      return pl.users && typeof pl.users[user] === "number" ? pl.users[user] : typeof pl.users_default === "number" ? pl.users_default : 0;
+    }
+    function rootLevel(r) {
+      const pl = r.pl || {};
+      if (pl.events && Number.isInteger(pl.events[ROOT_POST_KEY])) return pl.events[ROOT_POST_KEY];
+      if (!PROFILE_ROOM_TYPES.includes(r.type)) return -Infinity;
+      const owner = (r.create || {}).sender;
+      const usersDefault = Number.isInteger(pl.users_default) ? pl.users_default : 0;
+      const ownerLevel = owner ? level(r, owner) : 100;
+      return ownerLevel > usersDefault ? Math.min(ownerLevel, 100) : 100;
+    }
+    const spaceName = (id) => (rooms.get(id) || {}).name || "";
+    return [...rooms.values()].filter((r) => {
+      if (!joined.has(r.room_id) || r.type === "m.space") return false;
+      const pl = r.pl || {};
+      const mine = level(r, me);
+      const need = pl.events && typeof pl.events["m.room.message"] === "number" ? pl.events["m.room.message"] : typeof pl.events_default === "number" ? pl.events_default : 0;
+      if (mine < need) return false;
+      return !r.social || (r.create || {}).sender === me || mine >= rootLevel(r);
+    }).map((r) => {
+      // As Element's RoomContextDetails: the spaces it is in, else its alias.
+      const spaces = r.parents.map(spaceName).filter(Boolean);
+      const detail = spaces.length > 2 ? spaces[0] + " and " + (spaces.length - 1) + " others" : spaces.length ? spaces.join(" and ") : r.detail;
+      return Object.assign(r, { name: r.name || r.detail || r.room_id, detail: detail });
+    }).sort((a, b) => (b.room_id === firstId) - (a.room_id === firstId) || a.name.localeCompare(b.name));
+  }
+  // Image packs in the rooms the client lets the page read, as custom emoji
+  // for the pickers: [{name, avatar (mxc), images: [{shortcode, mxc, label}]}].
+  async function imagePacks() {
+    const packs = [], seen = new Set();
+    for (const type of IMAGE_PACK_TYPES) {
+      for (const e of await stateOf(type)) {
+        const id = e.room_id + "\n" + (e.state_key || "");
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const c = e.content || {};
+        const pack = c.pack || {};
+        const images = c.images && typeof c.images === "object" ? c.images : {};
+        const list = Object.keys(images).filter((name) => {
+          const img = images[name];
+          const usage = (img && img.usage) || pack.usage;
+          return img && typeof img.url === "string" && img.url.startsWith("mxc://") && (!Array.isArray(usage) || usage.includes("emoticon"));
+        }).map((name) => ({ shortcode: ":" + name.replace(/^:|:$/g, "") + ":", mxc: images[name].url, label: images[name].body || name }));
+        if (list.length) packs.push({ name: pack.display_name || e.state_key || "Custom emoji", avatar: pack.avatar_url || list[0].mxc, images: list });
+      }
+    }
+    return packs;
+  }
+
+  // -- emoji picker --
+
+  // A popup of emoji by group, custom packs first, with a search box. o:
+  // {anchor, packs (promise, as imagePacks), chosen (keys already sent:
+  // shown picked), onPick({key, shortcode?, mxc?}), keepOpen (picks don't
+  // close it), onHoverOut}. Returns {node, close}.
+  let shownEmojiPicker = null;
+  function emojiPicker(o) {
+    if (shownEmojiPicker) shownEmojiPicker.close();
+    const chosen = o.chosen || new Set();
+    const search = el("input", { type: "text", class: "emoji-search", placeholder: "Search", autocomplete: "off" });
+    const rail = el("div", { class: "emoji-rail" });
+    const grid = el("div", { class: "emoji-scroll" });
+    const node = el("div", { class: "emoji-picker", role: "dialog", "aria-label": "Emoji" }, [search, rail, grid]);
+    let groups = [];
+    function pick(item) {
+      o.onPick(item.mxc ? { key: item.mxc, shortcode: item.shortcode, mxc: item.mxc } : { key: item.emoji });
+      if (!o.keepOpen) close();
+    }
+    function cell(item) {
+      const key = item.mxc || item.emoji;
+      const b = el("button", { class: "emoji-cell" + (chosen.has(key) ? " on" : ""), type: "button", title: item.shortcode || item.label, onclick: (e) => { e.stopPropagation(); pick(item); } });
+      if (item.mxc) {
+        const img = el("img", { alt: item.shortcode });
+        mxcImage(item.mxc).then((url) => { if (url) img.src = url; });
+        b.appendChild(img);
+      } else {
+        b.textContent = item.emoji;
+      }
+      return b;
+    }
+    function draw() {
+      const q = search.value.trim().toLowerCase();
+      grid.textContent = "";
+      if (q) {
+        const found = [];
+        groups.forEach((g) => g.list.forEach((item) => { if ((item.label + " " + (item.shortcode || "")).toLowerCase().includes(q)) found.push(item); }));
+        grid.appendChild(el("div", { class: "emoji-grid" }, found.slice(0, 200).map(cell)));
+        if (!found.length) grid.appendChild(el("div", { class: "muted pad-s", text: "No emoji found" }));
+        return;
+      }
+      groups.forEach((g) => {
+        g.head = el("div", { class: "emoji-head", text: g.name });
+        grid.appendChild(g.head);
+        grid.appendChild(el("div", { class: "emoji-grid" }, g.list.map(cell)));
+      });
+    }
+    function drawRail() {
+      rail.textContent = "";
+      groups.forEach((g) => {
+        const b = el("button", { class: "emoji-tab", type: "button", title: g.name, onclick: (e) => { e.stopPropagation(); search.value = ""; draw(); if (g.head) grid.scrollTop = g.head.offsetTop - grid.offsetTop; } });
+        if (g.avatar) {
+          const img = el("img", { alt: "" });
+          mxcImage(g.avatar).then((url) => { if (url) img.src = url; });
+          b.appendChild(img);
+        } else {
+          b.textContent = g.icon;
+        }
+        rail.appendChild(b);
+      });
+    }
+    const builtIn = EMOJI_GROUPS.map((g) => ({ name: g.name, icon: g.icon, list: g.list }));
+    groups = builtIn;
+    drawRail();
+    draw();
+    Promise.resolve(o.packs).then((packs) => {
+      if (!packs || !packs.length || !node.isConnected) return;
+      groups = packs.map((p) => ({ name: p.name, avatar: p.avatar, list: p.images.map((i) => ({ mxc: i.mxc, shortcode: i.shortcode, label: i.label })) })).concat(builtIn);
+      drawRail();
+      if (!search.value.trim()) draw();
+    }).catch(() => {});
+    search.addEventListener("input", draw);
+    search.addEventListener("click", (e) => e.stopPropagation());
+    // Above the button, left-aligned to it, or below it if there's no room.
+    const r = o.anchor.getBoundingClientRect();
+    node.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 340)) + "px";
+    if (r.top > 340 || r.top > window.innerHeight - r.bottom) node.style.bottom = (window.innerHeight - r.top + 4) + "px";
+    else node.style.top = (r.bottom + 4) + "px";
+    function outside(e) { if (!node.contains(e.target) && e.target !== o.anchor && !o.anchor.contains(e.target)) close(); }
+    function keys(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
+    function close() {
+      if (!node.isConnected) return;
+      node.remove();
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", keys, true);
+      if (shownEmojiPicker && shownEmojiPicker.node === node) shownEmojiPicker = null;
+      if (o.onClose) o.onClose();
+    }
+    if (o.onHoverOut) node.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") o.onHoverOut(); });
+    if (o.onHoverIn) node.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") o.onHoverIn(); });
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", keys, true);
+    (document.getElementById("modal-backdrop") || document.body).appendChild(node);
+    shownEmojiPicker = { node: node, close: close };
+    return shownEmojiPicker;
+  }
+
+  // -- composer --
+
+  // A dialog for writing a reply or a quote, as Haven's. o: {title,
+  // preview (node), previewFirst, placeholder, rows, initial (text), extra
+  // (a node under the text), footer (node, before the buttons),
+  // sendLabel(text) (the send button's title), allowEmpty, packs,
+  // onSend(content) (a promise: resolved closes the dialog, rejected shows
+  // its message)}. Returns {open, suspend, resume}.
+  function composerModal(o) {
+    const customs = new Map();
+    const body = modalBody(o.title, false);
+    body.classList.add("composer");
+    const text = el("textarea", { class: "composer-text", rows: String(o.rows || 4), "aria-label": o.placeholder });
+    if (o.initial) text.value = o.initial;
+    const error = errorBox();
+    const send = el("button", { class: "composer-send", type: "button" }, [icon("send-solid")]);
+    const emoji = iconButton("reaction", "Emoji", (e) => {
+      e.stopPropagation();
+      emojiPicker({
+        anchor: emoji, packs: o.packs, keepOpen: true,
+        onPick: (choice) => {
+          const insert = choice.shortcode || choice.key;
+          if (choice.shortcode) customs.set(choice.shortcode, choice.mxc);
+          const at = text.selectionStart == null ? text.value.length : text.selectionStart;
+          text.value = text.value.slice(0, at) + insert + text.value.slice(text.selectionEnd == null ? at : text.selectionEnd);
+          text.selectionStart = text.selectionEnd = at + insert.length;
+          refresh();
+        },
+      });
+    }, "composer-tool");
+    let busy = false, suspended = false;
+    function refresh() {
+      const has = !!text.value.trim();
+      const label = o.sendLabel ? o.sendLabel(text.value) : "Send";
+      send.title = label;
+      send.setAttribute("aria-label", label);
+      send.disabled = busy || (!has && !o.allowEmpty);
+      send.classList.toggle("hidden", !has && !o.allowEmpty);
+    }
+    function submit() {
+      if (send.disabled) return;
+      busy = true;
+      refresh();
+      send.classList.add("busy");
+      error.hide();
+      const composed = composedContent(text.value.trim(), customs);
+      Promise.resolve().then(() => o.onSend(composed)).then(() => {
+        busy = false;
+        closeModal();
+      }, (e) => {
+        busy = false;
+        send.classList.remove("busy");
+        refresh();
+        error.show(e && e.message ? e.message : String(e));
+      });
+    }
+    send.addEventListener("click", submit);
+    text.addEventListener("input", refresh);
+    text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } });
+    const tools = el("div", { class: "composer-bar" }, [o.footer || el("span"), el("div", { class: "push composer-tools" }, [emoji, send])]);
+    const parts = o.previewFirst ? [o.preview, text] : [text, o.preview];
+    parts.forEach((n) => { if (n) body.appendChild(n); });
+    if (o.extra) body.appendChild(o.extra);
+    body.appendChild(error);
+    body.appendChild(tools);
+    refresh();
+    function open() {
+      suspended = false;
+      // Set after: openModal would make it a field's label.
+      text.placeholder = "";
+      openModal(body, () => { if (!suspended && shownEmojiPicker) shownEmojiPicker.close(); });
+      text.placeholder = o.placeholder;
+      text.focus();
+    }
+    return {
+      open: open,
+      // Steps aside for another dialog (the room picker), then comes back.
+      suspend() { suspended = true; },
+      resume: open,
+      refresh: refresh,
+    };
+  }
+
+  // The post a reply or quote is about, small, as Haven's RepostPreview.
+  // p: {avatar, name, nameHtml, html, media}
+  function postPreview(p) {
+    const media = (p.media || []).filter((m) => m.type === "image" || m.type === "gifv" || m.type === "video").slice(0, 4);
+    return el("div", { class: "embed post-preview" }, [
+      el("div", { class: "embed-header" }, [avatarEl(p.avatar, p.name, "sm"), nameNode("span", "name", p.name, p.nameHtml)]),
+      setHtml(el("div", { class: "post-content" }), p.html || ""),
+      media.length ? el("div", { class: "preview-media" }, media.map((m) => m.type === "image"
+        ? el("img", { src: m.url, alt: m.description || "" })
+        : el("div", { class: "preview-video" }, [icon("play")]))) : null,
+    ]);
+  }
+
+  // "Post to": the user's rooms, Social Rooms only until that filter is
+  // removed, as Haven's RoomPickerModal. Resolves to the room or null.
+  // Haven's Social icon: a speech bubble on a green tile.
+  function socialRoomsIcon() {
+    const span = el("span", { class: "social-rooms-icon", "aria-hidden": "true" });
+    span.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16"><defs><linearGradient id="social-tile" x1="0" y1="0" x2="1" y2="1">'
+      + '<stop offset="0" stop-color="#21a77c"/><stop offset="1" stop-color="#0f6f5c"/></linearGradient></defs>'
+      + '<rect width="16" height="16" rx="4" fill="url(#social-tile)"/>'
+      + '<path d="M4.6 4.2h6.8a1.2 1.2 0 0 1 1.2 1.2v3.9a1.2 1.2 0 0 1-1.2 1.2H6.7l-1.9 1.7v-1.7h-.2a1.2 1.2 0 0 1-1.2-1.2V5.4a1.2 1.2 0 0 1 1.2-1.2z" fill="#f6f1e3"/>'
+      + '<circle cx="6" cy="7.35" r=".7" fill="#0f6f5c"/><circle cx="8" cy="7.35" r=".7" fill="#0f6f5c"/><circle cx="10" cy="7.35" r=".7" fill="#0f6f5c"/></svg>';
+    return span;
+  }
+  function pickPostRoom(rooms, title) {
+    return new Promise((resolve) => {
+      let social = true, shown = 20, picked = null;
+      const body = modalBody(title || "Post to");
+      // Its placeholder set once open: openModal would make it a field's label.
+      const input = el("input", { type: "text", class: "room-search", autocomplete: "off", "aria-label": "Search rooms" });
+      const chip = el("span", { class: "filter-chip" }, [socialRoomsIcon(), el("span", { text: "Social Rooms" }),
+        el("button", { type: "button", class: "chip-x", "aria-label": "Remove Social Rooms filter", onclick: () => { social = false; chip.remove(); fill(); input.focus(); } }, [icon("close")])]);
+      const list = el("div", { class: "room-pick-list", role: "listbox" });
+      // A bridged network's icon, named in its tooltip, or its name where
+      // it has no icon (Haven's BridgeProtocolIcon).
+      function bridgeIcon(b) {
+        if (!b.avatar) return el("span", { text: b.name });
+        const img = el("img", { class: "bridge-icon", alt: b.name, title: b.name });
+        mxcImage(b.avatar).then((url) => { if (url) img.src = url; else img.replaceWith(el("span", { text: b.name })); });
+        return img;
+      }
+      function row(r) {
+        const detail = r.bridges.length || r.detail ? el("span", { class: "room-pick-detail" }, [
+          r.bridges.length ? el("span", { class: "room-pick-bridges" }, r.bridges.map(bridgeIcon)) : null,
+          r.detail ? document.createTextNode((r.bridges.length ? " " : "") + r.detail) : null,
+        ]) : null;
+        return el("button", { type: "button", class: "room-pick", role: "option", onclick: () => { picked = r; closeModal(); } }, [
+          mxcAvatar(r.avatar, r.name, ""),
+          el("span", { class: "room-pick-name", text: r.name }),
+          detail,
+        ]);
+      }
+      function fill() {
+        const q = input.value.trim().toLowerCase();
+        const found = rooms.filter((r) => (!social || r.social) && (r.name + " " + r.detail).toLowerCase().includes(q));
+        list.textContent = "";
+        found.slice(0, shown).forEach((r) => list.appendChild(row(r)));
+        if (found.length > shown) list.appendChild(el("button", { type: "button", class: "room-pick more", text: "Show " + (found.length - shown) + " more", onclick: () => { shown = found.length; fill(); } }));
+        if (!found.length) list.appendChild(el("div", { class: "muted pad-s", text: "No results" }));
+      }
+      input.addEventListener("input", () => { shown = 20; fill(); });
+      list.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        const items = [...list.querySelectorAll(".room-pick")];
+        const at = items.indexOf(document.activeElement);
+        const next = items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+        if (next) { e.preventDefault(); next.focus(); }
+      });
+      input.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { const first = list.querySelector(".room-pick"); if (first) { e.preventDefault(); first.focus(); } } });
+      body.appendChild(el("div", { class: "room-search-box" }, [chip, input]));
+      body.appendChild(list);
+      fill();
+      openModal(body, () => resolve(picked));
+      input.placeholder = "Search rooms\u2026"; // after: openModal would make it a field's label
+      input.focus();
+    });
+  }
+
+  // A dialog with a message and choices: [{label, primary, run}].
+  function choiceModal(title, text, choices) {
+    const body = modalBody(title);
+    body.appendChild(el("div", { class: "sub", text: text }));
+    body.appendChild(modalActions(choices.map((c) => (c.primary ? primaryButton : plainButton)(c.label, () => { closeModal(); if (c.run) c.run(); }))));
+    openModal(body);
+  }
+
+  // -- the buttons --
+
+  // Like: clicking likes or unlikes; hovering (350 ms) opens the reaction
+  // picker, as Haven's LikeButton. A long press or right click opens it
+  // too. o: {liked, count, onClick, picker: null or () => emojiPicker's o
+  // without its anchor}.
+  function likeButton(o) {
+    const btn = el("button", { class: "post-action" + (o.liked ? " on" : ""), type: "button" }, [icon("thumb-up"), o.count ? el("span", { text: String(o.count) }) : null]);
+    const label = o.liked ? "Liked, click to undo" : "Like";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-pressed", o.liked ? "true" : "false");
+    btn.addEventListener("click", (e) => { e.stopPropagation(); o.onClick(btn); });
+    if (!o.picker) return btn;
+    let opening = null, closing = null, picker = null;
+    const cancelClose = () => { clearTimeout(closing); closing = null; };
+    const scheduleClose = () => { cancelClose(); closing = setTimeout(() => { if (picker) picker.close(); }, 200); };
+    function show() {
+      clearTimeout(opening);
+      if (picker && picker.node.isConnected) return;
+      picker = emojiPicker(Object.assign({}, o.picker(), { anchor: btn, onHoverOut: scheduleClose, onHoverIn: cancelClose, onClose: () => { picker = null; } }));
+    }
+    btn.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") return; cancelClose(); opening = setTimeout(show, 350); });
+    btn.addEventListener("pointerleave", (e) => { if (e.pointerType !== "mouse") return; clearTimeout(opening); if (picker) scheduleClose(); });
+    btn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); show(); });
+    let press = null;
+    btn.addEventListener("pointerdown", (e) => { if (e.pointerType === "mouse") return; press = setTimeout(() => { press = "done"; show(); }, 500); });
+    btn.addEventListener("pointerup", () => { if (press !== "done") clearTimeout(press); press = null; });
+    return btn;
+  }
+  // The row's four buttons, Haven's order. o: {replies, reposts, quotes,
+  // likes, liked, reposted, onReply, onRepost, onQuote, onLike, picker}.
+  function postButtons(o) {
+    const count = (n) => n ? el("span", { text: String(n) }) : null;
+    const repostLabel = o.reposted ? "Reposted, click to undo" : "Repost";
+    return [
+      postAction("reply", "Reply", (e) => o.onReply(e.currentTarget)),
+      el("button", { class: "post-action" + (o.reposted ? " on" : ""), type: "button", title: repostLabel, "aria-label": repostLabel, "aria-pressed": o.reposted ? "true" : "false",
+        onclick: (e) => { e.stopPropagation(); o.onRepost(e.currentTarget); } }, [icon("restart"), count(o.reposts)]),
+      el("button", { class: "post-action", type: "button", title: "Quote", "aria-label": "Quote", onclick: (e) => { e.stopPropagation(); o.onQuote(e.currentTarget); } },
+        [el("span", { class: "icon quote-glyph", text: "❝", "aria-hidden": "true" }), count(o.quotes)]),
+      likeButton({ liked: o.liked, count: o.likes, onClick: o.onLike, picker: o.picker }),
+    ].map((b, i) => { if (i === 0 && o.replies) b.appendChild(count(o.replies)); return b; });
   }
 
   // -- sidebar ----------------------------------------------------------------------------------------------

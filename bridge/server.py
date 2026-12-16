@@ -39,6 +39,7 @@ from bridge.synapse_client import SynapseClient, SynapseError
 from bridge.third_party_sync import third_party_profile_sync_loop
 from bridge.widget import router as widget_router
 from bridge.widget_browse import router as widget_browse_router
+from bridge.widget_actions import router as widget_actions_router
 from bridge import domains
 from bridge.actor_hosts import ActorHosts, additional_domain_paths
 from bridge.additional_domains import AdditionalDomainHosts
@@ -308,4 +309,5 @@ def create_app(
     app.state.additional_domain_paths = additional_domain_paths
     app.include_router(widget_router)
     app.include_router(widget_browse_router)
+    app.include_router(widget_actions_router)
     return app

@@ -265,7 +265,10 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
     let data = {};
     try { data = await res.json(); } catch (e) {}
-    if (!res.ok) throw new Error(errorMessage(data, res.status));
+    if (!res.ok) {
+      const detail = data && data.detail;
+      throw Object.assign(new Error(errorMessage(data, res.status)), { status: res.status, blockedBy: detail && typeof detail === "object" ? detail.blocked_by : undefined });
+    }
     // What the bot says of it, after any "Done."
     if (Array.isArray(data.messages)) setTimeout(() => toast(data.messages.join("\n\n"), true), 50);
     return data;
@@ -284,6 +287,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       return detail.map((d) => (d && typeof d === "object" && d.msg) ? d.msg : JSON.stringify(d)).join("; ");
     }
     if (detail && typeof detail === "object") {
+      if (typeof detail.message === "string" && detail.message) return detail.message;
       try { return JSON.stringify(detail); } catch (e) {}
     }
     return "Request failed (" + status + ")";
@@ -579,6 +583,299 @@ PAGE = Page(build_page(r"""<!doctype html>
     return holder.node;
   }
 
+  // -- post buttons (shared: ui.js postButtons) -------------------------------------------------------
+
+  // What the user already did to posts, asked of the bridge in batches as
+  // cards are drawn; each card is drawn again once it knows.
+  const mineWaiting = new Map();
+  let mineTimer = null;
+  // What the user did here, by post: {mine, at}. An answer asked for before
+  // then, or a fresh copy of the post from a feed refresh, doesn't undo it.
+  const myActs = new Map();
+  function acted(post) {
+    myActs.set(post.uri, { mine: post.mine, at: performance.now() });
+    if (myActs.size > 500) myActs.delete(myActs.keys().next().value);
+  }
+  function wantMine(post, onChange) {
+    if (post.mine !== undefined || !actingViaBridge()) return;
+    // A fresh copy of a post just acted on starts out as the user left it.
+    const act = myActs.get(post.uri);
+    post.mine = act && performance.now() - act.at < 120000 ? Object.assign({}, act.mine) : null;
+    if (!mineWaiting.has(post.uri)) mineWaiting.set(post.uri, []);
+    mineWaiting.get(post.uri).push({ post: post, onChange: onChange });
+    clearTimeout(mineTimer);
+    mineTimer = setTimeout(askMine, 60);
+  }
+  function askMine() {
+    const batch = new Map(mineWaiting);
+    mineWaiting.clear();
+    const uris = [...batch.keys()];
+    const askedAt = performance.now();
+    for (let i = 0; i < uris.length; i += 100) {
+      const part = uris.slice(i, i + 100);
+      api("/widget/api/post/mine", { method: "POST", body: { uris: part } }).then((data) => {
+        part.forEach((uri) => (batch.get(uri) || []).forEach((w) => {
+          let m = data.posts[uri] || null;
+          const act = myActs.get(uri);
+          // Also for a while after: a Matrix reaction reaches the bridge's
+          // records only once the homeserver has passed it on.
+          if (act && (act.at >= askedAt || performance.now() - act.at < 120000)) m = Object.assign({}, m, { like: act.mine.like, repost: act.mine.repost, reactions: act.mine.reactions });
+          w.post.mine = m;
+          if (m && m.room_id) Object.assign(w.post, { already_imported: true, matrix_room_id: m.room_id, matrix_event_id: m.event_id });
+          w.onChange();
+        }));
+      }).catch(() => part.forEach((uri) => (batch.get(uri) || []).forEach((w) => { w.post.mine = undefined; })));
+    }
+  }
+  // Acting through the bridge, as one of the user's identities (minted as a
+  // shadow one for a reply or like if they have none).
+  function actingViaBridge() { return !!(ctx && sessionId && !outsider && !bridge.absent); }
+  let postCapsAsked = null;
+  function askPostCaps() {
+    if (!postCapsAsked) postCapsAsked = widgetHost.request(postCapabilities(ctx.matrix_user_id)).catch(() => widgetHost.approved);
+    return postCapsAsked;
+  }
+  let packsLoaded = null;
+  function myPacks() {
+    if (!packsLoaded) packsLoaded = askPostCaps().then(imagePacks).catch(() => []);
+    return packsLoaded;
+  }
+  function needSignIn(what) {
+    const choices = [{ label: "OK", primary: !bridge.offer }];
+    if (bridge.offer) choices.unshift({ label: "Sign In", primary: true, run: () => signInToBridge("Fediverse") });
+    choiceModal("Sign in to " + what, "To " + what + ", sign in to a Fediverse bridge with a fediverse identity.", choices);
+  }
+  function sent(r) {
+    const problem = widgetError(r);
+    if (problem) throw new Error(problem);
+    return r.event_id;
+  }
+  async function redactAll(events) {
+    if (events.length && !canSend("m.room.redaction")) throw new Error("Your Matrix client didn't allow this widget to undo it.");
+    for (const e of events) sent(await widgetHost.redact(e.room_id, e.event_id));
+  }
+  // A slow homeserver (504) partway through bringing a post in: the work
+  // done so far stays done, so asking again finishes it.
+  async function patiently(call) {
+    for (let tries = 1; ; tries++) {
+      try { return await call(); } catch (e) { if (e.status !== 504 || tries >= 3) throw e; }
+    }
+  }
+  function preparePost(post, purpose) {
+    return patiently(() => api("/widget/api/post/prepare", { method: "POST", body: { uri: post.uri, purpose: purpose, seen_on: post.local_domain || undefined, local_id: post.local_id || undefined } })).then((p) => {
+      Object.assign(post, { already_imported: true, matrix_room_id: p.room_id, matrix_event_id: p.event_id });
+      if (post.mine) post.mine.member = p.member;
+      return p;
+    });
+  }
+  function bump(post, field, by) {
+    post.counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
+    post.counts[field] = Math.max(0, (post.counts[field] || 0) + by);
+  }
+  function previewOf(post) {
+    return postPreview({ avatar: post.author.avatar_url, name: post.author.display_name, nameHtml: post.author.display_name_html, html: post.content_html, media: post.media });
+  }
+
+  // A like (👍) or reaction: in Matrix when the post is in a room the user
+  // is in, otherwise straight over federation. Again: undone.
+  async function react(post, btn, onChange, key, shortcode) {
+    if (!actingViaBridge()) { needSignIn("like posts"); return; }
+    const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+    const isLike = key === LIKE_KEY;
+    const current = isLike ? mine.like : (mine.reactions || []).find((r) => r.key === key);
+    postActionBusy(btn, true);
+    try {
+      await askPostCaps();
+      if (current) {
+        if (current.events && current.events.length) await redactAll(current.events);
+        else await api("/widget/api/post/react", { method: "POST", body: { uri: post.uri, key: key, undo: true } });
+        if (isLike) { mine.like = null; bump(post, "favourites", -1); }
+        else mine.reactions = mine.reactions.filter((r) => r.key !== key);
+      } else {
+        let events = [];
+        if (post.matrix_room_id && post.matrix_event_id && mine.member && canSend("m.reaction")) {
+          const content = { "m.relates_to": { rel_type: "m.annotation", event_id: post.matrix_event_id, key: key } };
+          if (shortcode) content.shortcode = shortcode;
+          events = [{ room_id: post.matrix_room_id, event_id: sent(await widgetHost.sendEvent(post.matrix_room_id, "m.reaction", content)) }];
+        } else {
+          await api("/widget/api/post/react", { method: "POST", body: { uri: post.uri, key: key, shortcode: shortcode || undefined } });
+        }
+        if (isLike) { mine.like = { events: events }; bump(post, "favourites", 1); }
+        else (mine.reactions = mine.reactions || []).push({ key: key, events: events });
+      }
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
+  function needProfileToRepost(post, onChange) {
+    const p = known().profile || {};
+    const choices = [{ label: "Quote Post", run: () => openQuote(post, onChange) }];
+    if (p.access === "eligible") choices.push({ label: "Create Profile", primary: true, run: () => { currentTab = "profile"; render(); openCreateProfile(); } });
+    choiceModal("You need a profile to repost", "Reposts go to your profile, which you don't have yet. You can quote the post in one of your rooms instead.", choices);
+  }
+
+  // A repost: a record of the post in the user's Profile Room (and a 🔁 on
+  // it where they can react), which the bridge sends out as a boost.
+  async function repost(post, btn, onChange) {
+    if (!actingViaBridge()) { needSignIn("repost"); return; }
+    const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+    if (!mine.repost && !ctx.profile_room) { needProfileToRepost(post, onChange); return; }
+    postActionBusy(btn, true);
+    try {
+      await askPostCaps();
+      if (mine.repost) {
+        await redactAll(mine.repost.events || []);
+        mine.repost = null;
+        bump(post, "reblogs", -1);
+      } else {
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+        const p = await preparePost(post, "repost");
+        const room = p.profile_room || ctx.profile_room;
+        const events = [{ room_id: room, event_id: sent(await widgetHost.sendEvent(room, "m.room.message", repostContent(p))) }];
+        if (p.member && canSend("m.reaction")) {
+          const r = await widgetHost.sendEvent(p.room_id, "m.reaction", { "m.relates_to": { rel_type: "m.annotation", event_id: p.event_id, key: REPOST_KEY } });
+          if (!widgetError(r)) events.push({ room_id: p.room_id, event_id: r.event_id });
+        }
+        mine.repost = { events: events };
+        bump(post, "reblogs", 1);
+      }
+      acted(post);
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
+  // A quote, to a room the user picks ("Your Profile" first). Without words
+  // it's a plain repost there.
+  async function openQuote(post, onChange, initial) {
+    if (!actingViaBridge()) { needSignIn("quote posts"); return; }
+    await askPostCaps();
+    const me = ctx.matrix_user_id;
+    const roomsLoaded = postableRooms(me, ctx.profile_room).catch(() => []);
+    let target = null;
+    const label = el("span", { class: "text", text: "Select a room" });
+    const pic = el("span", {}, [avatarEl("", "?", "")]);
+    function setTarget(r) {
+      target = r;
+      label.textContent = r.room_id === ctx.profile_room ? "Your Profile" : r.name;
+      pic.replaceChildren(mxcAvatar(r.avatar, r.name, ""));
+    }
+    let composer = null;
+    const postTo = el("button", { type: "button", class: "post-to-btn", onclick: async () => {
+      composer.suspend();
+      const r = await pickPostRoom(await roomsLoaded);
+      composer.resume();
+      if (r) setTarget(r);
+    } }, [pic, label, icon("chevron-down")]);
+    roomsLoaded.then((rooms) => {
+      if (target) return;
+      const first = rooms.find((r) => r.room_id === ctx.profile_room) || rooms.find((r) => r.social) || rooms[0];
+      if (first) setTarget(first);
+    });
+    composer = composerModal({
+      title: "Quote post", placeholder: "Add your comment…", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
+      footer: el("div", { class: "post-to" }, [el("span", { text: "Post to:" }), postTo]),
+      sendLabel: (text) => text.trim() ? "Quote Post" : "Repost", packs: myPacks(),
+      onSend: async (composed) => {
+        if (!target) throw new Error("Choose a room to post to.");
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+        const p = await preparePost(post, "quote");
+        const content = composed.body ? quoteContent(composed, p) : repostContent(p);
+        const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", content));
+        const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+        const events = [{ room_id: target.room_id, event_id: id }];
+        if (p.member && canSend("m.reaction")) {
+          const r = await widgetHost.sendEvent(p.room_id, "m.reaction", { "m.relates_to": { rel_type: "m.annotation", event_id: p.event_id, key: REPOST_KEY } });
+          if (!widgetError(r)) events.push({ room_id: p.room_id, event_id: r.event_id });
+        }
+        if (!composed.body && !mine.repost) { mine.repost = { events: events }; bump(post, "reblogs", 1); acted(post); }
+        toast(composed.body ? "Quoted." : "Reposted.", true);
+        onChange();
+      },
+    });
+    composer.open();
+  }
+
+  // A reply: sent by the user in the post's thread when they are in its
+  // room, otherwise by the bridge for them (with their name and picture).
+  // With a Profile Room, optionally also cross-posted there (Haven's
+  // crossPostReplies), only once the reply itself has gone out.
+  const CROSS_POST_KEY = "fediverse-bridge-cross-post-replies";
+  function openReply(post, onChange) {
+    if (!actingViaBridge()) { needSignIn("reply"); return; }
+    askPostCaps();
+    let crossPost = !!recall(CROSS_POST_KEY).on;
+    const extra = ctx.profile_room
+      ? checkRow("Also post this reply to your profile", crossPost, (on) => { crossPost = on; remember(CROSS_POST_KEY, { on: on }); })
+      : null;
+    composerModal({
+      title: "Reply to " + (post.author.display_name || post.author.handle), placeholder: "Write a reply\u2026", rows: 4,
+      preview: previewOf(post), previewFirst: true, extra: extra, sendLabel: () => "Reply", packs: myPacks(),
+      onSend: async (composed) => {
+        await askPostCaps();
+        let p;
+        try {
+          p = await preparePost(post, "reply");
+          if (p.member && canSend("m.room.message")) {
+            sent(await widgetHost.sendEvent(p.room_id, "m.room.message", replyContent(composed, p.thread_root, p.event_id)));
+          } else {
+            await patiently(() => api("/widget/api/post/reply", { method: "POST", body: { uri: post.uri, content: composed, seen_on: post.local_domain || undefined, local_id: post.local_id || undefined } }));
+          }
+        } catch (e) {
+          if (!e.blockedBy) throw e;
+          // Its server refuses this bridge: a quote is offered instead, once
+          // this dialog has closed.
+          setTimeout(() => cantReply(post, onChange, e.message, composed.body), 0);
+          return;
+        }
+        bump(post, "replies", 1);
+        if (crossPost && ctx.profile_room && canSend("m.room.message")) {
+          const r = await widgetHost.sendEvent(ctx.profile_room, "m.room.message", replyRecordContent(composed, p));
+          if (widgetError(r)) toast("Replied, but it couldn't be posted to your profile: " + widgetError(r), false);
+          else toast("Replied, and posted to your profile.", true);
+        } else {
+          toast("Replied.", true);
+        }
+        onChange();
+      },
+    }).open();
+  }
+  function cantReply(post, onChange, why, text) {
+    choiceModal("You can't reply to this post", why + " You can still quote it to your own followers.", [
+      { label: "Cancel" },
+      { label: "Quote Post", primary: true, run: () => openQuote(post, onChange, text) },
+    ]);
+  }
+
+  function buttonsFor(post, onChange) {
+    wantMine(post, onChange);
+    const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
+    const mine = post.mine || {};
+    // The reaction picker only where a reaction can land: the post's room in
+    // Matrix, or a server that takes reactions.
+    const picker = actingViaBridge() && (mine.member || mine.reacts) ? () => ({
+      packs: mine.member || mine.reacts ? myPacks() : [],
+      chosen: new Set((mine.reactions || []).map((r) => r.key).concat(mine.like ? [LIKE_KEY] : [])),
+      onPick: (choice) => react(post, null, onChange, choice.key, choice.shortcode),
+    }) : null;
+    return postButtons({
+      replies: counts.replies, reposts: counts.reblogs, likes: counts.favourites,
+      liked: !!mine.like, reposted: !!mine.repost, picker: picker,
+      onReply: () => openReply(post, onChange),
+      onRepost: (btn) => repost(post, btn, onChange),
+      onQuote: () => openQuote(post, onChange),
+      onLike: (btn) => react(post, btn, onChange, LIKE_KEY),
+    });
+  }
+
   // Cards drawn before the context came, which says who may import.
   let drawnEarly = [];
   function contextKnown() {
@@ -603,7 +900,6 @@ PAGE = Page(build_page(r"""<!doctype html>
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
       relations.push(relationLine("↩", "reply to", hint || "", post.reply_hint_display_name ? post.reply_hint_display_name_html : "", hint ? "'s post" : " a post", open));
     }
-    const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
     const b = post.boosted_by;
     return postCard({
       avatar: post.author.avatar_url, name: post.author.display_name, nameHtml: post.author.display_name_html,
@@ -613,19 +909,14 @@ PAGE = Page(build_page(r"""<!doctype html>
       relations: relations, html: post.content_html, focused: focused, onOpen: open,
       // full_url is the full-resolution file; url may be a smaller preview.
       media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description })),
-      counts: [
-        { icon: "reply", count: counts.replies, title: "Replies" },
-        { icon: "restart", count: counts.reblogs, title: "Reposts" },
-        { icon: "thumb-up", count: counts.favourites, title: "Favorites" },
-      ],
       reactions: post.reactions,
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
-      actions: [post.already_imported
+      actions: buttonsFor(post, onChange).concat([post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
           ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange))
-          : postActionLink("Open on " + (post.instance || "their instance"), post.url)],
+          : postActionLink("Open on " + (post.instance || "their instance"), post.url)]),
     });
   }
 
@@ -758,8 +1049,10 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // Which of posts are in Matrix isn't waited for: each card is told
   // (renderPostCard) if its post turns out to be.
+  // Only for those signed in to the bridge: a post's Matrix copy is theirs
+  // to act on, never shown to anyone else (the bridge refuses them anyway).
   function lookUpInMatrix(posts) {
-    if (!posts.length) return;
+    if (!posts.length || outsider || bridge.absent) return;
     const answer = api("/widget/api/known/posts", { method: "POST", body: { uris: posts.map((p) => p.uri) } })
       .then((data) => data.known, () => ({}));
     posts.forEach((post) => {

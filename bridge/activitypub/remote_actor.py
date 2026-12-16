@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+from contextvars import ContextVar
+
 import httpx
 from fastapi import Request
 
@@ -11,6 +14,13 @@ from bridge.activitypub.urls import main_key_id, username_from_actor_url
 
 class RemoteActorFetchError(Exception):
     """Raised when a remote actor document can't be fetched or parsed."""
+
+
+# Documents already known by other means, by id, which fetch_actor returns
+# in place of fetching them: a post and its author rebuilt from a server's
+# public Mastodon API when it refuses this bridge's signed fetches (see
+# bridge.commands.import_from_public_api).
+known_documents: ContextVar[dict[str, dict] | None] = ContextVar("known_documents", default=None)
 
 
 async def fetch_actor(request: Request, actor_id: str) -> dict:
@@ -31,6 +41,9 @@ async def fetch_actor(request: Request, actor_id: str) -> dict:
     it (the signature is simply ignored), so there's no reason to make it
     optional/conditional.
     """
+    known = (known_documents.get() or {}).get(actor_id)
+    if known is not None:
+        return copy.deepcopy(known)
     config = request.app.state.config
     service_actor = request.app.state.service_actor
     headers = {"Accept": "application/activity+json"}

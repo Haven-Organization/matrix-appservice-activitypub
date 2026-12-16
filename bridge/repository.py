@@ -548,7 +548,8 @@ class ReactionRecord:
     # different remote instances.
     custom_emoji_mxc: str | None = None
     # "Like", "EmojiReact" or "Announce", and the emoji (unicode, or a
-    # custom emoji's :shortcode:) of an EmojiReact. Set on rows with no
+    # custom emoji's mxc:// as its Matrix reaction's key would be) of an
+    # EmojiReact. Set on rows with no
     # Matrix event; a Matrix-backed row's own event says both.
     activity_type: str | None = None
     reaction_key: str | None = None

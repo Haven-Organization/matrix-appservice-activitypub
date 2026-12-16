@@ -415,7 +415,7 @@
   .post-action.busy { position: relative; opacity: 1; }
   .post-action.busy .icon { visibility: hidden; }
   .post-action.busy::after {
-    content: ""; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+    content: ""; box-sizing: border-box; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
     border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite;
   }
   .post-action.on { color: var(--accent); }
@@ -426,6 +426,85 @@
   .skel-card { display: flex; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
   .skel-card .avatar.skel { width: 40px; height: 40px; border-radius: 50%; }
   .skel-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+
+  /* -- post buttons: composer, room picker, emoji picker (Haven's Social app) ------------------------ */
+  .quote-glyph { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; font-size: 18px; line-height: 1; }
+  .modal.composer { display: flex; flex-direction: column; gap: 12px; }
+  .modal.composer .modal-head { margin-bottom: 0; }
+  .composer-text {
+    width: 100%; min-height: 96px; padding: 12px; resize: vertical; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); font: inherit; line-height: 22px;
+  }
+  .composer-text:focus { outline: none; border-color: var(--link); }
+  .composer-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+  .composer-tools { display: flex; align-items: center; gap: 4px; }
+  .composer-tool { color: var(--text-2); }
+  .composer-send {
+    position: relative; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: 50%;
+    background: var(--accent); color: var(--on-accent, #fff); cursor: pointer;
+  }
+  .composer-send .icon { width: 20px; height: 20px; }
+  .composer-send:disabled { opacity: .5; cursor: default; }
+  .composer-send.busy .icon { visibility: hidden; }
+  .composer-send.busy::after {
+    content: ""; box-sizing: border-box; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+    border-radius: 50%; border: 2px solid rgba(255, 255, 255, .4); border-top-color: #fff; animation: spin .8s linear infinite;
+  }
+  .post-preview { margin: 0; max-height: 240px; overflow: hidden; }
+  .post-preview .post-content { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .preview-media { display: flex; gap: 4px; margin-top: 8px; }
+  .preview-media img, .preview-video { width: 72px; height: 96px; object-fit: cover; border-radius: 4px; background: var(--line); }
+  .preview-video { display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+  .post-to { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); min-width: 0; }
+  .post-to-btn {
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .post-to-btn:hover { background: var(--system); }
+  .post-to-btn .avatar { width: 22px; height: 22px; font-size: 11px; }
+  .post-to-btn .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .post-to-btn .icon { width: 16px; height: 16px; color: var(--text-2); }
+  /* As Haven's RoomPickerModal. */
+  .modal:has(> .room-pick-list) { display: flex; flex-direction: column; height: 70vh; }
+  .room-search-box { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 12px; margin-bottom: 16px; border: 1px solid var(--line-strong); border-radius: 8px; }
+  .room-search { flex: 1; min-width: 0; padding: 4px 0; border: none; background: transparent; color: var(--text); font: inherit; font-size: 14px; }
+  .room-search:focus { outline: none; }
+  .filter-chip { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 4px 8px; border-radius: 8px; background: var(--line-strong); color: var(--text); font-size: 15px; }
+  .social-rooms-icon, .social-rooms-icon svg { display: block; width: 16px; height: 16px; flex-shrink: 0; }
+  .chip-x { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 1px; border: none; border-radius: 8px; background: var(--system); color: var(--text-2); cursor: pointer; }
+  .chip-x:hover { color: var(--text); }
+  .chip-x .icon { width: 12px; height: 12px; }
+  .room-pick-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding-right: 8px; }
+  .room-pick {
+    display: flex; align-items: center; flex-shrink: 0; width: 100%; height: 40px; padding: 4px; border: none; border-radius: 8px;
+    background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  }
+  .room-pick:hover, .room-pick:focus { background: var(--system); outline: none; }
+  .room-pick .avatar { width: 32px; height: 32px; margin-right: 12px; font-size: 14px; flex-shrink: 0; }
+  .room-pick-name, .room-pick-detail { line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .room-pick-name { font-size: 15px; flex-shrink: 0; max-width: 70%; }
+  .room-pick-detail { min-width: 0; margin-left: 8px; font-size: 12px; color: var(--text-3, var(--text-2)); }
+  .room-pick-bridges { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+  .bridge-icon { width: 16px; height: 16px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
+  .room-pick.more { justify-content: center; color: var(--link); }
+  .pad-s { padding: 8px; }
+  .emoji-picker {
+    position: fixed; z-index: 90; display: grid; grid-template-rows: auto auto 1fr; width: 332px; height: 340px; padding: 8px; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--bg); box-shadow: 0 4px 24px rgba(0, 0, 0, .2);
+  }
+  .emoji-search { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+  .emoji-search:focus { outline: none; border-color: var(--link); }
+  .emoji-rail { display: flex; gap: 2px; padding: 6px 0; overflow-x: auto; border-bottom: 1px solid var(--line); }
+  .emoji-tab { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: none; border-radius: 6px; background: none; font-size: 18px; cursor: pointer; }
+  .emoji-tab:hover { background: var(--system); }
+  .emoji-tab img { width: 22px; height: 22px; object-fit: contain; }
+  .emoji-scroll { overflow-y: auto; padding-top: 4px; }
+  .emoji-head { padding: 8px 4px 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+  .emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); }
+  .emoji-cell { display: flex; align-items: center; justify-content: center; height: 36px; padding: 0; border: none; border-radius: 6px; background: none; font-size: 22px; cursor: pointer; }
+  .emoji-cell:hover { background: var(--system); }
+  .emoji-cell.on { background: var(--accent-subtle); }
+  .emoji-cell img { width: 28px; height: 28px; object-fit: contain; }
 
   /* -- full-bleed pages: thread, profile ------------------------------------------------------------ */
   .bleed { margin: calc(-1 * var(--gut)) calc(-1 * var(--gut)) 0; }

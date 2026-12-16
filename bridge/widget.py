@@ -36,6 +36,7 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
@@ -360,6 +361,16 @@ async def _create_profile_context(request: Request, user: str) -> dict[str, Any]
 # -- context -------------------------------------------------------------------
 
 
+async def _profile_room(request: Request, matrix_user_id: str) -> str | None:
+    from bridge.identity_resolution import resolve_acting_identity
+    from bridge.shadow_identity import has_full_profile
+
+    acting = await resolve_acting_identity(request, sender=matrix_user_id, room_id="")
+    if acting is None or not acting.room_id or not await has_full_profile(request, matrix_user_id):
+        return None
+    return acting.room_id
+
+
 @router.get("/widget/api/context")
 async def widget_context(request: Request) -> JSONResponse:
     matrix_user_id = _session_user(request)
@@ -378,6 +389,8 @@ async def widget_context(request: Request) -> JSONResponse:
             "can_import": await may_import(request, matrix_user_id),
             "profile": await _create_profile_context(request, matrix_user_id),
             "own_username": own_actor.username if own_actor else None,
+            # Where the post buttons' reposts go: the acting identity's Profile Room.
+            "profile_room": await _profile_room(request, matrix_user_id),
             "backfill_default_count": config.bridge.backfill_default_count,
             "command_prefix": _COMMAND_PREFIX,
             "custom_identities_enabled": config.bridge.custom_identities_enabled,
@@ -1412,6 +1425,8 @@ async def widget_import(request: Request) -> JSONResponse:
         await _handle_import(request, sender=matrix_user_id, room_id="", url=url)
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver rejected that action -- try again.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(504, "The homeserver was too slow bringing that post in. Try again in a moment.") from exc
     repository = request.app.state.repository
     federated = await repository.get_federated_event_by_ap_object(url)
     return JSONResponse({
