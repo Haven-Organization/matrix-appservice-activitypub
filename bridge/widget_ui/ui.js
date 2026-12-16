@@ -2023,6 +2023,51 @@
     return el("span", { class: "post-action-group" }, [open, el("span", { class: "post-done", title: "Imported", role: "img", "aria-label": "Imported" }, [icon("check-circle-solid")])]);
   }
 
+  // Replies the user sent from here, by the uri of the post they answer:
+  // shown under it in its thread at once, as a network or the bridge can
+  // take a while to have them, until the thread loaded again has them
+  // itself (or ten minutes have gone by). me: {name, handle, avatar}.
+  const sentReplies = new Map();
+  const SENT_REPLY_MS = 600000;
+  function keepSentReply(parentUri, composed, me) {
+    if (!parentUri || !composed) return;
+    const list = (sentReplies.get(parentUri) || []).filter((r) => Date.now() - r.at < SENT_REPLY_MS);
+    const file = composed.file && /^(image|video)\//.test(composed.file.type) ? composed.file : null;
+    list.push({
+      at: Date.now(), composed: composed, me: me || {},
+      media: file ? [{ type: file.type.split("/")[0], url: URL.createObjectURL(file), description: file.name }] : [],
+    });
+    sentReplies.set(parentUri, list);
+  }
+  // Words to compare by: no markup, no spaces at all (a paragraph break
+  // in one copy is a space or nothing in another).
+  function bareWords(text) { return String(text || "").replace(/\s+/g, ""); }
+  function htmlWords(html) {
+    const box = document.createElement("div");
+    setHtml(box, html || "");
+    return bareWords(box.textContent);
+  }
+  // Cards for the replies to parentUri sent from here that `replies` (the
+  // thread as just loaded: posts with content_html) doesn't have yet.
+  function sentReplyCards(parentUri, replies) {
+    const now = Date.now();
+    const loaded = (replies || []).map((r) => ({ words: htmlWords(r.content_html), media: (r.media || []).length > 0, at: Date.parse(r.created_at || "") || 0 }));
+    const left = (sentReplies.get(parentUri) || []).filter((r) => {
+      if (now - r.at >= SENT_REPLY_MS) return false;
+      const words = bareWords(r.composed.body).slice(0, 80);
+      return !loaded.some((l) => words ? l.words.includes(words) : l.media && l.at >= r.at - 60000);
+    });
+    if (left.length) sentReplies.set(parentUri, left); else sentReplies.delete(parentUri);
+    return left.map((r) => ({
+      post: postCard({
+        avatar: r.me.avatar || null, name: r.me.name || "You", handle: r.me.handle || "",
+        time: new Date(r.at).toISOString(), media: r.media,
+        html: r.composed.format ? r.composed.formatted_body : textHtml(r.composed.body || ""),
+        actions: [el("span", { class: "muted small", text: "Just sent from here" })],
+      }),
+    }));
+  }
+
   // A thread, laid out as Haven's: ancestors joined by a line, the focused
   // post, then each reply (with the author's answer to it, if any).
   // Each part is an already made post card.

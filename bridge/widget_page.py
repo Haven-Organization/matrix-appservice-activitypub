@@ -1223,6 +1223,19 @@ PAGE = Page(build_page(r"""<!doctype html>
     }).open();
   }
 
+  // Who a reply sent from here shows as until the thread has it: the
+  // account acting (login: the user's own network account).
+  function sentAs(login) {
+    if (login) return { name: login.handle || login.domain, handle: (login.handle || "") + "@" + login.domain };
+    const a = identityState.active || (ctx && ctx.profile) || {};
+    return { name: a.display_name || a.handle, handle: a.handle, avatar: a.icon_url || a.avatar_url };
+  }
+  // A reply sent: shown at once under the post in its open thread.
+  function replySent(post, composed, login) {
+    keepSentReply(post.uri, composed, sentAs(login));
+    if (threadView) render();
+  }
+
   // A reply as the user's own account, on its instance only, with its
   // content warning and who may see it.
   function openNetworkReply(login, post, onChange) {
@@ -1239,6 +1252,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         const found = await remoteStatus(login, post);
         await onInstance.post(login, Object.assign({ status: composed.body, in_reply_to_id: found.id, media_ids: await remoteMedia(login, composed) }, options.fields()));
         bump(post, "replies", 1);
+        replySent(post, composed, login);
         toast("Replied.", true);
         onChange();
       },
@@ -1280,6 +1294,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           return;
         }
         bump(post, "replies", 1);
+        replySent(post, composed, null);
         if (crossPost && ctx.profile_room && canSend("m.room.message")) {
           const r = await widgetHost.sendEvent(ctx.profile_room, "m.room.message", replyRecordContent(composed, p));
           if (widgetError(r)) toast("Replied, but it couldn't be posted to your profile: " + widgetError(r), false);
@@ -2389,11 +2404,11 @@ PAGE = Page(build_page(r"""<!doctype html>
         cards.push(renderLiveCard(p, { focused: isFocus, knownChildUri: knownChildUri }));
       });
       const focus = cards.pop();
-      content.appendChild(threadLayout(cards, focus, (data.replies || []).map((reply) => ({
+      content.appendChild(threadLayout(cards, focus, sentReplyCards(data.post.uri, data.replies).concat((data.replies || []).map((reply) => ({
         post: renderLiveCard(reply),
         // The focused post's author went on answering this reply.
         answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null,
-      }))));
+      })))));
     }).catch((e) => {
       content.innerHTML = "";
       content.appendChild(pageFailed(e, "Couldn't load that thread.", render));
