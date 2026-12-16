@@ -1446,7 +1446,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     // _misskey_actor_id): openAccountProfile looks it up from the handle.
     const opener = (who) => (who.actor_id || who.handle || who.local) ? () => openAccountProfile(who.actor_id, who.handle, who.local) : null;
     const relations = [];
-    if (post.in_reply_to) {
+    // Not in a thread where the post it answers shows just above.
+    if (post.in_reply_to && !(opts && opts.inThread)) {
       const hint = post.reply_hint_display_name || post.reply_hint_handle;
       relations.push(relationLine("↩", "reply to", hint || "", post.reply_hint_display_name ? post.reply_hint_display_name_html : "", hint ? "'s post" : " a post", open));
     }
@@ -2401,13 +2402,13 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (knownChildUri && p.counts && (p.counts.replies || 0) < 1) {
           p.counts = Object.assign({}, p.counts, { replies: 1 });
         }
-        cards.push(renderLiveCard(p, { focused: isFocus, knownChildUri: knownChildUri }));
+        cards.push(renderLiveCard(p, { focused: isFocus, knownChildUri: knownChildUri, inThread: i > 0 }));
       });
       const focus = cards.pop();
       content.appendChild(threadLayout(cards, focus, sentReplyCards(data.post.uri, data.replies).concat((data.replies || []).map((reply) => ({
-        post: renderLiveCard(reply),
+        post: renderLiveCard(reply, { inThread: true }),
         // The focused post's author went on answering this reply.
-        answer: reply.op_reply ? renderLiveCard(reply.op_reply) : null,
+        answer: reply.op_reply ? renderLiveCard(reply.op_reply, { inThread: true }) : null,
       })))));
     }).catch((e) => {
       content.innerHTML = "";
