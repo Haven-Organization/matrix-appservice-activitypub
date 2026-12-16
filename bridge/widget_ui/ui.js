@@ -149,6 +149,20 @@
       return listed && typeof listed[BRIDGE_KIND] === "string" ? cleanBase(listed[BRIDGE_KIND]) : null;
     } catch (e) { return null; }
   }
+  // A widget a bridge serves, opened by someone this bridge treats as an
+  // outsider: the bridge of this kind their own homeserver lists, which
+  // signs them in as one of its users, if it isn't this one. Its address
+  // comes from their homeserver (the OpenID token's), never from the URL.
+  async function homeBridgeOf(serverName) {
+    if (BUNDLED || typeof serverName !== "string" || !serverName) return null;
+    const base = await wellKnownBridge(serverName);
+    return base && hostOf(base) !== location.host ? base : null;
+  }
+  // Whether a session's bridge speaks at least this page's API: a page
+  // served by one bridge may be newer than the user's own.
+  function speaksOurApi(session) {
+    return !!session && session.api >= WIDGET_API && !(session.api_min > WIDGET_API);
+  }
   // Whether base is a bridge of this kind: its manifest says so.
   async function isBridge(base) {
     try {

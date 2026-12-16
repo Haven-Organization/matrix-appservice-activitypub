@@ -211,6 +211,25 @@ PAGE = Page(build_page(r"""<!doctype html>
     sessionId = session.session_id; outsider = !!session.outsider;
   }
 
+  // A session with the bridge the user's own homeserver lists (ui.js
+  // homeBridgeOf), which then answers everything this page asks; null, and
+  // this bridge kept, if there is none or it won't have them.
+  async function signInAtHome(creds) {
+    const base = await homeBridgeOf(creds.matrix_server_name);
+    if (!base) return null;
+    const before = bridge.base;
+    bridge.base = base;
+    try {
+      const session = await api("/widget/api/session", {
+        method: "POST",
+        body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+      });
+      if (!session.outsider && speaksOurApi(session)) return session;
+    } catch (e) {}
+    bridge.base = before;
+    return null;
+  }
+
   // A bundled copy older than its bridge has to do without it.
   function tooOld(session) {
     if (!(session.api_min > WIDGET_API)) return false;
@@ -3547,11 +3566,22 @@ PAGE = Page(build_page(r"""<!doctype html>
       if (!bridge.absent) {
         const creds = await getOpenIdToken();
         if (myGeneration !== startGeneration) return; // cancelled, or superseded by a newer attempt
-        const session = await api("/widget/api/session", {
-          method: "POST",
-          body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
-        });
+        let session = null, refused = null;
+        try {
+          session = await api("/widget/api/session", {
+            method: "POST",
+            body: { access_token: creds.access_token, matrix_server_name: creds.matrix_server_name },
+          });
+        } catch (e) { refused = e; }
         if (myGeneration !== startGeneration) return;
+        // Not one of this bridge's users: their own homeserver's bridge,
+        // if it has one, so its posts and rooms are theirs.
+        if (refused || session.outsider) {
+          const home = await signInAtHome(creds);
+          if (myGeneration !== startGeneration) return;
+          if (home) { session = home; refused = null; }
+        }
+        if (refused) throw refused;
         if (!tooOld(session) && acceptSession(session)) { sessionId = session.session_id; outsider = !!session.outsider; }
       }
       if (bridge.absent) outsider = true;
