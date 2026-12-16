@@ -1208,6 +1208,7 @@
   // The widget API versions this widget speaks (no MSC2762 update_state:
   // it reads state with read_events).
   const WIDGET_API_VERSIONS = ["0.0.1", "0.0.2", "org.matrix.msc2762", "org.matrix.msc2871", "org.matrix.msc2974", "org.matrix.msc4039"];
+  const HAVEN_CREATE_PROFILE = "software.haven.create_profile";
   const widgetHost = {
     send: null,
     approved: new Set(),
@@ -1262,6 +1263,13 @@
     // which the client turns into a redaction).
     redact(roomId, eventId) {
       return this.send("send_event", { type: "m.room.redaction", content: { redacts: eventId }, redacts: eventId, room_id: roomId }, 30000);
+    },
+    // Haven's Create Profile, opened for the user: the
+    // "software.haven.create_profile" action, which isn't part of the widget
+    // API (other clients say they don't know it). Resolves to {} once it is
+    // open, {error: {message}} where the client can't, or null.
+    openHavenCreateProfile() {
+      return this.present() ? this.send(HAVEN_CREATE_PROFILE, {}, 10000) : Promise.resolve(null);
     },
     // An object URL of the file, or "".
     async download(mxc) {
@@ -2051,7 +2059,7 @@
       "org.matrix.msc2762.send.event:m.room.redaction", "org.matrix.msc4039.download_file",
       receive("m.room.create"), receive("m.room.name"), receive("m.room.avatar"), receive("m.room.canonical_alias"),
       receive("m.room.power_levels"), receive("m.room.member#" + me), receive("m.bridge"), receive("uk.half-shot.bridge"),
-      receive("m.space.parent"),
+      receive("m.space.parent"), receive("org.matrix.msc4501.social.profile_user_id"),
     ].concat(IMAGE_PACK_TYPES.map(receive));
   }
   function canSend(type) { return widgetHost.has("org.matrix.msc2762.timeline:*") && widgetHost.has("org.matrix.msc2762.send.event:" + type); }
@@ -2160,6 +2168,21 @@
     out[SOCIAL_RELATES] = relation;
     return out;
   }
+  // A repost or quote of a post the page can't tie to a Matrix event
+  // (without a bridge it can't know whether, or where, the post is in
+  // Matrix): a card of its own, one's words then the post's text with a
+  // link to it, and no MSC4501 relation. ext: {name, url, text}.
+  function linkCardContent(composed, ext) {
+    const quoted = ext.text ? ext.text.split("\n").map((l) => "> " + l).join("\n") + "\n" : "";
+    const ownHtml = composed.body ? (composed.formatted_body || textHtml(composed.body)) : "";
+    return {
+      msgtype: "m.text",
+      body: (composed.body ? composed.body + "\n\n" : "") + "\u{1F501} reposted " + ext.name + "'s post:\n" + quoted + ext.url,
+      format: "org.matrix.custom.html",
+      formatted_body: ownHtml + "<p>\u{1F501} reposted " + htmlEscape(ext.name) + "'s <a href=\"" + htmlEscape(ext.url) + '">post</a>:</p>'
+        + (ext.text ? "<blockquote>" + textHtml(ext.text) + "</blockquote>" : ""),
+    };
+  }
   // A thread reply, as Haven's sendComment makes it.
   function replyContent(composed, rootId, parentId) {
     return Object.assign({ msgtype: "m.text" }, composed, {
@@ -2208,11 +2231,11 @@
   const ROOT_POST_KEY = "software.haven.social.root_post";
   async function postableRooms(me, firstId) {
     const rooms = new Map();
-    const room = (id) => { if (!rooms.has(id)) rooms.set(id, { room_id: id, name: "", avatar: "", social: false, bridges: [], detail: "", parents: [] }); return rooms.get(id); };
-    const [creates, members, names, avatars, aliases, levels, bridges, oldBridges, parents] = await Promise.all([
+    const room = (id) => { if (!rooms.has(id)) rooms.set(id, { room_id: id, name: "", avatar: "", social: false, bridges: [], detail: "", parents: [], owner: "" }); return rooms.get(id); };
+    const [creates, members, names, avatars, aliases, levels, bridges, oldBridges, parents, owners] = await Promise.all([
       stateOf("m.room.create", ""), stateOf("m.room.member", me), stateOf("m.room.name", ""), stateOf("m.room.avatar", ""),
       stateOf("m.room.canonical_alias", ""), stateOf("m.room.power_levels", ""), stateOf("m.bridge"), stateOf("uk.half-shot.bridge"),
-      stateOf("m.space.parent"),
+      stateOf("m.space.parent"), stateOf("org.matrix.msc4501.social.profile_user_id", ""),
     ]);
     const joined = new Set(members.filter((e) => (e.content || {}).membership === "join").map((e) => e.room_id));
     creates.forEach((e) => { const r = room(e.room_id); r.create = e; r.type = (e.content || {}).type || ""; r.social = SOCIAL_ROOM_TYPES.includes(r.type); });
@@ -2226,6 +2249,7 @@
       const r = room(e.room_id);
       if (name && !r.bridges.some((b) => b.name === name)) r.bridges.push({ name: name, avatar: typeof p.avatar_url === "string" ? p.avatar_url : "" });
     });
+    owners.forEach((e) => { const id = (e.content || {}).user_id; if (typeof id === "string") room(e.room_id).owner = id; });
     parents.forEach((e) => { if (e.state_key && Object.keys(e.content || {}).length) room(e.room_id).parents.push(e.state_key); });
     function creators(r) {
       const create = r.create || {};
@@ -2246,6 +2270,8 @@
       const ownerLevel = owner ? level(r, owner) : 100;
       return ownerLevel > usersDefault ? Math.min(ownerLevel, 100) : 100;
     }
+    // A profile room's owner: who it says it is for, else who made it.
+    rooms.forEach((r) => { if (!r.owner && PROFILE_ROOM_TYPES.includes(r.type)) r.owner = (r.create || {}).sender || ""; });
     const spaceName = (id) => (rooms.get(id) || {}).name || "";
     return [...rooms.values()].filter((r) => {
       if (!joined.has(r.room_id) || r.type === "m.space") return false;
@@ -2260,6 +2286,11 @@
       const detail = spaces.length > 2 ? spaces[0] + " and " + (spaces.length - 1) + " others" : spaces.length ? spaces.join(" and ") : r.detail;
       return Object.assign(r, { name: r.name || r.detail || r.room_id, detail: detail });
     }).sort((a, b) => (b.room_id === firstId) - (a.room_id === firstId) || a.name.localeCompare(b.name));
+  }
+  // One's own profile room among postableRooms' rooms, for a page that
+  // has no bridge to ask.
+  function ownProfileRoom(rooms, me) {
+    return rooms.find((r) => PROFILE_ROOM_TYPES.includes(r.type) && r.owner === me) || null;
   }
   // Image packs in the rooms the client lets the page read, as custom emoji
   // for the pickers: [{name, avatar (mxc), images: [{shortcode, mxc, label}]}].
@@ -2489,9 +2520,10 @@
       + '<circle cx="6" cy="7.35" r=".7" fill="#0f6f5c"/><circle cx="8" cy="7.35" r=".7" fill="#0f6f5c"/><circle cx="10" cy="7.35" r=".7" fill="#0f6f5c"/></svg>';
     return span;
   }
-  function pickPostRoom(rooms, title) {
+  // all: every room, without the Social Rooms filter to start with.
+  function pickPostRoom(rooms, title, all) {
     return new Promise((resolve) => {
-      let social = true, shown = 20, picked = null;
+      let social = !all, shown = 20, picked = null;
       const body = modalBody(title || "Post to");
       // Its placeholder set once open: openModal would make it a field's label.
       const input = el("input", { type: "text", class: "room-search", autocomplete: "off", "aria-label": "Search rooms" });
@@ -2534,7 +2566,7 @@
         if (next) { e.preventDefault(); next.focus(); }
       });
       input.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { const first = list.querySelector(".room-pick"); if (first) { e.preventDefault(); first.focus(); } } });
-      body.appendChild(el("div", { class: "room-search-box" }, [chip, input]));
+      body.appendChild(el("div", { class: "room-search-box" }, [social ? chip : null, input]));
       body.appendChild(list);
       fill();
       openModal(body, () => resolve(picked));

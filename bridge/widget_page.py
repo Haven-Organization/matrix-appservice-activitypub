@@ -664,6 +664,80 @@ PAGE = Page(build_page(r"""<!doctype html>
     if (bridge.offer) choices.unshift({ label: "Sign In", primary: true, run: () => signInToBridge("Fediverse") });
     choiceModal("Sign in to " + what, "To " + what + ", sign in to a Fediverse bridge with a fediverse identity.", choices);
   }
+  // Without the bridge (signed out, or only signed in to instances), what
+  // can still be done is in Matrix, through the client: reposts and quotes
+  // as cards of their own (ui.js linkCardContent), never tied to a Matrix
+  // copy of the post. Which of them the user made, to undo, is kept in
+  // this browser.
+  function inMatrixOnly() { return !actingViaBridge() && !!(ctx && ctx.matrix_user_id) && widgetHost.present(); }
+  const MATRIX_REPOSTS_KEY = "fediverse-bridge-matrix-reposts";
+  function matrixRepostOf(uri) {
+    const events = recall(MATRIX_REPOSTS_KEY)[uri];
+    return Array.isArray(events) && events.length ? { events: events } : null;
+  }
+  function keepMatrixRepost(uri, events) {
+    const all = recall(MATRIX_REPOSTS_KEY);
+    delete all[uri];
+    if (events) all[uri] = events;
+    const uris = Object.keys(all);
+    uris.slice(0, Math.max(0, uris.length - 500)).forEach((u) => { delete all[u]; });
+    remember(MATRIX_REPOSTS_KEY, all);
+  }
+  function externalPost(post) {
+    // As plain text: the remote HTML isn't fit for an event as it is.
+    const html = (post.content_html || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p[^>]*>/gi, "\n\n");
+    const text = (setHtml(el("div"), html).textContent || "").trim();
+    return { name: post.author.display_name || post.author.handle, url: post.url || post.uri, text: text };
+  }
+  // The room reposts go to without a bridge when the user has no profile
+  // room, or prefers another (needProfileToRepost): kept in this browser,
+  // by Matrix user.
+  const REPOST_ROOM_KEY = "fediverse-bridge-repost-room";
+  function repostRoomId() { return recall(REPOST_ROOM_KEY)[ctx.matrix_user_id] || ""; }
+  function setRepostRoom(roomId) {
+    const all = recall(REPOST_ROOM_KEY);
+    if (roomId) all[ctx.matrix_user_id] = roomId; else delete all[ctx.matrix_user_id];
+    remember(REPOST_ROOM_KEY, all);
+  }
+  // Where a repost goes without a bridge: the chosen repost room while the
+  // user can still post there, else their profile room. null: neither.
+  async function matrixRepostRoom() {
+    await askPostCaps();
+    const rooms = await postableRooms(ctx.matrix_user_id).catch(() => []);
+    const chosen = repostRoomId();
+    return (chosen && rooms.find((r) => r.room_id === chosen)) || ownProfileRoom(rooms, ctx.matrix_user_id);
+  }
+  async function chooseRepostRoom(then) {
+    await askPostCaps();
+    const rooms = await postableRooms(ctx.matrix_user_id, repostRoomId()).catch(() => []);
+    const r = await pickPostRoom(rooms, "Repost to", true);
+    if (!r) return null;
+    setRepostRoom(r.room_id);
+    toast("Reposts now go to " + r.name + ". Change it in Settings.", true);
+    if (then) then(r);
+    return r;
+  }
+  // Haven's own Create Profile; elsewhere, what to use instead.
+  async function createMatrixProfile(post, onChange) {
+    const r = await widgetHost.openHavenCreateProfile();
+    if (r && !r.error) {
+      ownProfileFound = null;
+      toast("Finish making your profile in Haven, then repost again.", true);
+      return;
+    }
+    choiceModal("Can't create a profile here", "Creating a profile room needs an MSC4501 client like Haven.", [
+      { label: "Back", primary: true, run: () => needProfileToRepost(post, onChange) },
+    ]);
+  }
+  let ownProfileFound = null;
+  function myMatrixProfile() {
+    if (!ownProfileFound) {
+      ownProfileFound = askPostCaps().then(() => postableRooms(ctx.matrix_user_id)).then((rooms) => ownProfileRoom(rooms, ctx.matrix_user_id), () => null);
+      ownProfileFound.then((r) => { if (!r) ownProfileFound = null; });
+    }
+    return ownProfileFound;
+  }
+
   function sent(r) {
     const problem = widgetError(r);
     if (problem) throw new Error(problem);
@@ -734,6 +808,14 @@ PAGE = Page(build_page(r"""<!doctype html>
   function needProfileToRepost(post, onChange) {
     const p = known().profile || {};
     const choices = [{ label: "Quote Post", run: () => openQuote(post, onChange) }];
+    if (!actingViaBridge()) {
+      choices.push({ label: "Choose a Repost Room", run: () => chooseRepostRoom(() => matrixRepost(post, null, onChange)) });
+      if (bridge.offer) choices.push({ label: "Sign In", run: () => signInToBridge("Fediverse") });
+      choices.push({ label: "Create Profile", primary: true, run: () => createMatrixProfile(post, onChange) });
+      choiceModal("You need a profile to repost",
+        "Reposts go to your profile room, and none of your rooms is one. You can create one, pick any room of yours for reposts instead, or quote the post in one of your rooms.", choices);
+      return;
+    }
     if (p.access === "eligible") choices.push({ label: "Create Profile", primary: true, run: () => { currentTab = "profile"; render(); openCreateProfile(); } });
     choiceModal("You need a profile to repost", "Reposts go to your profile, which you don't have yet. You can quote the post in one of your rooms instead.", choices);
   }
@@ -741,6 +823,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   // A repost: a record of the post in the user's Profile Room (and a 🔁 on
   // it where they can react), which the bridge sends out as a boost.
   async function repost(post, btn, onChange) {
+    if (inMatrixOnly()) { matrixRepost(post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("repost"); return; }
     const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
     if (!mine.repost && !ctx.profile_room) { needProfileToRepost(post, onChange); return; }
@@ -772,19 +855,49 @@ PAGE = Page(build_page(r"""<!doctype html>
     }
   }
 
+  // A repost without the bridge: a card in the user's profile room.
+  async function matrixRepost(post, btn, onChange) {
+    const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+    postActionBusy(btn, true);
+    try {
+      await askPostCaps();
+      if (mine.repost) {
+        await redactAll(mine.repost.events || []);
+        mine.repost = null;
+        keepMatrixRepost(post.uri, null);
+        bump(post, "reblogs", -1);
+      } else {
+        const room = await matrixRepostRoom();
+        if (!room) { needProfileToRepost(post, onChange); return; }
+        if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+        const events = [{ room_id: room.room_id, event_id: sent(await widgetHost.sendEvent(room.room_id, "m.room.message", linkCardContent({ body: "" }, externalPost(post)))) }];
+        mine.repost = { events: events };
+        keepMatrixRepost(post.uri, events);
+        bump(post, "reblogs", 1);
+      }
+      onChange();
+    } catch (e) {
+      toast(e.message || String(e), false);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
   // A quote, to a room the user picks ("Your Profile" first). Without words
   // it's a plain repost there.
   async function openQuote(post, onChange, initial) {
-    if (!actingViaBridge()) { needSignIn("quote posts"); return; }
+    const viaBridge = actingViaBridge();
+    if (!viaBridge && !inMatrixOnly()) { needSignIn("quote posts"); return; }
     await askPostCaps();
     const me = ctx.matrix_user_id;
-    const roomsLoaded = postableRooms(me, ctx.profile_room).catch(() => []);
+    const profileRoom = viaBridge ? ctx.profile_room : ((await myMatrixProfile()) || {}).room_id;
+    const roomsLoaded = postableRooms(me, profileRoom).catch(() => []);
     let target = null;
     const label = el("span", { class: "text", text: "Select a room" });
     const pic = el("span", {}, [avatarEl("", "?", "")]);
     function setTarget(r) {
       target = r;
-      label.textContent = r.room_id === ctx.profile_room ? "Your Profile" : r.name;
+      label.textContent = r.room_id === profileRoom ? "Your Profile" : r.name;
       pic.replaceChildren(mxcAvatar(r.avatar, r.name, ""));
     }
     let composer = null;
@@ -796,7 +909,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     } }, [pic, label, icon("chevron-down")]);
     roomsLoaded.then((rooms) => {
       if (target) return;
-      const first = rooms.find((r) => r.room_id === ctx.profile_room) || rooms.find((r) => r.social) || rooms[0];
+      const first = rooms.find((r) => r.room_id === profileRoom) || rooms.find((r) => r.social) || rooms[0];
       if (first) setTarget(first);
     });
     composer = composerModal({
@@ -806,10 +919,21 @@ PAGE = Page(build_page(r"""<!doctype html>
       onSend: async (composed) => {
         if (!target) throw new Error("Choose a room to post to.");
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
+        const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
+        if (!viaBridge) {
+          const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));
+          if (!composed.body && !mine.repost) {
+            mine.repost = { events: [{ room_id: target.room_id, event_id: id }] };
+            keepMatrixRepost(post.uri, mine.repost.events);
+            bump(post, "reblogs", 1);
+          }
+          toast(composed.body ? "Quoted." : "Reposted.", true);
+          onChange();
+          return;
+        }
         const p = await preparePost(post, "quote");
         const content = composed.body ? quoteContent(composed, p) : repostContent(p);
         const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", content));
-        const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
         const events = [{ room_id: target.room_id, event_id: id }];
         if (p.member && canSend("m.reaction")) {
           const r = await widgetHost.sendEvent(p.room_id, "m.reaction", { "m.relates_to": { rel_type: "m.annotation", event_id: p.event_id, key: REPOST_KEY } });
@@ -876,6 +1000,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function buttonsFor(post, onChange) {
     wantMine(post, onChange);
+    if (post.mine === undefined && inMatrixOnly()) post.mine = { like: null, repost: matrixRepostOf(post.uri), reactions: [] };
     const counts = post.counts || { replies: 0, reblogs: 0, favourites: 0 };
     const mine = post.mine || {};
     // The reaction picker only where a reaction can land: the post's room in
@@ -2139,6 +2264,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // only what's for anyone browsing
+      if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       renderInstanceLoginsCard(app);
       return;
@@ -2149,6 +2275,35 @@ PAGE = Page(build_page(r"""<!doctype html>
     ]));
     if (settingsSubTab === "notifications") renderNotificationSettings(app);
     else renderGeneralSettings(app);
+  }
+
+  // Settings, without a bridge: the room the Repost button posts to, the
+  // profile room unless another is picked (repostRoomId). With a bridge
+  // it's always the Profile Room, whose reposts the bridge sends out.
+  function renderRepostRoomCard(app) {
+    const card = el("div", { class: "section" }, [
+      el("h2", { text: "Default Repost Room" }),
+      el("div", { class: "sub", text: "Reposts go to your profile room, or to the room you pick here instead." }),
+    ]);
+    const line = el("div", { class: "muted", text: "Loading\u2026" });
+    const buttons = el("div", { class: "row" });
+    card.appendChild(line);
+    card.appendChild(buttons);
+    app.appendChild(card);
+    async function fill() {
+      await askPostCaps();
+      const rooms = await postableRooms(ctx.matrix_user_id).catch(() => []);
+      const chosen = repostRoomId() && rooms.find((r) => r.room_id === repostRoomId());
+      const profile = ownProfileRoom(rooms, ctx.matrix_user_id);
+      line.textContent = chosen ? "Reposting to " + chosen.name + "."
+        : profile ? "Reposting to your profile room, " + profile.name + " (the default)."
+        : "You have no profile room: pick a room for reposts.";
+      buttons.replaceChildren(
+        plainButton(chosen ? "Change room" : "Choose a room", () => chooseRepostRoom(() => fill())),
+        chosen ? plainButton("Reset to default", () => { setRepostRoom(""); toast("Reposts go to your profile room again.", true); fill(); }) : null,
+      );
+    }
+    fill();
   }
 
   // Settings > Notifications: which of the bot's notifications you get,
