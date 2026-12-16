@@ -579,6 +579,7 @@ async def widget_identities(request: Request) -> JSONResponse:
             "username": a.username,
             "display_name": a.display_name,
             "handle": domains.handle(a.username),
+            "icon_url": a.icon_url,
             "is_active": a.username == active_username,
         }
         for a in identities

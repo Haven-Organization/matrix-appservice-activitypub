@@ -2832,6 +2832,56 @@
     ]);
   }
 
+  // The accounts the post buttons can act as, opened from the identity card.
+  // o: { text, accounts: [{ avatar, name, handle, current, pick (null: it
+  // can't be used here), leave: { label, run } }], add: [{ label, run }] }.
+  function accountSwitcher(o) {
+    const body = modalBody("Post as");
+    body.appendChild(el("div", { class: "sub", text: o.text }));
+    const list = el("div", { class: "menu-list" });
+    o.accounts.forEach((a) => {
+      const row = el("button", { class: "nav-item", type: "button", title: a.handle || a.name, "aria-current": a.current ? "true" : null, onclick: () => { closeModal(); a.pick(); } }, [
+        avatarEl(a.avatar, a.name),
+        el("div", { class: "identity-meta" }, [el("div", { class: "name", text: a.name }), a.handle ? el("div", { class: "handle", text: a.handle }) : null]),
+        a.current ? icon("check") : null,
+      ]);
+      row.disabled = !a.pick;
+      list.appendChild(el("div", { class: "account-row" }, [
+        row, a.leave ? small(plainButton(a.leave.label, (e) => { e.currentTarget.disabled = true; a.leave.run(); })) : null,
+      ]));
+    });
+    o.add.forEach((a) => list.appendChild(navItem("plus", a.label, false, () => { closeModal(); a.run(); })));
+    body.appendChild(list);
+    openModal(body);
+  }
+
+  // Names and pictures of the user's own accounts, as last seen, kept in
+  // this browser. load(id): asks for one, as {name, handle, avatar}, once
+  // for as long as the page is open; changed(): it wasn't what was kept.
+  function accountProfiles(storageKey, load, changed) {
+    const asked = new Set();
+    const held = recall(storageKey);
+    return {
+      of(id) {
+        if (!asked.has(id)) {
+          asked.add(id);
+          Promise.resolve().then(() => load(id)).then((p) => {
+            if (!p || !asked.has(id) || JSON.stringify(held[id]) === JSON.stringify(p)) return;
+            held[id] = p;
+            remember(storageKey, held);
+            changed();
+          }).catch(() => {}); // as it was, then
+        }
+        return held[id] || {};
+      },
+      drop(id) {
+        asked.delete(id);
+        delete held[id];
+        remember(storageKey, held);
+      },
+    };
+  }
+
   // Drag-to-resize, as Haven's sidebar: 72 to 240px, icons only below 120.
   function initSidebar(storageKey, collapsedBefore) {
     const shell = document.getElementById("shell");

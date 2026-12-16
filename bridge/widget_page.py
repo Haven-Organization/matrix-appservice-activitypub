@@ -414,47 +414,69 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
 
+  // Who the post buttons act as: an identity of the bridge's, or the user's
+  // own account. Click for the others, and for adding one.
   function renderIdentityCard(bar) {
     if (!ctx) return;
+    const remote = actingRemote();
+    if (remote) {
+      const p = remoteProfile(remote);
+      bar.appendChild(identityCard(avatarEl(p.avatar, p.name), p.name, p.handle, openAccounts));
+      return;
+    }
     if (!ctx.has_profile) {
-      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "No profile", "", openProfileTab));
+      bar.appendChild(identityCard(icon("plus"), ctx.profile.access === "eligible" ? "Create profile" : "Sign in", "", openAccounts));
       return;
     }
     const active = identityState.active;
-    const otherIdentities = identityState.identities.filter((i) => !i.is_active);
-    // Nothing to put in the dropdown when there's only this one identity
-    // and this bridge doesn't allow creating more -- showing the chevron
-    // (and an empty popover when clicked) would just be a dead end.
-    const hasDropdownContent = otherIdentities.length > 0 || ctx.custom_identities_enabled;
-    bar.appendChild(identityCard(
-      avatarEl(active && active.icon_url, active && (active.display_name || active.handle)),
-      active ? (active.display_name || active.handle) : "…",
-      active ? active.handle : "",
-      hasDropdownContent ? () => openIdentitySwitchModal(otherIdentities) : null,
-    ));
+    const name = active ? (active.display_name || active.handle) : "\u2026";
+    bar.appendChild(identityCard(avatarEl(active && active.icon_url, name), name, active ? active.handle : "", openAccounts));
   }
 
-  function openIdentitySwitchModal(otherIdentities) {
-    const body = modalBody("Switch identity");
-    const list = el("div", { class: "menu-list" });
-    otherIdentities.forEach((i) => {
-      list.appendChild(el("button", {
-        class: "nav-item", type: "button",
-        onclick: () => {
-          closeModal();
-          api("/widget/api/identities/switch", { method: "POST", body: { username: i.username } })
-            .then(() => loadContext()).catch((e2) => toast(e2.message, false));
-        },
-      }, [icon("user-profile"), el("span", { class: "label", text: i.display_name || i.handle })]));
-    });
-    if (ctx.custom_identities_enabled) {
-      list.appendChild(el("button", {
-        class: "nav-item", type: "button",
-        onclick: () => { closeModal(); openCreateIdentity(); },
-      }, [icon("plus"), el("span", { class: "label", text: "New identity" })]));
-    }
-    body.appendChild(list);
-    openModal(body);
+  // body: what the bridge is asked to switch to; null when it's on it already.
+  function switchIdentity(body) {
+    (body ? api("/widget/api/identities/switch", { method: "POST", body: body }) : Promise.resolve())
+      .then(() => { setActing("bridge"); return body ? loadContext() : render(); })
+      .catch((e) => toast(e.message, false));
+  }
+
+  function openAccounts() {
+    const remote = actingRemote();
+    const accounts = !ctx.has_profile ? [] : identityState.identities.map((i) => ({
+      avatar: i.is_active && identityState.active ? identityState.active.icon_url : i.icon_url, name: i.display_name || i.handle, handle: i.handle, current: !remote && i.is_active,
+      pick: () => switchIdentity(i.is_active ? null : { username: i.username }),
+    }));
+    // Without a profile the bridge can still act, as an identity it makes.
+    if (!ctx.has_profile && bridgeUsable()) accounts.push({ avatar: "", name: "My bridge identity", handle: "", current: !remote, pick: () => { setActing("bridge"); render(); } });
+    browserLogins.posting().forEach((a) => accounts.push(Object.assign(remoteProfile(a), {
+      current: !!remote && remote.domain === a.domain, pick: () => { setActing(a.domain); render(); },
+      leave: { label: "Log out", run: () => browserLogins.signOut(a.domain).finally(() => leftAccount(a.domain)) },
+    })));
+    const add = [];
+    if (ctx.has_profile ? ctx.custom_identities_enabled : ctx.profile.access === "eligible") add.push({ label: ctx.has_profile ? "New bridge identity" : "Create bridge profile", run: ctx.has_profile ? openCreateIdentity : openProfileTab });
+    if (bridge.offer) add.push({ label: "Sign in to the bridge", run: () => signInToBridge("Fediverse") });
+    add.push({ label: "Sign in to a fediverse account", run: () => signInToPost() });
+    accountSwitcher({ text: "Who Reply, Repost, Quote and Like act as here. Your own fediverse account acts from this browser: its sign-in stays here, and the bridge never sees it.", accounts: accounts, add: add });
+  }
+  // One of the user's own accounts was signed out of here.
+  function leftAccount(id) {
+    remoteProfiles.drop(id);
+    remoteFound.clear();
+    render();
+    openAccounts();
+  }
+  const remoteProfiles = accountProfiles("fediverse-bridge-account-profiles", async (domain) => {
+    const login = browserLogins.posting().find((a) => a.domain === domain);
+    if (!login) return null;
+    const a = await onInstance.ask(login, "/api/v1/accounts/verify_credentials");
+    // Pleroma has the whole address, whose domain may not be the instance's.
+    const address = typeof a.fqn === "string" && a.fqn.includes("@") ? a.fqn : a.username + "@" + domain;
+    return { name: a.display_name || a.username, handle: "@" + address, avatar: typeof a.avatar === "string" && safeLink(a.avatar) ? a.avatar : "" };
+  }, () => { renderSidebar(); if (document.querySelector(".modal .account-row")) openAccounts(); });
+  // How one of the user's own accounts shows: {name, handle, avatar}.
+  function remoteProfile(login) {
+    const handle = login.handle ? login.handle + "@" + login.domain : login.domain;
+    return Object.assign({ name: login.handle.replace(/^@/, "") || "My account", handle: handle, avatar: "" }, remoteProfiles.of(login.domain));
   }
 
   function createNewIdentity(customId) {
@@ -661,6 +683,9 @@ PAGE = Page(build_page(r"""<!doctype html>
     const all = recall(ACTING_KEY);
     all[(ctx && ctx.matrix_user_id) || ""] = choice;
     remember(ACTING_KEY, all);
+    // What the buttons show is for whoever acted before.
+    myActs.clear();
+    if (homeState) homeState.posts.forEach((p) => { p.mine = undefined; });
   }
   // {domain, token, handle}: the user's own account, acting through its
   // instance; null for the bridge (or nobody).
@@ -2569,7 +2594,7 @@ PAGE = Page(build_page(r"""<!doctype html>
             el("div", { class: "handle", text: (l.handle ? l.handle + " · " : "") + "in this browser" }),
           ]),
           l.write ? null : small(plainButton("Allow posting", () => signInToPost(domain, loadLogins))),
-          small(plainButton("Log out", (e) => { e.currentTarget.disabled = true; browserLogins.signOut(domain).finally(loadLogins); })),
+          small(plainButton("Log out", (e) => { e.currentTarget.disabled = true; browserLogins.signOut(domain).finally(() => { remoteProfiles.drop(domain); loadLogins(); renderSidebar(); }); })),
         ])));
         logins.forEach((l) => {
           list.appendChild(el("div", { class: "list-item" }, [
@@ -2682,7 +2707,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderSettingsTab(app) {
     if (!ctx.has_profile) { // only what's for anyone browsing
-      renderActingCard(app);
+      renderShareTargetCard(app);
       if (inMatrixOnly()) renderRepostRoomCard(app);
       renderSourcesCard(app);
       renderInstanceLoginsCard(app);
@@ -2696,33 +2721,21 @@ PAGE = Page(build_page(r"""<!doctype html>
     else renderGeneralSettings(app);
   }
 
-  // Settings: who the post buttons act as (actingRemote), and where
-  // reposts and quotes go when that's the user's own account.
-  function renderActingCard(app) {
-    const accounts = browserLogins.posting();
-    const card = el("div", { class: "section" }, [
-      el("h2", { text: "Post as" }),
-      el("div", { class: "sub", text: "Who Reply, Repost, Quote and Like act as here. Your own fediverse account acts from this browser: its sign-in stays here, and the bridge never sees it." }),
-    ]);
+  // Settings: where reposts and quotes go when the post buttons act as the
+  // user's own account (picked from the sidebar, openAccounts).
+  function renderShareTargetCard(app) {
     const current = actingRemote();
-    if (bridgeUsable() || accounts.length) {
-      const options = (bridgeUsable() ? [{ value: "bridge", label: "My bridge identity" }] : [])
-        .concat(accounts.map((a) => ({ value: a.domain, label: (a.handle || "My account") + " on " + a.domain })));
-      card.appendChild(el("div", { class: "row" }, [
-        dropdown(options, current ? current.domain : "bridge", (v) => { setActing(v); render(); }, "Post as"),
-      ]));
-    }
-    card.appendChild(el("div", { class: "row" }, [plainButton(accounts.length ? "Add another account" : "Use my fediverse account", () => signInToPost())]));
-    if (current && inMatrixOnly()) {
-      card.appendChild(el("div", { class: "sub", text: "Reposts and quotes go to:" }));
-      card.appendChild(el("div", { class: "row" }, [dropdown([
+    if (!current || !inMatrixOnly()) return;
+    app.appendChild(el("div", { class: "section" }, [
+      el("h2", { text: "Reposts and quotes" }),
+      el("div", { class: "sub", text: "Where they go when you post as " + remoteProfile(current).handle + "." }),
+      el("div", { class: "row" }, [dropdown([
         { value: "", label: "Ask each time" },
         { value: "network", label: current.domain + " only" },
         { value: "matrix", label: "Matrix only" },
         { value: "both", label: "Both" },
-      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]));
-    }
-    app.appendChild(card);
+      ], shareTarget(), (v) => setShareTarget(v), "Reposts and quotes go to")]),
+    ]));
   }
 
   // Settings, without a bridge: the room the Repost button posts to, the
@@ -2746,10 +2759,10 @@ PAGE = Page(build_page(r"""<!doctype html>
       line.textContent = chosen ? "Reposting to " + chosen.name + "."
         : profile ? "Reposting to your profile room, " + profile.name + " (the default)."
         : "You have no profile room: pick a room for reposts.";
-      buttons.replaceChildren(
+      buttons.replaceChildren(...[
         plainButton(chosen ? "Change room" : "Choose a room", () => chooseRepostRoom(() => fill())),
         chosen ? plainButton("Reset to default", () => { setRepostRoom(""); toast("Reposts go to your profile room again.", true); fill(); }) : null,
-      );
+      ].filter(Boolean));
     }
     fill();
   }
@@ -2802,7 +2815,7 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   function renderGeneralSettings(app) {
     renderPreferencesCard(app);
-    renderActingCard(app);
+    renderShareTargetCard(app);
     if (actingRemote() && inMatrixOnly()) renderRepostRoomCard(app);
     renderSourcesCard(app);
     renderInstanceLoginsCard(app);
