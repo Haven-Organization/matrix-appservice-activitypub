@@ -2071,9 +2071,6 @@
   function postAction(iconName, title, handler) {
     return el("button", { class: "post-action", type: "button", title: title, "aria-label": title, onclick: (e) => { e.stopPropagation(); handler(e); } }, [icon(iconName)]);
   }
-  function postActionLink(label, href) {
-    return el("a", { class: "post-action on push", text: label, href: href, target: "_blank", rel: "noopener" });
-  }
   // Open an imported post in Matrix: an icon-only link, with a green check
   // beside it when it was imported just now. A real link, since the
   // matrix.to click listener (MSC2931 navigate) only handles those.
