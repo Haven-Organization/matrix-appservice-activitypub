@@ -989,6 +989,10 @@
 
   // -- loading from elsewhere -----------------------------------------------------------------------
 
+  // Each sourcePermission's answers by its storage key, and those the
+  // client gave back (steps.takeAnswers).
+  const askedSources = {}, keptAnswers = {};
+
   // Asks before the page loads posts straight from sources (host names).
   // The answer is kept in this browser with "Don't ask again", otherwise
   // while the widget stays open. The object this returns has ask(sources)
@@ -1000,9 +1004,17 @@
   // Where several are asked about, each can be unticked, and onskip(sources)
   // is told of those: they aren't to be used at all. none: {title, text} for
   // when every one is.
+  //
+  // Answers given without "Don't ask again" last until the widget closes,
+  // or, with a client that keeps its steps (steps.saved), until the user
+  // leaves it there.
   function sourcePermission(storageKey, title, explanation, declineLabel, onskip, none) {
-    const session = {}, closed = new Set(); // closed: the dialog was, without an answer
+    const session = {}, given = {}, closed = new Set(); // closed: the dialog was, without an answer
     let asking = Promise.resolve();
+    // Answers from before the client reopened the page; any given since win.
+    function take(kept) { Object.keys(kept).forEach((s) => { if (!(s in session)) session[s] = kept[s]; given[s] = session[s]; }); }
+    askedSources[storageKey] = { given: () => Object.assign({}, given), take: take };
+    if (keptAnswers[storageKey]) take(keptAnswers[storageKey]);
     function saved() { const all = recall(storageKey); return all && typeof all === "object" ? all : {}; }
     function choice(sources) {
       const all = saved();
@@ -1011,8 +1023,9 @@
     }
     function choose(sources, allowed) {
       const all = saved();
-      sources.forEach((s) => { all[s] = allowed; session[s] = allowed; });
+      sources.forEach((s) => { all[s] = allowed; session[s] = allowed; delete given[s]; });
       remember(storageKey, all);
+      steps.changed();
     }
     function prompt(sources) {
       const wanted = sources.filter((s) => choice([s]) === null);
@@ -1047,7 +1060,8 @@
         update();
         openModal(body, () => {
           if (!answered) { wanted.forEach((s) => closed.add(s)); resolve(false); return; }
-          wanted.forEach((s) => { if (!skipped.includes(s)) session[s] = allowed; });
+          wanted.forEach((s) => { if (!skipped.includes(s)) session[s] = given[s] = allowed; });
+          steps.changed();
           if (skipped.length) onskip(skipped);
           resolve(true);
         });
@@ -1066,6 +1080,9 @@
         const known = choice(sources);
         if (known !== null) return known;
         if (again) sources.forEach((s) => closed.delete(s));
+        // The client may still give back an answer from before it reopened the page.
+        await Promise.race([stepsAnswered, new Promise((resolve) => setTimeout(resolve, 2500))]);
+        if (choice(sources) !== null) return choice(sources) === true;
         if (sources.some((s) => choice([s]) === null && closed.has(s)) || !(await prompt(sources))) throw undecided(sources);
         return choice(sources) === true;
       });
@@ -1290,6 +1307,9 @@
   // each drawing of the page.
   const HAVEN_BACK_STATE = "software.haven.back_state", HAVEN_BACK = "software.haven.back";
   const MAX_STEPS = 30, MAX_SAVED = 16384, SAVED_VERSION = 1;
+  // Once the client has said whether it keeps the steps (or can't).
+  let stepsReady = null;
+  const stepsAnswered = new Promise((resolve) => { stepsReady = resolve; });
   const steps = {
     page: null,
     list: [],
@@ -1306,8 +1326,12 @@
       window.addEventListener("scroll", () => this.scrolled());
       const answer = widgetHost.present() ? await widgetHost.send(HAVEN_BACK_STATE, { can_go_back: false, restore: true }, 2000) : null;
       this.supported = !!answer && !answer.error;
+      if (this.supported && typeof answer.saved === "string") {
+        this.kept = answer.saved;
+        this.takeAnswers();
+      }
+      stepsReady();
       if (!this.supported) { this.forgetFeeds(); return; }
-      if (typeof answer.saved === "string") this.kept = answer.saved;
       this.restore();
       this.changed();
     },
@@ -1349,7 +1373,7 @@
         if (this.list.length > MAX_STEPS) this.list.shift();
         at = this.last();
       }
-      at.live = this.supported === false ? null : this.page.live();
+      at.live = this.page.live();
       this.changed();
       this.restore();
     },
@@ -1361,6 +1385,14 @@
       this.list.forEach((s) => { if (s.live !== now) s.live = null; });
     },
 
+    // The page's own "← Back": the screen before, where there is one.
+    stepBack() {
+      if (!this.page || this.list.length < 2) return false;
+      this.list.pop();
+      this.show(this.last());
+      this.changed();
+      return true;
+    },
     // Undoes one step. Whether there was one.
     back() {
       const popup = popups[popups.length - 1];
@@ -1423,14 +1455,38 @@
 
     // The steps, for a client that closes the page and opens it again later.
     // Feeds are loaded anew then, so where one was scrolled to isn't kept.
+    // So are the answers about loading from elsewhere given meanwhile.
     saved() {
-      if (this.list.length === 1 && this.list[0].tab === "home" && !this.list[0].view) return undefined;
+      const asked = {};
+      Object.keys(askedSources).forEach((key) => {
+        const given = askedSources[key].given();
+        if (Object.keys(given).length) asked[key] = given;
+      });
+      const home = this.list.length === 1 && this.list[0].tab === "home" && !this.list[0].view;
+      if (home && !Object.keys(asked).length) return undefined;
       const list = this.list.map((s) => ({ tab: s.tab, sub: s.sub, feed: s.feed, view: s.view, y: Math.round(s.y || 0) }));
       for (; list.length; list.shift()) {
-        const text = this.text({ v: SAVED_VERSION, steps: list });
+        const kept = { v: SAVED_VERSION, steps: list };
+        if (Object.keys(asked).length) kept.asked = asked;
+        const text = this.text(kept);
         if (text.length <= MAX_SAVED) return text;
       }
       return undefined;
+    },
+    // The answers in what the client gave back, for sourcePermission.
+    takeAnswers() {
+      let data = null;
+      try { data = JSON.parse(this.kept); } catch (e) {}
+      const asked = data && data.v === SAVED_VERSION && data.asked;
+      if (!asked || typeof asked !== "object") return;
+      Object.keys(asked).forEach((key) => {
+        const given = asked[key];
+        if (!given || typeof given !== "object") return;
+        const fine = {};
+        Object.keys(given).forEach((s) => { if (typeof given[s] === "boolean") fine[s] = given[s]; });
+        keptAnswers[key] = fine;
+        if (askedSources[key]) askedSources[key].take(fine);
+      });
     },
     restore() {
       if (!this.kept || !this.list.length || this.going) return;
@@ -1444,6 +1500,7 @@
       // Once the drawing this may be called from is done.
       setTimeout(() => {
         if (this.list.length > 1) return;
+        if (data.steps.length === 1 && data.steps[0].tab === "home" && !data.steps[0].view) return;
         this.list = data.steps.map((s) => ({ tab: s.tab, sub: s.sub, feed: s.feed || null, view: s.view || null, y: Number(s.y) || 0, live: null }));
         this.last().restored = true;
         this.show(this.last());
@@ -2021,7 +2078,7 @@
   // A page that reaches the column's edges, with Haven's "← Back" bar.
   function bleedPage(onBack) {
     return el("div", { class: "bleed" + (onBack ? "" : " no-back") }, [
-      onBack ? el("div", { class: "back-bar" }, [el("button", { type: "button", text: "← Back", onclick: () => { steps.closing(); onBack(); } })]) : null,
+      onBack ? el("div", { class: "back-bar" }, [el("button", { type: "button", text: "← Back", onclick: () => { if (!steps.stepBack()) { steps.closing(); onBack(); } } })]) : null,
     ]);
   }
   function loadingNote(text) { return el("div", { class: "pad muted", text: text || "Loading…" }); }
