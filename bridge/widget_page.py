@@ -909,7 +909,8 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
   // The composer's file, put on the account's instance: its media ids.
   async function remoteMedia(login, composed) {
-    return composed.file ? [await onInstance.upload(login, composed.file)] : [];
+    const file = composed.file;
+    return file ? [await uploadOnce(file, login.domain, () => onInstance.upload(login, file))] : [];
   }
   // A note ahead of a reply on the account's instance: its content warning
   // and who sees it (Mastodon's visibility), as its composer offers.
@@ -1214,7 +1215,10 @@ PAGE = Page(build_page(r"""<!doctype html>
       const first = rooms.find((r) => r.room_id === profileRoom) || rooms.find((r) => r.social) || rooms[0];
       if (first) setTarget(first);
     });
+    // Already posted there by a send that then failed in Matrix.
+    let onNetwork = false;
     composer = composerModal({
+      failed: (problem) => onNetwork ? "Posted on " + login.domain + ", but not in Matrix (" + problem + "). Send again to post it there only." : problem,
       title: "Quote post", placeholder: "Add your comment…", rows: 3, preview: previewOf(post), allowEmpty: true, initial: initial,
       footer: el("div", { class: "post-to" }, [el("span", { text: "Post to:" }), postTo]),
       sendLabel: (text, hasFile) => text.trim() || hasFile ? "Quote Post" : "Repost", packs: myPacks(), attach: (file) => widgetHost.upload(file),
@@ -1223,13 +1227,14 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!canSend("m.room.message")) throw new Error("Your Matrix client didn't allow this widget to post for you.");
         const mine = post.mine || (post.mine = { like: null, repost: null, reactions: [] });
         // On the network first: if that fails, nothing went to Matrix.
-        if (where.network) {
+        if (where.network && !onNetwork) {
           if (saysSomething(composed)) await remoteQuote(login, post, composed);
           else if (!(mine.repost && mine.repost.network)) {
             const found = await remoteStatus(login, post);
             if (!found.reblogged) await onInstance.reblog(login, found.id, false);
             found.reblogged = true;
           }
+          onNetwork = true;
         }
         if (!viaBridge) {
           const id = sent(await widgetHost.sendEvent(target.room_id, "m.room.message", linkCardContent(composed, externalPost(post))));

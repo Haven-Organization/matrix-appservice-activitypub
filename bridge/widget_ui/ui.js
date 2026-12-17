@@ -2330,6 +2330,15 @@
   // (MSC2530: a body other than the file's name).
   const ATTACH_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "audio/mpeg", "audio/ogg"];
   // The event fields for an uploaded file: {msgtype, url, filename, info}.
+  // A file's finished uploads, by where they went: sending again after a
+  // failure uses them instead of uploading it again.
+  const uploads = new WeakMap();
+  async function uploadOnce(file, place, upload) {
+    const done = uploads.get(file) || new Map();
+    uploads.set(file, done);
+    if (!done.has(place)) done.set(place, await upload());
+    return done.get(place);
+  }
   async function withMedia(file, mxc) {
     const kind = file.type.split("/")[0];
     const info = { mimetype: file.type, size: file.size };
@@ -2667,8 +2676,11 @@
         if (sending) {
           // The file itself too, for a network that takes it on its own.
           composed.file = sending;
-          const mxc = await o.attach(sending);
-          if (mxc) composed.media = await withMedia(sending, mxc);
+          const media = await uploadOnce(sending, "matrix", async () => {
+            const mxc = await o.attach(sending);
+            return mxc ? withMedia(sending, mxc) : null;
+          });
+          if (media) composed.media = media;
         }
         return o.onSend(composed);
       }).then(() => {
@@ -2678,7 +2690,10 @@
         busy = false;
         send.classList.remove("busy");
         refresh();
-        error.show(e && e.message ? e.message : String(e));
+        // Refused: perhaps for an upload that is gone or used, so not kept.
+        if (sending && e && [400, 404, 422].includes(e.status)) uploads.delete(sending);
+        const problem = e && e.message ? e.message : String(e);
+        error.show(o.failed ? o.failed(problem) : problem);
       });
     }
     send.addEventListener("click", submit);
