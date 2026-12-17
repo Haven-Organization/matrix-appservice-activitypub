@@ -466,13 +466,23 @@ PAGE = Page(build_page(r"""<!doctype html>
     openAccounts();
   }
   const remoteProfiles = accountProfiles("fediverse-bridge-account-profiles", async (domain) => {
-    const login = browserLogins.posting().find((a) => a.domain === domain);
+    const login = browserAccounts().find((a) => a.domain === domain);
     if (!login) return null;
     const a = await onInstance.ask(login, "/api/v1/accounts/verify_credentials");
     // Pleroma has the whole address, whose domain may not be the instance's.
     const address = typeof a.fqn === "string" && a.fqn.includes("@") ? a.fqn : a.username + "@" + domain;
     return { name: a.display_name || a.username, handle: "@" + address, avatar: typeof a.avatar === "string" && safeLink(a.avatar) ? a.avatar : "" };
-  }, () => { renderSidebar(); if (document.querySelector(".modal .account-row")) openAccounts(); });
+  }, () => {
+    renderSidebar();
+    if (homeState && refreshHomeMenu) refreshHomeMenu();
+    if (document.querySelector(".modal .account-row")) openAccounts();
+  });
+  // Every account signed in from this browser, those that only read too:
+  // [{domain, token, handle}].
+  function browserAccounts() {
+    return Object.entries(browserLogins.all()).filter(([d, l]) => isDomain(d) && l && typeof l.token === "string")
+      .map(([d, l]) => ({ domain: d, token: l.token, handle: l.handle || "" }));
+  }
   // How one of the user's own accounts shows: {name, handle, avatar}.
   function remoteProfile(login) {
     const handle = login.handle ? login.handle + "@" + login.domain : login.domain;
@@ -817,12 +827,39 @@ PAGE = Page(build_page(r"""<!doctype html>
   async function remoteStatus(login, post) {
     const key = login.domain + " " + post.uri;
     if (remoteFound.has(key)) return remoteFound.get(key);
-    const status = await onInstance.find(login, post);
-    if (!status) throw new Error("Can't reach this post from " + login.domain + ".");
+    let status = null, failure = null;
+    try { status = await onInstance.find(login, post); } catch (e) { failure = e; }
+    if (!status) {
+      const host = hostOf(post.uri);
+      if (await hostBlocks(host, post, login)) {
+        throw Object.assign(new Error(host + " blocks " + login.domain + ", so your account there can't act on this post."), { blockedBy: host });
+      }
+      throw failure || new Error(login.domain + " couldn't get this post. It may be gone, or its server may not share it with " + login.domain + ".");
+    }
     const found = { id: status.id, favourited: !!status.favourited, reblogged: !!status.reblogged };
     remoteFound.set(key, found);
     if (remoteFound.size > 500) remoteFound.delete(remoteFound.keys().next().value);
     return found;
+  }
+  // Whether the post's server says it blocks the account's instance: asked
+  // from here where the page may load that server, else by the bridge.
+  async function hostBlocks(host, post, login) {
+    if (!isDomain(host) || host === hostOf("https://" + login.domain)) return false;
+    try {
+      if (permission.choice([host]) === true) return await blocksDomain(host, login.domain);
+    } catch (e) { /* the bridge may do better */ }
+    if (!bridgeUsable()) return false;
+    try {
+      return !!(await api("/widget/api/post/blocked?uri=" + encodeURIComponent(post.uri) + "&domain=" + encodeURIComponent(login.domain))).blocked;
+    } catch (e) { return false; }
+  }
+  // A button that failed as the user's own account. toMatrix: reposts in
+  // Matrix instead, which needs nothing of the post's server.
+  function remoteFailed(e, toMatrix) {
+    if (!e.blockedBy) { toast(e.message || String(e), false); return; }
+    const choices = [{ label: "Cancel" }, { label: "Switch identity", primary: !toMatrix, run: openAccounts }];
+    if (toMatrix) choices.push({ label: "Repost to Matrix", primary: true, run: toMatrix });
+    choiceModal(e.blockedBy + " blocks your instance", e.message + (toMatrix ? " You can repost it in Matrix only, or switch to another identity." : " You can switch to another identity."), choices);
   }
   // What the account did to a post, as far as the page knows without
   // asking: a copy loaded from its own instance says.
@@ -978,7 +1015,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       acted(post);
       onChange();
     } catch (e) {
-      toast(e.message || String(e), false);
+      remoteFailed(e);
     } finally {
       postActionBusy(btn, false);
     }
@@ -1056,7 +1093,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         acted(post);
         onChange();
       } catch (e) {
-        toast(e.message || String(e), false);
+        remoteFailed(e);
       } finally {
         postActionBusy(btn, false);
       }
@@ -1088,7 +1125,7 @@ PAGE = Page(build_page(r"""<!doctype html>
       acted(post);
       onChange();
     } catch (e) {
-      toast(e.message || String(e), false);
+      remoteFailed(e, inMatrixOnly() ? () => matrixRepost(post, null, onChange) : null);
     } finally {
       postActionBusy(btn, false);
     }
@@ -1565,8 +1602,9 @@ PAGE = Page(build_page(r"""<!doctype html>
       return { supported: true, needs_login: false, posts: page.posts, next_max_id: page.next };
     } catch (e) {
       if (!(e instanceof NeedsLogin)) throw e;
+      const posted = browserLogins.posting().some((a) => a.domain === domain);
       if (token && e.status === 401) browserLogins.drop(domain);
-      return { supported: true, needs_login: true, posts: [], next_max_id: "" };
+      return { supported: true, needs_login: true, posted: posted, posts: [], next_max_id: "" };
     }
   }
   async function loadTimeline(domain, scope, cursor) {
@@ -1706,7 +1744,7 @@ PAGE = Page(build_page(r"""<!doctype html>
   }
 
   // Remembers which dropdown option was last picked -- "" for Whole Known
-  // Network, a domain otherwise -- so it's restored on the next visit
+  // Network, a domain (or FOLLOWING + one) otherwise -- so it's restored on the next visit
   // instead of always resetting. Distinct from BROWSE_INSTANCES_STORAGE_KEY
   // (the instance LIST): this is just the one currently-selected value.
   // localStorage.getItem returns null (not "") for a key that was never
@@ -1728,11 +1766,28 @@ PAGE = Page(build_page(r"""<!doctype html>
   // The admin's shortlist (bridge.default_timeline_domains) and the user's
   // own instances, then "Add instance". Not the bridge's own domain: it
   // serves no timelines of its own to browse.
-  // Ticked ones are in All Instances.
+  // Ticked ones are in All Instances. The home feed of each account signed
+  // in from this browser comes first, and the instances the user is signed
+  // in to are always there, in their list or not (ticking one adds it).
+  const FOLLOWING = "following:";
   let instancesChanged = false;
-  function browseInstanceOptions(selectedDomain, onAdded, onRemoved) {
+  function signedInInstances() {
+    const viaBridge = outsider ? [] : list(recall(BRIDGE_LOGINS_KEY).domains).filter(isDomain);
+    return [...new Set(browserAccounts().map((a) => a.domain).concat(viaBridge))].filter((d) => d !== known().domain);
+  }
+  // selected: the option on screen, kept while its sign-in is being renewed.
+  function browseInstanceOptions(selected, onAdded, onRemoved) {
     const options = [{ value: "", label: "All Instances" }];
+    browserAccounts().forEach((a) => {
+      const p = remoteProfile(a);
+      options.push({ value: FOLLOWING + a.domain, label: "Following as " + p.handle, avatar: { url: p.avatar, name: p.name } });
+    });
+    if (selected.startsWith(FOLLOWING) && !options.some((o) => o.value === selected)) options.push({ value: selected, label: "Following on " + selected.slice(FOLLOWING.length) });
     const listed = instances.all().filter((d) => d !== known().domain);
+    signedInInstances().filter((d) => !listed.includes(d)).forEach((d) => options.push({
+      value: d, label: d, checked: false,
+      oncheck: (on) => { if (on) instances.add(d); else instances.set(d, false); instancesChanged = true; },
+    }));
     listed.forEach((d) => options.push({
       value: d, label: d, checked: instances.isOn(d),
       oncheck: (on) => { instances.set(d, on); instancesChanged = true; },
@@ -1808,16 +1863,21 @@ PAGE = Page(build_page(r"""<!doctype html>
   // needs the admin's shortlist (ctx, or the hints kept from last time).
   function homeReady() { return !!(homeState || Array.isArray(known().default_timeline_domains)); }
 
+  function browsable(domain) { return !!domain && domain !== known().domain && (instances.all().includes(domain) || signedInInstances().includes(domain)); }
+
   function renderHomeTimeline(app) {
+    // Signed out of the one on screen, which was only there for that.
+    if (homeState && homeState.mode === "instance" && !homeState.needsLogin && !browsable(homeState.domain)) homeState = null;
     if (!homeState) {
       // All Instances, unless an instance still in the list was picked
       // last time (one gone from it, or the bridge's own domain from
       // before it was left out, goes back to All Instances).
       const remembered = loadBrowseChoice("");
-      const initialDomain = remembered && instances.all().includes(remembered) && remembered !== known().domain ? remembered : "";
+      const following = remembered.startsWith(FOLLOWING) && !!browserLogins.token(remembered.slice(FOLLOWING.length));
+      const initialDomain = following ? remembered.slice(FOLLOWING.length) : browsable(remembered) ? remembered : "";
       homeState = {
         mode: initialDomain ? "instance" : "home", domain: initialDomain,
-        scope: "federated", cursor: "", homeCursorMap: "", posts: [], loading: false, done: false,
+        scope: following ? "home" : "federated", cursor: "", homeCursorMap: "", posts: [], loading: false, done: false,
         unsupported: false, needsLogin: false, needsLoginDomains: [], timedOutDomains: [], scrollY: 0,
       };
     }
@@ -1834,9 +1894,12 @@ PAGE = Page(build_page(r"""<!doctype html>
       }, changes);
       render();
     }
-    function switchToDomain(d) {
-      saveBrowseChoice(d);
-      restart({ mode: d ? "instance" : "home", domain: d });
+    // The option picked: "" (All Instances), an instance, or FOLLOWING and
+    // the instance of an account signed in from here.
+    function switchToDomain(value) {
+      const following = value.startsWith(FOLLOWING), d = following ? value.slice(FOLLOWING.length) : value;
+      saveBrowseChoice(value);
+      restart({ mode: d ? "instance" : "home", domain: d, scope: following ? "home" : state.scope === "home" ? "federated" : state.scope });
     }
     // Deleting the one on screen leaves it; deleting another redraws the menu.
     function removed(d) {
@@ -1850,9 +1913,13 @@ PAGE = Page(build_page(r"""<!doctype html>
       instancesChanged = false;
       if (state.mode === "home") restart({});
     }
-    const domainSelect = dropdown(browseInstanceOptions(state.domain, switchToDomain, removed), state.domain || "", switchToDomain, "Instance");
+    // Following: the home feed of the account signed in to it from here.
+    const ownFeed = state.mode === "instance" && (!!browserLogins.token(state.domain) || (state.needsLogin && state.scope === "home"));
+    if (state.scope === "home" && !ownFeed) state.scope = "federated";
+    const selected = state.scope === "home" ? FOLLOWING + state.domain : state.domain || "";
+    const domainSelect = dropdown(browseInstanceOptions(selected, switchToDomain, removed), selected, switchToDomain, "Instance");
     domainSelect.addEventListener("close", applyChanges);
-    refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(state.domain, switchToDomain, removed));
+    refreshHomeMenu = () => domainSelect.setOptions(browseInstanceOptions(selected, switchToDomain, removed));
     refreshHomeList = () => {
       instancesChanged = true;
       refreshHomeMenu();
@@ -1860,6 +1927,7 @@ PAGE = Page(build_page(r"""<!doctype html>
     };
     function setScope(value) {
       if (state.scope === value) return;
+      if (state.mode === "instance") saveBrowseChoice((value === "home" ? FOLLOWING : "") + state.domain);
       restart({ scope: value });
     }
 
@@ -1915,9 +1983,6 @@ PAGE = Page(build_page(r"""<!doctype html>
         el("button", { class: "link-btn", type: "button", text: "Back to All Instances", onclick: () => switchToDomain("") }),
       ]));
     }
-    // Following: the home feed of the account signed in to it from here.
-    const ownFeed = state.mode === "instance" && !!browserLogins.token(state.domain);
-    if (state.scope === "home" && !ownFeed) state.scope = "federated";
     app.appendChild(lineTabs([
       ownFeed ? { label: "Following", active: state.scope === "home", onclick: () => setScope("home") } : null,
       { label: "Local", active: state.scope === "local", onclick: () => setScope("local") },
@@ -1945,7 +2010,8 @@ PAGE = Page(build_page(r"""<!doctype html>
         const retry = () => { state.done = false; state.failed = null; state.needsLogin = false; loadMore(); };
         nodes.push(el("div", { class: "placeholder" }, [
           el("div", { class: "sub", text: state.domain + " needs you to be signed in to view this." }),
-          el("div", { class: "row" }, [
+          // An account that may post is signed in again as one.
+          state.posted ? el("div", { class: "row" }, [primaryButton("Sign in again", () => signInToPost(state.domain, () => restart({})))]) : el("div", { class: "row" }, [
             primaryButton("Sign in with OAuth", (e) => startOAuthLogin(state.domain, e.currentTarget, retry)),
             plainButton("Use username/password instead", () => openPasswordLoginForm(state.domain, retry)),
           ]),
@@ -1993,7 +2059,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
         nodes.push(cards.get(p));
       });
-      if (state.loading && !sessionId && !bridge.absent && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());
+      if (state.loading && !sessionId && !bridge.absent && state.scope !== "home" && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());
       else if (state.loading) { for (let i = 0; i < 3; i++) nodes.push(skeletonCard()); }
       else if (state.failed) nodes.push(loadFailed(state.failed, retryLoad));
       return nodes;
@@ -2024,6 +2090,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           state.done = !data.next_max_id;
           state.unsupported = !data.supported;
           state.needsLogin = !!data.needs_login;
+          state.posted = !!data.posted;
         }
         // "home" mode merges each configured/added instance's OWN
         // federated timeline (see browse_home's own docstring) with no

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -211,21 +212,28 @@ def _our_domain(request: Request) -> str:
     return urlsplit(request.app.state.config.bridge.public_base_url).hostname or ""
 
 
-# host -> (time.monotonic() asked, whether it blocks this bridge's domain).
-_BLOCKS: dict[str, tuple[float, bool]] = {}
+_DOMAIN_RE = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+
+# (host, domain) -> (time.monotonic() asked, whether host blocks domain).
+_BLOCKS: dict[tuple[str, str], tuple[float, bool]] = {}
 
 
 async def _blocks_us(request: Request, host: str) -> bool:
-    """Whether ``host`` lists this bridge's domain among the ones it blocks
-    (its public Mastodon API list, by name or by digest). False when it
-    doesn't say."""
-    if not host:
+    return await _blocks_domain(request, host, _our_domain(request))
+
+
+async def _blocks_domain(request: Request, host: str, domain: str) -> bool:
+    """Whether ``host`` lists ``domain``, or one it is under, among the ones
+    it blocks (its public Mastodon API list, by name or by digest). False
+    when it doesn't say."""
+    if not host or not domain:
         return False
-    known = _BLOCKS.get(host)
+    known = _BLOCKS.get((host, domain))
     if known is not None and time.monotonic() - known[0] < 3600:
         return known[1]
-    ours = _our_domain(request)
-    digest = hashlib.sha256(ours.encode()).hexdigest()
+    labels = domain.split(".")
+    names = {".".join(labels[i:]) for i in range(len(labels) - 1)} or {domain}
+    digests = {hashlib.sha256(name.encode()).hexdigest() for name in names}
     blocked = False
     try:
         response = await request.app.state.http_client.get(
@@ -236,13 +244,28 @@ async def _blocks_us(request: Request, host: str) -> bool:
         blocks = []
     if isinstance(blocks, list):
         blocked = any(
-            isinstance(b, dict) and b.get("severity") == "suspend" and (b.get("domain") == ours or b.get("digest") == digest)
+            isinstance(b, dict) and b.get("severity") == "suspend" and (b.get("domain") in names or b.get("digest") in digests)
             for b in blocks
         )
     if len(_BLOCKS) > 1000:
         _BLOCKS.clear()
-    _BLOCKS[host] = (time.monotonic(), blocked)
+    _BLOCKS[(host, domain)] = (time.monotonic(), blocked)
     return blocked
+
+
+@router.get("/widget/api/post/blocked")
+async def post_blocked(request: Request, uri: str, domain: str) -> JSONResponse:
+    """Whether the post's server blocks ``domain``, the instance of an
+    account the user is signed in to from their browser."""
+    _session_user(request)
+    try:
+        host = urlsplit(uri).hostname or ""
+    except ValueError:
+        host = ""
+    domain = domain.lower().split(":")[0]
+    if not _DOMAIN_RE.fullmatch(host) or not _DOMAIN_RE.fullmatch(domain):
+        raise HTTPException(400, "That isn't a post and an instance.")
+    return JSONResponse({"blocked": await _blocks_domain(request, host, domain)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/widget/api/post/mine")

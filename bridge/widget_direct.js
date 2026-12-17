@@ -417,6 +417,17 @@
     },
   };
 
+  // Whether host's public block list has domain, or a domain it is under,
+  // suspended. By digest too: some names on it are partly hidden.
+  async function blocksDomain(host, domain) {
+    const labels = domain.toLowerCase().replace(/:\d+$/, "").split(".");
+    const names = labels.slice(0, -1).map((l, i) => labels.slice(i).join("."));
+    const digests = await Promise.all(names.map(async (n) =>
+      [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(n)))].map((b) => b.toString(16).padStart(2, "0")).join("")));
+    const blocks = await askInstance(host, "/api/v1/instance/domain_blocks", { timeout: 8000 });
+    return list(blocks).some((b) => isObject(b) && b.severity === "suspend" && (names.includes(b.domain) || digests.includes(b.digest)));
+  }
+
   // Acting as the user's own account: their instance does it.
 
   // login: {domain, token}. Mastodon's API (Pleroma, Akkoma and
@@ -425,14 +436,12 @@
     ask(login, path, opts) { return askInstance(login.domain, path, Object.assign({ token: login.token, acting: true, timeout: 30000 }, opts || {})); },
     // The post as the instance has it, for this account: from it straight,
     // or looked up (and fetched) by its link. null: it can't be had there.
+    // Throws when the instance couldn't look.
     async find(login, post) {
       if (post.local_domain === login.domain && post.local_id) {
         try { return await this.ask(login, "/api/v1/statuses/" + encodeURIComponent(post.local_id)); } catch (e) { /* by its link, then */ }
       }
-      let found = null;
-      try {
-        found = await this.ask(login, "/api/v2/search?" + new URLSearchParams({ q: post.uri, resolve: "true", type: "statuses", limit: "1" }));
-      } catch (e) { return null; }
+      const found = await this.ask(login, "/api/v2/search?" + new URLSearchParams({ q: post.uri, resolve: "true", type: "statuses", limit: "1" }));
       const status = list(obj(found).statuses)[0];
       return isObject(status) && typeof status.id === "string" ? status : null;
     },
