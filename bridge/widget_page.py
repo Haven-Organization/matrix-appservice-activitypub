@@ -624,14 +624,14 @@ PAGE = Page(build_page(r"""<!doctype html>
   // navigating away and back). This swaps just that one card's own node in
   // place instead, independent of whatever page it's sitting in.
   function renderLiveCard(post, opts) {
-    const holder = { node: null };
+    let node = null;
     function onChange() {
-      const fresh = renderLiveCard(post, opts);
-      holder.node.replaceWith(fresh);
-      holder.node = fresh;
+      const now = renderPostCard(post, onChange, opts, node);
+      if (now !== node) node.replaceWith(now);
+      node = now;
     }
-    holder.node = renderPostCard(post, onChange, opts);
-    return holder.node;
+    node = renderPostCard(post, onChange, opts);
+    return node;
   }
 
   // -- post buttons (shared: ui.js postButtons) -------------------------------------------------------
@@ -1499,7 +1499,8 @@ PAGE = Page(build_page(r"""<!doctype html>
     drawnEarly = [];
     if (ctx.can_import !== hints.can_import) early.forEach((redraw) => redraw());
   }
-  function renderPostCard(post, onChange, opts) {
+  // old: the post's card so far, changed in place where possible (postCard).
+  function renderPostCard(post, onChange, opts, old) {
     if (post.deleted) return el("div", { class: "post-card post-gone muted", text: "You deleted this post." });
     if (!ctx) drawnEarly.push(onChange);
     if (post.lookup) {
@@ -1534,7 +1535,7 @@ PAGE = Page(build_page(r"""<!doctype html>
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)
         : known().can_import
           ? postAction("download", "Import to Matrix", (e) => importPost(post, e.currentTarget, onChange)) : null]),
-    });
+    }, old);
   }
 
   // -- where posts come from: the instance itself if the user allows it, or else the bridge --
@@ -2060,7 +2061,8 @@ PAGE = Page(build_page(r"""<!doctype html>
         return nodes;
       }
       state.posts.forEach((p) => {
-        if (!cards.has(p)) cards.set(p, renderPostCard(p, () => { cards.delete(p); renderFeedList(); }));
+        const onChange = () => { cards.set(p, renderPostCard(p, onChange, null, cards.get(p))); renderFeedList(); };
+        if (!cards.has(p)) cards.set(p, renderPostCard(p, onChange));
         nodes.push(cards.get(p));
       });
       if (state.loading && !sessionId && !bridge.absent && state.scope !== "home" && (state.mode !== "instance" || permission.choice([state.domain]) !== true)) nodes.push(connectingNode());

@@ -1969,7 +1969,7 @@
   // A quoted post. q: {avatar, name, handle, time, html, onclick}
   function quoteCard(q) {
     const content = setHtml(el("div", { class: "post-content" }), q.html);
-    return el("div", { class: "embed clickable", onclick: (e) => { e.stopPropagation(); q.onclick(); } }, [
+    const card = el("div", { class: "embed clickable", onclick: (e) => { e.stopPropagation(); q.onclick(); } }, [
       el("div", { class: "embed-header" }, [
         avatarEl(q.avatar, q.name, "sm"),
         el("span", { class: "name", text: q.name }),
@@ -1978,6 +1978,8 @@
       ]),
       content,
     ]);
+    card.drawnFrom = JSON.stringify(q);
+    return card;
   }
   // A link's preview. x: {url, title, description, thumb}
   function linkCard(x) {
@@ -2003,7 +2005,19 @@
   // title}], reactions: [{name, url, count}], actions: [nodes], focused,
   // repostedBy: {avatar, name, nameHtml, handle, onclick}, embeds: [nodes],
   // onOpen}
-  function postCard(p) {
+  // old: the card this post has now, if any. It's then changed in place and
+  // returned: each part is made again only if what it shows changed, so the
+  // pictures and videos of a post that was just liked stay as they are.
+  function postCard(p, old) {
+    const shape = JSON.stringify([!!p.repostedBy, !!p.focused, !!p.onOpen]);
+    const had = old && old.cardParts && old.cardParts.shape === shape ? old.cardParts : null;
+    const parts = { shape: shape };
+    const part = (name, from, make) => {
+      const drawnFrom = JSON.stringify(from);
+      parts[name] = had && had[name] && had[name].drawnFrom === drawnFrom ? had[name] : { drawnFrom: drawnFrom, nodes: make() };
+      return parts[name].nodes;
+    };
+    const made = (nodes) => (nodes || []).filter(Boolean).map((n) => n.drawnFrom || n.outerHTML);
     const stop = (fn) => fn && ((e) => { e.stopPropagation(); fn(); });
     const who = p.repostedBy || p;
     const whoClick = stop(p.repostedBy ? p.repostedBy.onclick : p.onAuthor);
@@ -2014,40 +2028,52 @@
         : el("span", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time) }));
     }
     if (p.url) right.appendChild(iconButton("pop-out", p.openTitle || "Open", (e) => { e.stopPropagation(); if (safeLink(p.url)) window.open(p.url, "_blank", "noopener"); }));
-    const header = el("div", { class: "post-header" }, [
+    const header = () => [el("div", { class: "post-header" }, [
       avatarEl(who.avatar, who.name, whoClick ? "clickable" : "", whoClick),
       el("div", { class: "post-sender" }, [
         nameNode("span", "name " + nameColorClass(who.handle || who.name) + (whoClick ? " clickable" : ""), who.name, who.nameHtml, whoClick),
         who.handle ? el("span", { class: "handle" + (whoClick ? " clickable" : ""), text: who.handle, title: who.handle, onclick: whoClick }) : null,
       ]),
       right,
-    ]);
-    const content = setHtml(el("div", { class: "post-content" }), p.html);
-    const inner = [].concat(p.relations || [], [content], mediaNodes(p.media), p.embeds || []);
-    const children = [header];
+    ])];
+    const children = part("header", [who.avatar, who.name, who.nameHtml, who.handle, !!whoClick, p.time, p.url, p.openTitle], header).slice();
+    const inner = [].concat(
+      part("relations", made(p.relations), () => (p.relations || []).filter(Boolean)),
+      part("content", p.html, () => [setHtml(el("div", { class: "post-content" }), p.html)]),
+      part("media", p.media, () => mediaNodes(p.media)),
+      part("embeds", made(p.embeds), () => (p.embeds || []).filter(Boolean)));
     if (p.repostedBy) {
-      children.push(relationLine("\u{1F501}", "reposted", p.name, p.nameHtml, "'s post", p.onOpen));
-      children.push(el("div", { class: "embed" }, [
+      const author = part("author", [p.avatar, p.name, p.nameHtml, p.handle, !!p.onAuthor], () => [
+        relationLine("\u{1F501}", "reposted", p.name, p.nameHtml, "'s post", p.onOpen),
         el("div", { class: "embed-header" }, [
           avatarEl(p.avatar, p.name, "sm" + (p.onAuthor ? " clickable" : ""), stop(p.onAuthor)),
           nameNode("span", "name" + (p.onAuthor ? " clickable" : ""), p.name, p.nameHtml, stop(p.onAuthor)),
           p.handle ? el("span", { class: "handle" + (p.onAuthor ? " clickable" : ""), text: p.handle, title: p.handle, onclick: stop(p.onAuthor) }) : null,
         ]),
-      ].concat(inner)));
+      ]);
+      const box = part("box", null, () => [el("div", { class: "embed" })])[0];
+      syncChildren(box, [author[1]].concat(inner));
+      children.push(author[0], box);
     } else {
       children.push(...inner);
     }
-    if (p.focused && p.time) children.push(el("div", { class: "post-time-full", text: fullDateTime(p.time) }));
+    if (p.focused && p.time) children.push(...part("time", p.time, () => [el("div", { class: "post-time-full", text: fullDateTime(p.time) })]));
     if (p.reactions && p.reactions.length) {
-      children.push(el("div", { class: "post-reactions" }, p.reactions.map((r) => el("span", { class: "reaction-chip", title: r.name }, [
+      children.push(...part("reactions", p.reactions, () => [el("div", { class: "post-reactions" }, p.reactions.map((r) => el("span", { class: "reaction-chip", title: r.name }, [
         r.url ? el("img", { class: "emoji", src: r.url, alt: r.name }) : document.createTextNode(r.name),
         el("span", { text: String(r.count) }),
-      ]))));
+      ])))]));
     }
     children.push(el("div", { class: "post-actions" }, (p.counts || []).map((c) => el("span", { class: "post-action", title: c.title + ": " + (c.count || 0) }, [
       icon(c.icon), c.count ? el("span", { text: String(c.count) }) : null,
     ])).concat(p.actions || [])));
+    if (had) {
+      old.cardParts = parts;
+      syncChildren(old, children);
+      return old;
+    }
     const card = el("article", { class: "post-card" + (p.focused ? " focused" : "") }, children);
+    card.cardParts = parts;
     if (p.onOpen && !p.focused) {
       card.classList.add("open-thread");
       card.setAttribute("tabindex", "0");
