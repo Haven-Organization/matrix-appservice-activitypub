@@ -20,6 +20,8 @@ import html
 import io
 import logging
 import mimetypes
+import re
+from urllib.parse import urlsplit
 
 import httpx
 import pillow_heif
@@ -199,6 +201,19 @@ def _resolved_content_type(response: httpx.Response) -> str:
     return content_type
 
 
+# A name's extension. A full stop elsewhere, as in alt text, isn't one.
+_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9_-]{1,10}$")
+
+
+def url_filename(url: str) -> str:
+    """The file name in a URL, or "". The query is left out: it isn't part
+    of the name, and can hold an access token."""
+    try:
+        return urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    except ValueError:
+        return ""
+
+
 def retargeted_filename(filename: str, new_content_type: str) -> str:
     """``filename``, with its extension (if any) swapped for one matching
     ``new_content_type`` -- used after ``_convert_unsupported_image``
@@ -206,7 +221,7 @@ def retargeted_filename(filename: str, new_content_type: str) -> str:
     ``bridge.note_mirroring.merge_attachment_into_content`` for the
     Matrix-message-facing ``filename``), so a converted file's name
     doesn't keep claiming to be the original (now wrong) format."""
-    base = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base = _EXTENSION_RE.sub("", filename)
     return filename_with_extension(base, new_content_type)
 
 
@@ -222,7 +237,7 @@ async def _upload_media(
     happened to determine them as a side effect (see
     ``fetch_and_upload_media_with_dimensions``'s own byte-sniffing
     fallback for the ordinary, unconverted case)."""
-    filename = url.rsplit("/", 1)[-1] or "file"
+    filename = url_filename(url) or "file"
     data = response.content
     width = height = None
     converted = _convert_unsupported_image(data, content_type)
@@ -638,10 +653,10 @@ def filename_with_extension(filename: str, media_type: str) -> str:
     filename's own extension, not just the separate ``info.mimetype``, to
     decide whether/how to render an attachment inline -- without one, a
     genuine image can silently fail to preview as one at all."""
-    if "." in filename:
+    if _EXTENSION_RE.search(filename):
         return filename
     ext = mimetypes.guess_extension(media_type) or ""
-    return f"{filename}{ext}"
+    return f"{filename.rstrip('. ')}{ext}" if ext else filename
 
 
 def matrix_msgtype_for_mimetype(mimetype: str) -> str:

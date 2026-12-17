@@ -66,6 +66,7 @@ from bridge.media import (
     matrix_msgtype_for_mimetype,
     media_caption,
     retargeted_filename,
+    url_filename,
 )
 from bridge.notifications import notification_actor_html, notify_user
 from bridge.peertube import resolve_media_type
@@ -1241,7 +1242,7 @@ async def merge_attachment_into_content(
         if attachment.get("icon_url"):
             info.update(await _source_thumbnail_fields(request, mxc_uri, attachment["icon_url"]))
     merged["info"] = info
-    raw_filename = attachment["name"] or attachment["url"].rsplit("/", 1)[-1] or "attachment"
+    raw_filename = attachment["name"] or url_filename(attachment["url"]) or "attachment"
     if effective_media_type != attachment["media_type"]:
         # A conversion actually happened -- raw_filename's own extension
         # (if any) names the ORIGINAL, no-longer-true format, so it must be
@@ -1313,7 +1314,7 @@ async def attach_media_to_content(
         return merged, used_mxc_uri
 
     merged = dict(merged)
-    extra_names = [a["name"] or a["url"].rsplit("/", 1)[-1] or "attachment" for a in extra]
+    extra_names = [a["name"] or url_filename(a["url"]) or "attachment" for a in extra]
     extra_urls = [a["url"] for a in extra]
 
     # "Other" only when these are genuinely additional attachments beyond a
