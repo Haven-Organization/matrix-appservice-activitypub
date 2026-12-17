@@ -42,7 +42,8 @@ def add_bundle_routes(router: APIRouter, page: Page, kind: str = "") -> None:
     of the homeservers its config.json "live" names:
     ``/widget/bundle/manifest.json``, never kept, names the script and
     styles, which are kept for good under their names. Each bridge adds
-    these to the router of its other /widget routes. ``kind`` names the
+    these to the router of its other /widget routes. ``in_app``: the page
+    runs inside an app's own origin too (``export_bundle``). ``kind`` names the
     bridge in the manifest ("activitypub", "atproto", "nostr"), so a widget
     told this address can check it is a bridge of its own kind."""
 
@@ -51,7 +52,7 @@ def add_bundle_routes(router: APIRouter, page: Page, kind: str = "") -> None:
         js, css, _ = page.bundled
         return JSONResponse(
             {"bridge": kind, "loader_min": LOADER_MIN, "api": API_VERSION, "api_min": API_MIN,
-             "js": f"/widget/bundle/{js}", "css": f"/widget/bundle/{css}"},
+             "in_app": True, "js": f"/widget/bundle/{js}", "css": f"/widget/bundle/{css}"},
             headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
         )
 

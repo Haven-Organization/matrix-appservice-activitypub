@@ -24,6 +24,23 @@
     restart: null, // the page's start(), to sign in again
     url(path) { return this.base + path; },
   };
+  // What the page was opened with. An app may give it after "#" instead of
+  // "?", so that no server is told who opened it.
+  function pageParams() {
+    if (!pageParams.kept) {
+      pageParams.kept = new URLSearchParams(location.search);
+      new URLSearchParams((location.hash || "").slice(1)).forEach((value, key) => pageParams.kept.set(key, value));
+    }
+    return pageParams.kept;
+  }
+  // Messages to and from the client the page is a widget of, over the
+  // channel an app that runs it in a sealed frame gives it (page/loader.js).
+  function toClient(message) {
+    if (window.__widgetPort) window.__widgetPort.post(message); else window.parent.postMessage(message, "*");
+  }
+  function onClient(listener) {
+    if (window.__widgetPort) window.__widgetPort.listen(listener); else window.addEventListener("message", listener);
+  }
   // A bundled copy's config.json, which ships with the app: which bridge to
   // use, and for whom, and what the page would otherwise ask the bridge for
   // (its "instances", "relays"...). The bridge never comes from the page's
@@ -42,8 +59,9 @@
     Object.assign(bridge, { base: "", absent: false, why: "", offer: false, failed: "", asked: false });
     bundle = {};
     try {
-      const res = await fetch("config.json", { cache: "no-store" });
-      const found = res.ok ? await res.json() : null;
+      // page/loader.js has it already where the app gave it.
+      const res = window.__widgetConfig ? null : await fetch("config.json", { cache: "no-store" });
+      const found = window.__widgetConfig || (res.ok ? await res.json() : null);
       if (found && typeof found === "object" && !Array.isArray(found)) bundle = found;
     } catch (e) {}
     const user = params.get("user") || "";
@@ -82,7 +100,7 @@
     try { return sessionStorage.getItem(withoutBridgeKey(user)) === "1"; } catch (e) { return false; }
   }
   function setWithoutBridge(on) {
-    const user = new URLSearchParams(location.search).get("user") || "";
+    const user = pageParams().get("user") || "";
     try {
       if (on) sessionStorage.setItem(withoutBridgeKey(user), "1");
       else sessionStorage.removeItem(withoutBridgeKey(user));
@@ -97,7 +115,7 @@
   // doesn't, browsing without it.
   function connectOptions() {
     const holder = el("span", { class: "contents" });
-    const user = new URLSearchParams(location.search).get("user") || "";
+    const user = pageParams().get("user") || "";
     if (!BUNDLED || !user.startsWith("@") || bridge.absent || !bridge.base) return holder;
     fetchSoon(bridge.url("/widget/bundle/manifest.json"))
       .then((res) => res.ok, () => false)
@@ -199,7 +217,7 @@
   // The user's homeserver is chosen if it lists a bridge, else an address
   // they type.
   function signInToBridge(network) {
-    const user = new URLSearchParams(location.search).get("user") || "";
+    const user = pageParams().get("user") || "";
     const home = user.slice(user.indexOf(":") + 1);
     const body = modalBody("Sign in to a bridge");
     const error = errorBox();
@@ -272,7 +290,7 @@
   // not tried again by itself. False: don't use the session.
   function acceptSession(session) {
     if (!bridge.asked || !session.outsider) return true;
-    forgetChoice(bridge.base, new URLSearchParams(location.search).get("user") || "");
+    forgetChoice(bridge.base, pageParams().get("user") || "");
     Object.assign(bridge, { offer: true, failed: hostOf(bridge.base), base: "", absent: true, why: "no_access", asked: false });
     return false;
   }
@@ -787,6 +805,11 @@
     return node;
   }
 
+  // An app that keeps the page's storage for it couldn't (page/loader.js).
+  window.addEventListener("widget-forgets", () => {
+    toast("The app couldn't save this. Your settings and sign-ins here may be gone once it's closed.", false);
+  }, { once: true });
+
   // -- tabs ---------------------------------------------------------------------------
 
   // items: [{label, icon, active, onclick}]
@@ -1248,18 +1271,18 @@
     wanted: new Set(),
     waiting: [],
     attach(send) { this.send = send; },
-    present() { return !!this.send && window.parent !== window; },
+    present() { return !!this.send && window.parent !== window && (!window.__widgetPort || window.__widgetPort.connected); },
     capabilities(own) { return own.concat([...this.wanted].filter((c) => !own.includes(c))); },
     // Whether msg was one of ours, answered here.
     handle(msg) {
       if (msg && msg.api === "toWidget" && msg.action === "supported_api_versions") {
         // The client asks before it answers some requests (read_events among
         // them), and fails on a reply without a list.
-        window.parent.postMessage(Object.assign({}, msg, { response: { supported_versions: WIDGET_API_VERSIONS } }), "*");
+        toClient(Object.assign({}, msg, { response: { supported_versions: WIDGET_API_VERSIONS } }));
         return true;
       }
       if (!msg || msg.api !== "toWidget" || msg.action !== "notify_capabilities") return false;
-      window.parent.postMessage(Object.assign({}, msg, { response: {} }), "*");
+      toClient(Object.assign({}, msg, { response: {} }));
       ((msg.data && msg.data.approved) || []).forEach((c) => this.approved.add(c));
       this.waiting.splice(0).forEach((done) => done());
       return true;

@@ -56,7 +56,7 @@ def build_page(html: str) -> str:
 
 # In the page itself, so that it is never drawn in the wrong theme first.
 _THEME_JS = """(function () {
-  var theme = new URLSearchParams(location.search).get("theme") || "";
+  var theme = new URLSearchParams(location.hash.slice(1)).get("theme") || new URLSearchParams(location.search).get("theme") || "";
   var shown = theme.indexOf("dark") !== -1 ? "dark" : theme.indexOf("light") !== -1 ? "light" : "";
   if (shown) document.documentElement.setAttribute("data-theme", shown);
 })();"""
@@ -160,6 +160,21 @@ class Page:
         return _add(files, "js", "text/javascript", js), _add(files, "css", "text/css", css), files
 
 
+    @cached_property
+    def sealed_css(self) -> tuple[str, bytes]:
+        """The bundled styles with the fonts in them, and their name: a
+        frame without an origin of its own can't load font files."""
+        _, css, files = self.bundled
+        text = re.sub(
+            r'url\("\.\./font/([^"]+)"\)',
+            lambda m: f'url("data:font/woff2;base64,{base64.b64encode(_FONTS[m[1]].read_bytes()).decode()}")',
+            files[css][1].decode(),
+        )
+        made: dict[str, tuple[str, bytes, bytes]] = {}
+        name = _add(made, "css", "text/css", text)
+        return f"sealed-{name}", made[name][1]
+
+
 def _add(files: dict[str, tuple[str, bytes, bytes]], kind: str, media_type: str, text: str) -> str:
     """Adds ``text`` to ``files`` under a name made from its content."""
     content = text.encode()
@@ -194,10 +209,32 @@ _CONFIG_EXAMPLE = {
 _BUNDLE_README = """This is a copy of the {name} bridge's widget for an app to ship with its own
 files (made by `python -m bridge.widget_export`).
 
-Open index.html as a widget, with ?user=$matrix_user_id (and &theme=...,
-&widgetId=... as for the bridge's own /widget). Serve it from an origin of its
-own: widgets are given allow-same-origin, so on the app's own origin it could
-read the app's storage.
+Open index.html as a widget, with #user=$matrix_user_id (and &theme=...,
+&widgetId=... as for the bridge's own /widget). "?" works too, but tells
+whoever serves the file who opened it. There are two ways to serve it:
+
+- From an origin of its own, in a frame with allow-same-origin.
+- From the app's own origin, with the rest of the app, in a frame sandboxed
+  WITHOUT allow-same-origin, or the widget could read the app's storage. Such
+  a frame has no storage and can't fetch config.json, so the app gives it
+  both. Add &host=<the app's origin>&key=<random, new for each frame> after
+  the "#". Each time it loads, the widget posts {{type: "haven.widget.ready",
+  key, page}} to the app with a MessagePort, again and again until answered
+  ("page" is the same each time). Check that it comes from the frame and has
+  the frame's key (a page the frame was taken to wouldn't), and answer the
+  first one for each "page" on its port: {{type: "haven.widget.start", config,
+  local, session, keys}}, which are config.json parsed and what was kept, each
+  an object. Everything else goes over that port too: the widget API's
+  messages both ways, and the widget's {{type: "haven.widget.store", area,
+  name, value}} for each change, area being "local", "session" or "keys", and
+  value null for one removed. Keep "local" (strings, with the user's sign-ins
+  in them) and "keys" (CryptoKey pairs, which only IndexedDB can hold) as
+  carefully as the app's own session, "session" (strings) until the app is
+  closed. For a change that couldn't be kept, post {{type:
+  "haven.widget.store_failed", area, name}}, and the widget says so. Put "sealed_only": true in the config.json served there:
+  the page then refuses to run outside such a frame, where it would share the
+  app's origin (a link to it opened by itself, say). Unanswered, the widget starts
+  after {host_s} seconds without config.json, and forgets everything when closed.
 
 It is set up by a config.json beside index.html (see config.example.json).
 Without "bridges" there, it never contacts a bridge: it loads everything
@@ -251,9 +288,13 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
   const LIVE_ORIGINS = /*LIVE_ORIGINS*/;
   const BUNDLED_JS = /*BUNDLED_JS*/;
   const BUNDLED_CSS = /*BUNDLED_CSS*/;
+  // The same with the fonts in it, for a frame without an origin.
+  const SEALED_CSS = /*SEALED_CSS*/;
   const MANIFEST_TIMEOUT_MS = /*MANIFEST_TIMEOUT_MS*/;
   // How long the bridge's styles and script have to load and start.
   const BOOT_TIMEOUT_MS = /*BOOT_TIMEOUT_MS*/;
+  // How long the app around a frame without an origin has to answer.
+  const HOST_TIMEOUT_MS = /*HOST_TIMEOUT_MS*/;
   const FILE = /^\\/widget\\/bundle\\/[0-9a-f]{16}\\.(js|css)$/;
 
   // Nothing shows until there are styles, as with a stylesheet in <head>.
@@ -283,6 +324,97 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
     else add();
   }
 
+  const params = new URLSearchParams(location.search);
+  new URLSearchParams((location.hash || "").slice(1)).forEach((value, key) => params.set(key, value));
+
+  // In a frame sandboxed without allow-same-origin, the browser keeps
+  // nothing for the page, so the app around it does (README.txt).
+  const sealed = window.origin === "null";
+  let lasting = true; // what is kept is still there after a reload
+  function storageOf(kept, changed) {
+    const all = new Map(Object.entries(kept || {}).filter(([, value]) => typeof value === "string"));
+    return {
+      getItem(name) { return all.has(String(name)) ? all.get(String(name)) : null; },
+      setItem(name, value) { all.set(String(name), String(value)); changed(String(name), String(value)); },
+      removeItem(name) { if (all.delete(String(name))) changed(String(name), null); },
+      clear() { [...all.keys()].forEach((name) => this.removeItem(name)); },
+      key(i) { return [...all.keys()][i] ?? null; },
+      get length() { return all.size; },
+    };
+  }
+  // The app answers on a channel only the two of them have: another page the
+  // frame is taken to has the same origin ("null") but never gets one. A
+  // channel can be given away once, so each try has its own.
+  function askHost() {
+    const host = params.get("host") || "", key = params.get("key") || "";
+    return new Promise((resolve) => {
+      if (!host || !key || window.parent === window) { resolve(null); return; }
+      const page = crypto.randomUUID(), ports = [];
+      let again = null, late = null;
+      const done = (port, start) => {
+        clearInterval(again);
+        clearTimeout(late);
+        ports.forEach((p) => { if (p !== port) { p.onmessage = null; p.close(); } });
+        resolve(port ? { port: port, start: start } : null);
+      };
+      const ready = () => {
+        const channel = new MessageChannel();
+        ports.push(channel.port1);
+        channel.port1.onmessage = (e) => {
+          if (e.data && e.data.type === "haven.widget.start") done(channel.port1, e.data);
+        };
+        window.parent.postMessage({ type: "haven.widget.ready", key: key, page: page }, host, [channel.port2]);
+      };
+      again = setInterval(ready, 250); // it may not be listening yet
+      late = setTimeout(() => done(null), HOST_TIMEOUT_MS);
+      try { ready(); } catch (e) { done(null); }
+    });
+  }
+  // The page says so (ui.js).
+  function forgets() { window.dispatchEvent(new Event("widget-forgets")); }
+  async function unseal() {
+    const answer = await askHost();
+    const given = answer ? answer.start : {};
+    lasting = !!answer;
+    // What the page talks to the app with (ui.js toClient, onClient).
+    const early = [];
+    let listener = null;
+    window.__widgetPort = {
+      connected: lasting,
+      post(message) { if (answer) answer.port.postMessage(message); },
+      listen(fn) { listener = fn; early.splice(0).forEach((e) => fn(e)); },
+    };
+    if (answer) {
+      answer.port.onmessage = (e) => {
+        if (e.data && e.data.type === "haven.widget.store_failed") forgets();
+        else if (listener) listener(e);
+        else early.push(e);
+      };
+    }
+    const store = (area) => (name, value) => {
+      if (!answer) { forgets(); return; }
+      try { answer.port.postMessage({ type: "haven.widget.store", area: area, name: name, value: value }); } catch (e) { forgets(); }
+    };
+    for (const area of ["local", "session"]) {
+      Object.defineProperty(window, area + "Storage", { configurable: true, value: storageOf(given[area], store(area)) });
+    }
+    const keys = new Map(Object.entries(given.keys || {}));
+    window.__widgetKeys = {
+      get: async (name) => keys.get(name),
+      put: async (name, value) => { keys.set(name, value); store("keys")(name, value); },
+      drop: async (name) => { keys.delete(name); store("keys")(name, null); },
+    };
+    if (given.config && typeof given.config === "object") window.__widgetConfig = given.config;
+  }
+
+  // Whether this copy may only run sealed, and isn't: it is on the origin of
+  // the app that ships it, and would share the app's storage.
+  function misplaced(config) {
+    if (sealed) return false;
+    if (config && config.sealed_only === true && /^https?:$/.test(location.protocol)) return true;
+    try { return window.parent !== window && !!window.parent.document; } catch (e) { return false; }
+  }
+
   let fellBack = false;
   let timer = null;
   function useBundled() {
@@ -290,13 +422,14 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
     fellBack = true;
     clearTimeout(timer);
     const after = () => { show(); addScript(BUNDLED_JS); };
-    addStyles(BUNDLED_CSS, after, after);
+    addStyles(sealed ? SEALED_CSS : BUNDLED_CSS, after, after);
   }
 
   // A bridge's page that failed once isn't tried again this session: the
   // widget reloads to use the bundled one.
   function flagKey(base) { return "widget-bundled-only " + base; }
   function flagged(base) {
+    if (!lasting) return true;
     try {
       sessionStorage.setItem("widget-loader", "1");
       sessionStorage.removeItem("widget-loader");
@@ -362,15 +495,22 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
   }
   function usable(manifest) {
     return !!manifest && typeof manifest.loader_min === "number" && manifest.loader_min <= LOADER_VERSION
+      // One from before pages ran in the app, or read "#", can't here.
+      && (manifest.in_app === true || (!sealed && !(location.hash || "").slice(1)))
       && FILE.test(manifest.js) && manifest.js.endsWith(".js")
       && FILE.test(manifest.css) && manifest.css.endsWith(".css");
   }
 
-  const user = new URLSearchParams(location.search).get("user") || "";
-  fetch("config.json", { cache: "no-store" })
-    .then((res) => (res.ok ? res.json() : null))
+  const user = params.get("user") || "";
+  (sealed ? unseal() : Promise.resolve())
+    .then(() => window.__widgetConfig || (lasting ? fetch("config.json", { cache: "no-store" }).then((res) => (res.ok ? res.json() : null)) : null))
     .catch(() => null)
     .then((config) => {
+      if (misplaced(config)) {
+        document.body.textContent = "Open this from the app it belongs to.";
+        show();
+        return;
+      }
       const base = liveBase(config, user);
       // The user chose to go on without the bridge (the page's "Browse
       // without the bridge"): its page may be what's down.
@@ -390,6 +530,7 @@ _LOADER_JS = """// Starts a bundled copy of the widget (widget_ui.export_bundle)
 
 _MANIFEST_TIMEOUT_MS = 3000
 _BOOT_TIMEOUT_MS = 8000
+_HOST_TIMEOUT_MS = 10000
 
 
 def _origin(url: str) -> str:
@@ -419,10 +560,13 @@ def export_bundle(
         raise FileExistsError(f"{out} isn't empty")
     js, css, bundled = page.bundled
     written: dict[str, bytes] = {f"page/{js}": bundled[js][1], f"page/{css}": bundled[css][1]}
+    sealed_css, content = page.sealed_css
+    written[f"page/{sealed_css}"] = content
     loader = _LOADER_JS
     for key, value in (("LOADER_VERSION", LOADER_VERSION), ("LIVE_ORIGINS", origins), ("BUNDLED_JS", f"page/{js}"),
                        ("BUNDLED_CSS", f"page/{css}"), ("MANIFEST_TIMEOUT_MS", _MANIFEST_TIMEOUT_MS),
-                       ("BOOT_TIMEOUT_MS", _BOOT_TIMEOUT_MS)):
+                       ("SEALED_CSS", f"page/{sealed_css}"), ("BOOT_TIMEOUT_MS", _BOOT_TIMEOUT_MS),
+                       ("HOST_TIMEOUT_MS", _HOST_TIMEOUT_MS)):
         loader = loader.replace(f"/*{key}*/", json.dumps(value))
     written["page/loader.js"] = loader.encode()
     # The loader picks the script and styles: the bridge's or these.
@@ -439,6 +583,7 @@ def export_bundle(
     policy = _POLICY.replace("default-src 'none'", "default-src 'self'")
     for directive in ("script-src 'self'", "style-src 'self'", "font-src 'self'"):
         policy = policy.replace(directive, " ".join([directive, *origins]), 1)
+    policy = re.sub(r"font-src [^;]*", r"\g<0> data:", policy, count=1)
     charset = '<meta charset="utf-8">'
     if doc.count(charset) != 1:
         raise ValueError("The page has no charset")
@@ -456,6 +601,7 @@ def export_bundle(
     written["config.example.json"] = (json.dumps(example, indent=2) + "\n").encode()
     written["README.txt"] = _BUNDLE_README.format(
         name=name, manifest_s=_MANIFEST_TIMEOUT_MS // 1000, boot_s=_BOOT_TIMEOUT_MS // 1000,
+        host_s=_HOST_TIMEOUT_MS // 1000,
         origins=", ".join(origins) if origins else "none were, so this copy always uses its own",
         extra=("\n\n" + config_notes) if config_notes else "",
     ).encode()
