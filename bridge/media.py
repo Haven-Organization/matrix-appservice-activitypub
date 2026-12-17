@@ -859,7 +859,7 @@ async def decrypt_and_reupload_encrypted_attachment(
         return None
 
     content_type = (content.get("info") or {}).get("mimetype") or download.content_type
-    filename = (content.get("body") or "").strip() or media_id
+    filename = (content.get("filename") or content.get("body") or "").strip() or media_id
     try:
         new_mxc = await synapse.upload_media(plaintext, content_type, filename)
     except SynapseError:
