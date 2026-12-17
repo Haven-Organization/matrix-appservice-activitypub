@@ -1331,7 +1331,11 @@
     // Throws where the client can't.
     async upload(file) {
       if (!this.has("org.matrix.msc4039.upload_file")) throw new Error("Your Matrix client doesn't let widgets attach files.");
-      const r = await this.send("org.matrix.msc4039.upload_file", { file: file }, 120000);
+      // A copy in memory: only this frame may read a file picked in it, and
+      // Chromium kills the client's whole tab if it uploads one it may not.
+      let copy;
+      try { copy = new File([await file.arrayBuffer()], file.name || "file", { type: file.type }); } catch (e) { throw new Error("Couldn't read the file."); }
+      const r = await this.send("org.matrix.msc4039.upload_file", { file: copy }, 120000);
       if (!r || r.error || !r.content_uri) throw new Error(widgetError(r) || "Couldn't upload the file.");
       return r.content_uri;
     },
