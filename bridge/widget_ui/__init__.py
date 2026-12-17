@@ -255,6 +255,19 @@ already serve to apps with CORS open, so one address finds all three:
 "software.haven.bridges": {{"activitypub": "https://...", "atproto":
 "https://...", "nostr": "https://..."}}.
 
+An app with a Back of its own, such as Android's, can step through the page's
+screens with it. Two widget API actions, which other clients may refuse:
+- from the page, "software.haven.back_state", data {{can_go_back, saved}},
+  whenever either changes. "saved" (a string of at most 16384 characters, or
+  missing) is for an app that closes the page while it is out of sight: keep
+  the last one in memory and nowhere else, as it says what the user looked
+  at, and drop it once they leave. The first one has {{can_go_back: false,
+  restore: true}} and is answered with {{saved}} if there is one, or {{}}. An
+  error, or no answer in 2 seconds, and the page sends no more.
+- to the page, "software.haven.back": it goes back one step (closing what is
+  open over the page first) and answers {{handled, can_go_back}} at once.
+  "handled" false: there was nothing to go back to. Send one at a time.
+
 "live" runs a bridge's current page in this copy instead of the one bundled
 here, so fixes reach users between releases of the app. It is a list of
 {{"url", "servers"}}: the first entry naming the user's homeserver ("*" isn't

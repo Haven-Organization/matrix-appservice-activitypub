@@ -453,7 +453,7 @@
   function moreMenu(items, title) {
     const shown = items.filter(Boolean);
     if (!shown.length) return null;
-    let menu = null;
+    let menu = null, closed = null;
     const btn = iconButton("overflow-horizontal", title || "More", (e) => { e.stopPropagation(); if (menu) close(); else open(); });
     btn.setAttribute("aria-haspopup", "menu");
     btn.setAttribute("aria-expanded", "false");
@@ -461,6 +461,7 @@
       if (!menu) return;
       menu.remove();
       menu = null;
+      closed();
       btn.setAttribute("aria-expanded", "false");
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onKey, true);
@@ -490,6 +491,7 @@
         onclick: () => pick(it), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(it); } },
       }, [el("span", { class: "text", text: it.label })])));
       document.body.appendChild(menu);
+      closed = popupOpened(close);
       const r = btn.getBoundingClientRect();
       const width = Math.min(260, window.innerWidth - 16);
       menu.style.width = width + "px";
@@ -674,6 +676,7 @@
     node.appendChild(btn);
     let opts = [], current, menu = null, highlighted = 0;
 
+    let closed = null;
     function show() {
       const found = opts.find((o) => o.value === current);
       text.textContent = found ? found.label : (current || "");
@@ -686,6 +689,7 @@
       if (!menu) return;
       menu.remove();
       menu = null;
+      closed();
       btn.setAttribute("aria-expanded", "false");
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("resize", closeNow);
@@ -756,6 +760,7 @@
       menu = el("ul", { class: "dropdown-menu", role: "listbox" });
       fill();
       document.body.appendChild(menu);
+      closed = popupOpened(close);
       const r = btn.getBoundingClientRect();
       const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
       const up = below < Math.min(menu.scrollHeight, 200) && above > below;
@@ -862,6 +867,7 @@
 
   // -- dialogs --------------------------------------------------------------------------------------
 
+  let modalGone = null; // see popupOpened
   let modalReturnFocus = null, modalKeys = null, modalClosed = null;
 
   // A dialog's body: title, close button, and what's appended after.
@@ -904,6 +910,7 @@
     document.addEventListener("keydown", modalKeys);
     body.setAttribute("tabindex", "-1");
     document.body.appendChild(backdrop);
+    modalGone = popupOpened(() => closeModal());
     document.body.style.overflow = "hidden";
     body.focus();
   }
@@ -914,6 +921,7 @@
     const existing = document.getElementById("modal-backdrop");
     if (!existing) return;
     existing.remove();
+    modalGone();
     document.removeEventListener("keydown", modalKeys);
     document.body.style.overflow = "";
     const returnTo = modalReturnFocus;
@@ -1253,6 +1261,215 @@
     ].concat(p.extra || []));
   }
 
+  // -- Back, from the client ----------------------------------------------------------------------------
+
+  // What is open over the page, newest last: {close}. popupOpened() returns
+  // what to call once it is closed, however that happened.
+  const popups = [];
+  function popupOpened(close) {
+    const popup = { close: close };
+    popups.push(popup);
+    steps.changed();
+    return () => {
+      const at = popups.indexOf(popup);
+      if (at === -1) return;
+      popups.splice(at, 1);
+      steps.changed();
+    };
+  }
+
+  // The screens seen, so a client's own Back (Android's) can step through
+  // them: it can't see them itself, and history.pushState would put them in
+  // the client's history. Two actions that aren't part of the widget API:
+  // we send "software.haven.back_state" when there is something to go back
+  // to or no longer is, and the client sends "software.haven.back".
+  // A step: {tab, sub, feed, view: {name, data} or null (the page open over
+  // the tab), y (how far down), live (the feed as loaded, not saved)}.
+  // The page gives begin() {now() (the step on screen), live() (its loaded
+  // feed, or null), show(step)}, and calls leaving() and arrived() around
+  // each drawing of the page.
+  const HAVEN_BACK_STATE = "software.haven.back_state", HAVEN_BACK = "software.haven.back";
+  const MAX_STEPS = 30, MAX_SAVED = 16384, SAVED_VERSION = 1;
+  const steps = {
+    page: null,
+    list: [],
+    supported: null, // until the client has answered
+    going: false, // a step back is being drawn
+    closes: false, // the next drawing closes a page, rather than opening one
+    returning: null, // {y, stop}: waiting for the page to be long enough
+    kept: null, // what the client gave back, until the page is drawn
+    told: "",
+    timer: null,
+
+    async begin(page) {
+      this.page = page;
+      window.addEventListener("scroll", () => this.scrolled());
+      const answer = widgetHost.present() ? await widgetHost.send(HAVEN_BACK_STATE, { can_go_back: false, restore: true }, 2000) : null;
+      this.supported = !!answer && !answer.error;
+      if (!this.supported) { this.forgetFeeds(); return; }
+      if (typeof answer.saved === "string") this.kept = answer.saved;
+      this.restore();
+      this.changed();
+    },
+
+    menuOpen() { return document.getElementById("shell").classList.contains("mobile-menu-open"); },
+    canGoBack() { return popups.length > 0 || this.menuOpen() || this.list.length > 1; },
+    last() { return this.list[this.list.length - 1]; },
+    // Reactions are only there to be shown at once, and can be many.
+    text(value) { return JSON.stringify(value, (key, v) => (key === "reactions" ? undefined : v)); },
+    same(a, b) {
+      if (a.tab !== b.tab || a.sub !== b.sub || !a.view !== !b.view) return false;
+      // Home without a feed yet gets the one it opens on.
+      if (a.feed && b.feed && this.text(a.feed) !== this.text(b.feed)) return false;
+      return !a.view || a.view.data === b.view.data || this.text(a.view) === this.text(b.view);
+    },
+
+    leaving() {
+      const at = this.last();
+      // The phone menu hides the page, which then is at its top.
+      if (at && !this.going && !this.returning && !this.menuOpen()) at.y = window.scrollY;
+    },
+    arrived() {
+      if (!this.page) return;
+      const now = this.page.now(), closes = this.closes;
+      this.closes = false;
+      let at = this.last();
+      if (at && (this.going || this.same(at, now))) {
+        Object.assign(at, now, { feed: now.feed || at.feed });
+        // Signing in draws a page that was just restored once more.
+        if (at.restored && !this.going && !this.returning && (at.view || at.tab !== "home")) this.returnTo(at.y);
+      } else {
+        if (this.returning) this.returning.stop();
+        let before = -1;
+        if (at && closes) {
+          before = this.list.findLastIndex((s) => this.same(s, now));
+          this.list.length = before === -1 ? this.list.length - 1 : before + 1;
+        }
+        if (before === -1) this.list.push(Object.assign({ y: 0 }, now));
+        if (this.list.length > MAX_STEPS) this.list.shift();
+        at = this.last();
+      }
+      at.live = this.supported === false ? null : this.page.live();
+      this.changed();
+      this.restore();
+    },
+    // The page on screen is about to be closed, for the one it was opened from.
+    closing() { this.closes = true; },
+    // Feeds loaded for whoever was signed in before: loaded again instead.
+    forgetFeeds() {
+      const now = this.page && this.page.live();
+      this.list.forEach((s) => { if (s.live !== now) s.live = null; });
+    },
+
+    // Undoes one step. Whether there was one.
+    back() {
+      const popup = popups[popups.length - 1];
+      if (popup) {
+        popup.close();
+        // Gone without saying so: it mustn't hold every later Back.
+        if (popups.includes(popup)) popups.splice(popups.indexOf(popup), 1);
+        this.changed();
+        return true;
+      }
+      if (this.menuOpen()) { document.querySelector(".menu-close").click(); return true; }
+      if (this.list.length < 2) return false;
+      this.list.pop();
+      this.show(this.last());
+      return true;
+    },
+    show(step) {
+      if (this.returning) this.returning.stop();
+      this.going = true;
+      try { this.page.show(step); } finally { this.going = false; }
+      // A feed goes to its own place (its page's restoreScroll).
+      if (step.view || step.tab !== "home") this.returnTo(step.y || 0);
+      else if (!step.live || !step.live.scrollY) window.scrollTo(0, 0);
+    },
+    // Down to y, once what is loading makes the page that long, unless the
+    // user scrolls first.
+    returnTo(y) {
+      if (!y) { window.scrollTo(0, 0); return; }
+      const app = document.getElementById("app");
+      const attempt = () => {
+        const most = document.documentElement.scrollHeight - window.innerHeight;
+        window.scrollTo(0, Math.min(y, Math.max(0, most)));
+        if (most >= y) stop();
+      };
+      const sizes = new ResizeObserver(attempt);
+      const gestures = ["pointerdown", "wheel", "touchstart", "keydown"];
+      // Answering a question over the page isn't scrolling it.
+      const gesture = () => { if (!popups.length) stop(); };
+      const stop = () => {
+        sizes.disconnect();
+        clearTimeout(timer);
+        gestures.forEach((g) => window.removeEventListener(g, gesture, true));
+        this.returning = null;
+      };
+      const timer = setTimeout(stop, 10000);
+      gestures.forEach((g) => window.addEventListener(g, gesture, true));
+      this.returning = { y: y, stop: stop };
+      sizes.observe(app);
+    },
+    scrolled() {
+      const at = this.last();
+      if (!this.supported || !at || this.returning || this.menuOpen() || (at.tab === "home" && !at.view)) return;
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = setTimeout(() => {
+        if (at !== this.last() || this.returning || this.menuOpen()) return;
+        at.y = window.scrollY;
+        this.changed();
+      }, 400);
+    },
+
+    // The steps, for a client that closes the page and opens it again later.
+    // Feeds are loaded anew then, so where one was scrolled to isn't kept.
+    saved() {
+      if (this.list.length === 1 && this.list[0].tab === "home" && !this.list[0].view) return undefined;
+      const list = this.list.map((s) => ({ tab: s.tab, sub: s.sub, feed: s.feed, view: s.view, y: Math.round(s.y || 0) }));
+      for (; list.length; list.shift()) {
+        const text = this.text({ v: SAVED_VERSION, steps: list });
+        if (text.length <= MAX_SAVED) return text;
+      }
+      return undefined;
+    },
+    restore() {
+      if (!this.kept || !this.list.length || this.going) return;
+      const kept = this.kept;
+      this.kept = null;
+      if (this.list.length > 1) return; // the user was quicker
+      let data = null;
+      try { data = JSON.parse(kept); } catch (e) {}
+      const fine = (s) => s && typeof s.tab === "string" && (!s.view || (typeof s.view.name === "string" && !!s.view.data));
+      if (!data || data.v !== SAVED_VERSION || !Array.isArray(data.steps) || !data.steps.length || !data.steps.every(fine)) return;
+      // Once the drawing this may be called from is done.
+      setTimeout(() => {
+        if (this.list.length > 1) return;
+        this.list = data.steps.map((s) => ({ tab: s.tab, sub: s.sub, feed: s.feed || null, view: s.view || null, y: Number(s.y) || 0, live: null }));
+        this.last().restored = true;
+        this.show(this.last());
+      }, 0);
+    },
+
+    changed() {
+      if (!this.supported || this.timer) return;
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        const state = { can_go_back: this.canGoBack() }, saved = this.saved();
+        if (saved) state.saved = saved;
+        const said = JSON.stringify(state);
+        if (said === this.told) return;
+        this.told = said;
+        widgetHost.send(HAVEN_BACK_STATE, state, 5000);
+      }, 0);
+    },
+    // The client's Back, answered at once.
+    asked(msg) {
+      let handled = false;
+      try { handled = !!this.page && this.back(); } catch (e) { console.error(e); }
+      toClient(Object.assign({}, msg, { response: { handled: handled, can_go_back: this.canGoBack() } }));
+    },
+  };
+
   // The Matrix widget API, beyond signing in.
 
   // What the page's own widget API client is asked for here, all of it
@@ -1281,6 +1498,7 @@
         toClient(Object.assign({}, msg, { response: { supported_versions: WIDGET_API_VERSIONS } }));
         return true;
       }
+      if (msg && msg.api === "toWidget" && msg.action === HAVEN_BACK) { steps.asked(msg); return true; }
       if (!msg || msg.api !== "toWidget" || msg.action !== "notify_capabilities") return false;
       toClient(Object.assign({}, msg, { response: {} }));
       ((msg.data && msg.data.approved) || []).forEach((c) => this.approved.add(c));
@@ -1803,7 +2021,7 @@
   // A page that reaches the column's edges, with Haven's "← Back" bar.
   function bleedPage(onBack) {
     return el("div", { class: "bleed" + (onBack ? "" : " no-back") }, [
-      onBack ? el("div", { class: "back-bar" }, [el("button", { type: "button", text: "← Back", onclick: onBack })]) : null,
+      onBack ? el("div", { class: "back-bar" }, [el("button", { type: "button", text: "← Back", onclick: () => { steps.closing(); onBack(); } })]) : null,
     ]);
   }
   function loadingNote(text) { return el("div", { class: "pad muted", text: text || "Loading…" }); }
@@ -2606,6 +2824,7 @@
     function close() {
       if (!node.isConnected) return;
       node.remove();
+      closed();
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", keys, true);
       if (shownEmojiPicker && shownEmojiPicker.node === node) shownEmojiPicker = null;
@@ -2617,6 +2836,7 @@
     document.addEventListener("keydown", keys, true);
     (document.getElementById("modal-backdrop") || document.body).appendChild(node);
     shownEmojiPicker = { node: node, close: close };
+    const closed = popupOpened(close);
     return shownEmojiPicker;
   }
 
