@@ -352,6 +352,7 @@
       svg.appendChild(path);
     });
     const holder = el("span", { class: "icon" + (extraClass ? " " + extraClass : "") });
+    holder.dataset.icon = name; // for sizing one whose drawing fills less or more of its box
     holder.appendChild(svg);
     return holder;
   }

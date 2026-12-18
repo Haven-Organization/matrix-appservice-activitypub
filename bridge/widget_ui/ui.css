@@ -428,6 +428,10 @@
   .post-header-right .post-action-group { gap: 4px; }
   .post-header-right .post-done { min-height: 28px; padding: 4px; }
   .post-header-right .post-done .icon { width: 16px; height: 16px; }
+  /* drawn 12px, as the open button's: these fill 16, 24 and 20 of their 24 */
+  .post-header-right .icon[data-icon="download"] { width: 18px; height: 18px; }
+  .post-header-right .icon[data-icon="matrix"] { width: 12px; height: 12px; }
+  .post-header-right .icon[data-icon="check-circle-solid"] { width: 14.4px; height: 14.4px; }
   .post-done { display: flex; align-items: center; min-height: 36px; padding: 8px; color: var(--ok); }
   .skel { background: var(--system); border-radius: 4px; height: 12px; }
   .skel-card { display: flex; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
