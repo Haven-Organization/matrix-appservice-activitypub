@@ -2276,7 +2276,8 @@
   }
 
   // One post card. p: {avatar, name, nameHtml, handle, onAuthor, time, url,
-  // openTitle, relations: [nodes], html, media, counts: [{icon, count,
+  // openTitle, topActions: [nodes] (small, between the time and the open
+  // button), relations: [nodes], html, media, counts: [{icon, count,
   // title}], reactions: [{name, url, count}], actions: [nodes], focused,
   // repostedBy: {avatar, name, nameHtml, handle, onclick}, embeds: [nodes],
   // onOpen}
@@ -2302,6 +2303,7 @@
         ? el("a", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time), href: p.url, target: "_blank", rel: "noopener" })
         : el("span", { class: "time", text: timeAgo(p.time), title: fullDateTime(p.time) }));
     }
+    right.appendChild(el("span", { class: "post-top-actions" }));
     if (p.url) right.appendChild(iconButton("pop-out", p.openTitle || "Open", (e) => { e.stopPropagation(); if (safeLink(p.url)) window.open(p.url, "_blank", "noopener"); }));
     const header = () => [el("div", { class: "post-header" }, [
       avatarEl(who.avatar, who.name, whoClick ? "clickable" : "", whoClick),
@@ -2312,6 +2314,8 @@
       right,
     ])];
     const children = part("header", [who.avatar, who.name, who.nameHtml, who.handle, !!whoClick, p.time, p.url, p.openTitle], header).slice();
+    // Drawn each time, as the row's buttons are: they change with what was done.
+    children[0].querySelector(".post-top-actions").replaceChildren(...(p.topActions || []).filter(Boolean));
     const inner = [].concat(
       part("relations", made(p.relations), () => (p.relations || []).filter(Boolean)),
       part("content", p.html, () => [setHtml(el("div", { class: "post-content" }), p.html)]),
@@ -2800,18 +2804,20 @@
 
   // -- emoji picker --
 
-  // A popup of emoji by group, custom packs first, with a search box. o:
+  // A popup of emoji by group, custom packs first, with a search box and,
+  // down its left side, a rail of the groups, as Haven's. o:
   // {anchor, packs (promise, as imagePacks), chosen (keys already sent:
   // shown picked), onPick({key, shortcode?, mxc?}), keepOpen (picks don't
   // close it), onHoverOut}. Returns {node, close}.
   let shownEmojiPicker = null;
+  const EMOJI_PICKER_WIDTH = 368;
   function emojiPicker(o) {
     if (shownEmojiPicker) shownEmojiPicker.close();
     const chosen = o.chosen || new Set();
     const search = el("input", { type: "text", class: "emoji-search", placeholder: "Search", autocomplete: "off" });
     const rail = el("div", { class: "emoji-rail" });
     const grid = el("div", { class: "emoji-scroll" });
-    const node = el("div", { class: "emoji-picker", role: "dialog", "aria-label": "Emoji" }, [search, rail, grid]);
+    const node = el("div", { class: "emoji-picker", role: "dialog", "aria-label": "Emoji" }, [rail, el("div", { class: "emoji-top" }, [search]), grid]);
     let groups = [];
     function pick(item) {
       o.onPick(item.mxc ? { key: item.mxc, shortcode: item.shortcode, mxc: item.mxc } : { key: item.emoji });
@@ -2840,25 +2846,39 @@
         return;
       }
       groups.forEach((g) => {
-        g.head = el("div", { class: "emoji-head", text: g.name });
+        g.head = el("div", { class: "emoji-head" }, [groupMark(g), el("span", { text: g.name })]);
         grid.appendChild(g.head);
         grid.appendChild(el("div", { class: "emoji-grid" }, g.list.map(cell)));
       });
     }
+    // A group's picture: its pack's avatar, its emoji, or its first letter.
+    function groupMark(g) {
+      if (!g.avatar) return el("span", { class: "emoji-mark", text: g.icon || (g.name || "?").slice(0, 1).toUpperCase() });
+      const img = el("img", { class: "emoji-mark", alt: "" });
+      mxcImage(g.avatar).then((url) => { if (url) img.src = url; });
+      return img;
+    }
     function drawRail() {
       rail.textContent = "";
       groups.forEach((g) => {
-        const b = el("button", { class: "emoji-tab", type: "button", title: g.name, onclick: (e) => { e.stopPropagation(); search.value = ""; draw(); if (g.head) grid.scrollTop = g.head.offsetTop - grid.offsetTop; } });
-        if (g.avatar) {
-          const img = el("img", { alt: "" });
-          mxcImage(g.avatar).then((url) => { if (url) img.src = url; });
-          b.appendChild(img);
-        } else {
-          b.textContent = g.icon;
-        }
-        rail.appendChild(b);
+        g.tab = el("button", { class: "emoji-tab", type: "button", title: g.name, "aria-label": g.name, onclick: (e) => {
+          e.stopPropagation();
+          if (search.value) { search.value = ""; draw(); }
+          if (g.head) grid.scrollTop = g.head.offsetTop - grid.offsetTop;
+          mark();
+        } }, [groupMark(g)]);
+        rail.appendChild(g.tab);
       });
+      mark();
     }
+    // The rail marks the group at the top of the list.
+    function mark() {
+      const top = grid.scrollTop + 8;
+      let at = groups[0];
+      groups.forEach((g) => { if (g.head && g.head.isConnected && g.head.offsetTop - grid.offsetTop <= top) at = g; });
+      groups.forEach((g) => { if (g.tab) g.tab.classList.toggle("on", !search.value.trim() && g === at); });
+    }
+    grid.addEventListener("scroll", mark);
     const builtIn = EMOJI_GROUPS.map((g) => ({ name: g.name, icon: g.icon, list: g.list }));
     groups = builtIn;
     drawRail();
@@ -2869,12 +2889,14 @@
       drawRail();
       if (!search.value.trim()) draw();
     }).catch(() => {});
-    search.addEventListener("input", draw);
+    search.addEventListener("input", () => { draw(); grid.scrollTop = 0; mark(); });
     search.addEventListener("click", (e) => e.stopPropagation());
     // Above the button, left-aligned to it, or below it if there's no room.
     const r = o.anchor.getBoundingClientRect();
-    node.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 340)) + "px";
-    if (r.top > 340 || r.top > window.innerHeight - r.bottom) node.style.bottom = (window.innerHeight - r.top + 4) + "px";
+    const wide = Math.min(EMOJI_PICKER_WIDTH, window.innerWidth - 16);
+    node.style.width = wide + "px";
+    node.style.left = Math.max(8, Math.min(r.left, window.innerWidth - wide - 8)) + "px";
+    if (r.top > 380 || r.top > window.innerHeight - r.bottom) node.style.bottom = (window.innerHeight - r.top + 4) + "px";
     else node.style.top = (r.bottom + 4) + "px";
     function outside(e) { if (!node.contains(e.target) && e.target !== o.anchor && !o.anchor.contains(e.target)) close(); }
     function keys(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
@@ -3113,10 +3135,7 @@
 
   // -- the buttons --
 
-  // Like: clicking likes or unlikes; hovering (350 ms) opens the reaction
-  // picker, as Haven's LikeButton. A long press or right click opens it
-  // too. o: {liked, count, onClick, picker: null or () => emojiPicker's o
-  // without its anchor}.
+  // Like: clicking likes or unlikes. o: {liked, count, onClick}.
   function likeButton(o) {
     const btn = el("button", { class: "post-action" + (o.liked ? " on" : ""), type: "button" }, [icon("thumb-up"), o.count ? el("span", { text: String(o.count) }) : null]);
     const label = o.liked ? "Liked, click to undo" : "Like";
@@ -3124,25 +3143,23 @@
     btn.setAttribute("aria-label", label);
     btn.setAttribute("aria-pressed", o.liked ? "true" : "false");
     btn.addEventListener("click", (e) => { e.stopPropagation(); o.onClick(btn); });
-    if (!o.picker) return btn;
-    let opening = null, closing = null, picker = null;
-    const cancelClose = () => { clearTimeout(closing); closing = null; };
-    const scheduleClose = () => { cancelClose(); closing = setTimeout(() => { if (picker) picker.close(); }, 200); };
-    function show() {
-      clearTimeout(opening);
-      if (picker && picker.node.isConnected) return;
-      picker = emojiPicker(Object.assign({}, o.picker(), { anchor: btn, onHoverOut: scheduleClose, onHoverIn: cancelClose, onClose: () => { picker = null; } }));
-    }
-    btn.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") return; cancelClose(); opening = setTimeout(show, 350); });
-    btn.addEventListener("pointerleave", (e) => { if (e.pointerType !== "mouse") return; clearTimeout(opening); if (picker) scheduleClose(); });
-    btn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); show(); });
-    let press = null;
-    btn.addEventListener("pointerdown", (e) => { if (e.pointerType === "mouse") return; press = setTimeout(() => { press = "done"; show(); }, 500); });
-    btn.addEventListener("pointerup", () => { if (press !== "done") clearTimeout(press); press = null; });
     return btn;
   }
-  // The row's four buttons, Haven's order. o: {replies, reposts, quotes,
-  // likes, liked, reposted, onReply, onRepost, onQuote, onLike, picker}.
+  // React: opens the reaction picker, or closes it. picker: () => emojiPicker's
+  // o without its anchor.
+  function reactButton(picker) {
+    let shown = null;
+    const btn = el("button", { class: "post-action", type: "button", title: "React", "aria-label": "React", "aria-haspopup": "dialog" }, [icon("reaction")]);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (shown && shown.node.isConnected) { shown.close(); return; }
+      shown = emojiPicker(Object.assign({}, picker(), { anchor: btn, onClose: () => { shown = null; } }));
+    });
+    return btn;
+  }
+  // The row's buttons, Haven's order, with React last where there's a
+  // picker. o: {replies, reposts, quotes, likes, liked, reposted, onReply,
+  // onRepost, onQuote, onLike, picker}.
   function postButtons(o) {
     const count = (n) => n ? el("span", { text: String(n) }) : null;
     const repostLabel = o.reposted ? "Reposted, click to undo" : "Repost";
@@ -3152,8 +3169,9 @@
         onclick: (e) => { e.stopPropagation(); o.onRepost(e.currentTarget); } }, [icon("restart"), count(o.reposts)]),
       el("button", { class: "post-action", type: "button", title: "Quote", "aria-label": "Quote", onclick: (e) => { e.stopPropagation(); o.onQuote(e.currentTarget); } },
         [el("span", { class: "icon quote-glyph", text: "❝", "aria-hidden": "true" }), count(o.quotes)]),
-      likeButton({ liked: o.liked, count: o.likes, onClick: o.onLike, picker: o.picker }),
-    ].map((b, i) => { if (i === 0 && o.replies) b.appendChild(count(o.replies)); return b; });
+      likeButton({ liked: o.liked, count: o.likes, onClick: o.onLike }),
+      o.picker ? reactButton(o.picker) : null,
+    ].filter(Boolean).map((b, i) => { if (i === 0 && o.replies) b.appendChild(count(o.replies)); return b; });
   }
 
   // -- sidebar ----------------------------------------------------------------------------------------------
