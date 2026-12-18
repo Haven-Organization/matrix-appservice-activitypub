@@ -2782,8 +2782,17 @@
   }
   // Image packs in the rooms the client lets the page read, as custom emoji
   // for the pickers: [{name, avatar (mxc), images: [{shortcode, mxc, label}]}].
+  // A pack's avatar is its room's or space's, else the one the pack names,
+  // else none (the picker then shows its first letter).
   async function imagePacks() {
-    const packs = [], seen = new Set();
+    const packs = [], seen = new Set(), roomAvatars = {};
+    try {
+      (await stateOf("m.room.avatar", "")).forEach((e) => {
+        const url = e.content && e.content.url;
+        if (typeof url === "string" && url.startsWith("mxc://")) roomAvatars[e.room_id] = url;
+      });
+    } catch (e) {} // letters, then
+    const packAvatar = (url) => (typeof url === "string" && url.startsWith("mxc://") ? url : null);
     for (const type of IMAGE_PACK_TYPES) {
       for (const e of await stateOf(type)) {
         const id = e.room_id + "\n" + (e.state_key || "");
@@ -2797,7 +2806,7 @@
           const usage = (img && img.usage) || pack.usage;
           return img && typeof img.url === "string" && img.url.startsWith("mxc://") && (!Array.isArray(usage) || usage.includes("emoticon"));
         }).map((name) => ({ shortcode: ":" + name.replace(/^:|:$/g, "") + ":", mxc: images[name].url, label: images[name].body || name }));
-        if (list.length) packs.push({ name: pack.display_name || e.state_key || "Custom emoji", avatar: pack.avatar_url || list[0].mxc, images: list });
+        if (list.length) packs.push({ name: pack.display_name || e.state_key || "Custom emoji", avatar: roomAvatars[e.room_id] || packAvatar(pack.avatar_url), images: list });
       }
     }
     return packs;
@@ -3147,20 +3156,24 @@
     return btn;
   }
   // React: opens the reaction picker, or closes it. picker: () => emojiPicker's
-  // o without its anchor.
-  function reactButton(picker) {
+  // o without its anchor. off: why there's none here instead, shown grayed
+  // with that as its tooltip (and said on a tap, for touch screens).
+  function reactButton(picker, off) {
     let shown = null;
-    const btn = el("button", { class: "post-action", type: "button", title: "React", "aria-label": "React", "aria-haspopup": "dialog" }, [icon("reaction")]);
+    const btn = el("button", { class: "post-action" + (picker ? "" : " off"), type: "button", title: picker ? "React" : off, "aria-label": picker ? "React" : "React: " + off,
+      "aria-haspopup": picker ? "dialog" : null, "aria-disabled": picker ? null : "true" }, [icon("reaction")]);
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (!picker) { toast(off, false); return; }
       if (shown && shown.node.isConnected) { shown.close(); return; }
       shown = emojiPicker(Object.assign({}, picker(), { anchor: btn, onClose: () => { shown = null; } }));
     });
     return btn;
   }
   // The row's buttons, Haven's order, with React last where there's a
-  // picker. o: {replies, reposts, quotes, likes, liked, reposted, onReply,
-  // onRepost, onQuote, onLike, picker}.
+  // picker, or grayed where there's reactOff (why not) instead. o: {replies,
+  // reposts, quotes, likes, liked, reposted, onReply, onRepost, onQuote,
+  // onLike, picker, reactOff}.
   function postButtons(o) {
     const count = (n) => n ? el("span", { text: String(n) }) : null;
     const repostLabel = o.reposted ? "Reposted, click to undo" : "Repost";
@@ -3171,7 +3184,7 @@
       el("button", { class: "post-action", type: "button", title: "Quote", "aria-label": "Quote", onclick: (e) => { e.stopPropagation(); o.onQuote(e.currentTarget); } },
         [el("span", { class: "icon quote-glyph", text: "❝", "aria-hidden": "true" }), count(o.quotes)]),
       likeButton({ liked: o.liked, count: o.likes, onClick: o.onLike }),
-      o.picker ? reactButton(o.picker) : null,
+      o.picker || o.reactOff ? reactButton(o.picker, o.reactOff) : null,
     ].filter(Boolean).map((b, i) => { if (i === 0 && o.replies) b.appendChild(count(o.replies)); return b; });
   }
 

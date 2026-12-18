@@ -1490,9 +1490,15 @@ PAGE = Page(build_page(r"""<!doctype html>
       chosen: new Set((mine.reactions || []).map((r) => r.key).concat(mine.like ? [LIKE_KEY] : [])),
       onPick: (choice) => react(post, null, onChange, choice.key, choice.shortcode),
     }) : null;
+    // Otherwise React is grayed, saying why.
+    const reactOff = picker ? null
+      : actingRemote() ? "Reactions go through the bridge: post as your bridge identity to react."
+      : !actingViaBridge() ? "Sign in to the bridge to react."
+      : post.mine === undefined ? "Checking whether " + (post.instance || "its server") + " takes reactions\u2026"
+      : (post.instance || "Its server") + " doesn't take emoji reactions.";
     return postButtons({
       replies: counts.replies, reposts: counts.reblogs, likes: counts.favourites,
-      liked: !!mine.like, reposted: !!mine.repost, picker: picker,
+      liked: !!mine.like, reposted: !!mine.repost, picker: picker, reactOff: reactOff,
       onReply: () => openReply(post, onChange),
       onRepost: (btn) => repost(post, btn, onChange),
       onQuote: () => openQuote(post, onChange),

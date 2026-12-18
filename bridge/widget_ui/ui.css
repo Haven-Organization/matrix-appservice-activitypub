@@ -410,6 +410,8 @@
   .post-action { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 8px; border: none; border-radius: 6px; background: none; color: var(--text-2); font-size: 13px; text-decoration: none; }
   button.post-action, a.post-action { cursor: pointer; transition: background .1s, color .1s; }
   button.post-action:hover, a.post-action:hover { background: var(--system); color: var(--text); }
+  button.post-action.off { opacity: .4; cursor: default; }
+  button.post-action.off:hover { background: none; color: var(--text-2); }
   .post-action:disabled { opacity: .5; }
   button.post-action:active, a.post-action:active { background: var(--system-2); color: var(--text); }
   .post-action.busy { position: relative; opacity: 1; }
