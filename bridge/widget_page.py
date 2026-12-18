@@ -970,7 +970,9 @@ PAGE = Page(build_page(r"""<!doctype html>
 
   // A like (👍) or reaction: in Matrix when the post is in a room the user
   // is in, otherwise straight over federation. Again: undone.
-  async function react(post, btn, onChange, key, shortcode) {
+  // url: a custom emoji's image as the fediverse has it, kept with the
+  // reaction so its pill shows it as the user's.
+  async function react(post, btn, onChange, key, shortcode, url) {
     const login = actingRemote();
     if (login) { remoteLike(login, post, btn, onChange); return; }
     if (!actingViaBridge()) { needSignIn("like posts"); return; }
@@ -987,7 +989,8 @@ PAGE = Page(build_page(r"""<!doctype html>
         else mine.reactions = mine.reactions.filter((r) => r.key !== key);
       } else {
         let events = [];
-        if (post.matrix_room_id && post.matrix_event_id && mine.member && canSend("m.reaction")) {
+        // Another server's emoji by its address isn't a Matrix reaction's key.
+        if (post.matrix_room_id && post.matrix_event_id && mine.member && canSend("m.reaction") && !/^https?:/.test(key)) {
           const content = { "m.relates_to": { rel_type: "m.annotation", event_id: post.matrix_event_id, key: key } };
           if (shortcode) content.shortcode = shortcode;
           events = [{ room_id: post.matrix_room_id, event_id: sent(await widgetHost.sendEvent(post.matrix_room_id, "m.reaction", content)) }];
@@ -995,7 +998,7 @@ PAGE = Page(build_page(r"""<!doctype html>
           await api("/widget/api/post/react", { method: "POST", body: { uri: post.uri, key: key, shortcode: shortcode || undefined } });
         }
         if (isLike) { mine.like = { events: events }; bump(post, "favourites", 1); }
-        else (mine.reactions = mine.reactions || []).push({ key: key, events: events });
+        else (mine.reactions = mine.reactions || []).push(url ? { key: key, events: events, url: url } : { key: key, events: events });
       }
       acted(post);
       onChange();
@@ -1473,6 +1476,91 @@ PAGE = Page(build_page(r"""<!doctype html>
     ]);
   }
 
+  // -- the reactions under a post, which add one or take the user's back --
+
+  const strip = (name) => String(name || "").replace(/^:+|:+$/g, "");
+  // The user's reaction a pill stands for, through the bridge, if any.
+  function ownReaction(post, r) {
+    const mine = post.mine || {};
+    if (!r.url) return r.name === LIKE_KEY ? mine.like : (mine.reactions || []).find((m) => m.key === r.name) || null;
+    return (mine.reactions || []).find((m) => (m.url && m.url === r.url) || m.key === r.url || (m.name && strip(m.name) === strip(r.name))) || null;
+  }
+  // One more or one fewer on a pill, gone at none.
+  function countPill(post, r, mine) {
+    r.count = Math.max(0, (r.count || 0) + (mine ? 1 : -1));
+    r.me = mine;
+    const all = post.reactions || (post.reactions = []);
+    if (mine && !all.includes(r)) all.push(r);
+    if (!r.count) post.reactions = all.filter((x) => x !== r);
+  }
+  async function pillReact(post, r, btn, onChange) {
+    const login = actingRemote();
+    if (login) { remoteReact(login, post, r, btn, onChange); return; }
+    const had = !!ownReaction(post, r);
+    let key = r.name, shortcode = null;
+    if (had) key = r.name === LIKE_KEY && !r.url ? LIKE_KEY : ownReaction(post, r).key || key;
+    else if (r.url && r.url.startsWith("mxc://")) { key = r.url; shortcode = ":" + strip(r.name).split("@")[0] + ":"; }
+    else if (r.url) {
+      key = r.url;
+      shortcode = ":" + strip(r.name).split("@")[0] + ":";
+      // In the post's room: as the bridge's Matrix copy of it, where it has one.
+      const mine = post.mine || {};
+      if (post.matrix_room_id && mine.member && canSend("m.reaction")) {
+        try { const copy = await api("/widget/api/post/emoji", { method: "POST", body: { url: r.url } }); if (copy && copy.mxc) key = copy.mxc; } catch (e) { /* by its address, then */ }
+      }
+    }
+    await react(post, btn, onChange, key, shortcode, r.url && !had ? r.url : null);
+    const has = !!ownReaction(post, r);
+    if (has !== had) { countPill(post, r, has); onChange(); }
+  }
+
+  // As the user's own account: Pleroma and Akkoma take reactions (their
+  // own API), Mastodon doesn't.
+  const REMOTE_REACTING = ["pleroma", "akkoma"];
+  const softwareWaits = new Map();
+  // true, false, or undefined while it's being found out (onChange then).
+  function remoteReacts(login, onChange) {
+    const kept = recall(SOFTWARE_KEY)[login.domain];
+    if (Array.isArray(kept)) return REMOTE_REACTING.includes(kept[0]);
+    if (!softwareWaits.has(login.domain)) {
+      softwareWaits.set(login.domain, []);
+      familyOf(login.domain, bridgeSoftware).catch(() => null).then(() => {
+        const waiting = softwareWaits.get(login.domain) || [];
+        if (!Array.isArray(recall(SOFTWARE_KEY)[login.domain])) remember(SOFTWARE_KEY, Object.assign(recall(SOFTWARE_KEY), { [login.domain]: ["", Date.now()] }));
+        softwareWaits.set(login.domain, []);
+        waiting.forEach((f) => f());
+      });
+    }
+    softwareWaits.get(login.domain).push(onChange);
+    return undefined;
+  }
+  // Pills the user reacted to as their own account, by post.
+  const remoteMe = new Map();
+  function remoteReacted(post, r) { return !!(remoteMe.get(post.uri) || {})[r.name]; }
+  async function remoteReact(login, post, r, btn, onChange) {
+    postActionBusy(btn, true);
+    try {
+      const found = await remoteStatus(login, post);
+      const status = await onInstance.status(login, found.id);
+      const theirs = list(obj(obj(status).pleroma).emoji_reactions).filter(isObject);
+      const match = theirs.find((x) => r.url ? x.url === r.url || strip(x.name).split("@")[0] === strip(r.name) : x.name === r.name);
+      const name = match ? match.name : r.url ? null : r.name;
+      if (!name) throw new Error(login.domain + " doesn't have this emoji.");
+      const undo = !!(match && match.me);
+      await onInstance.react(login, found.id, name, undo);
+      const me = remoteMe.get(post.uri) || {};
+      me[r.name] = !undo;
+      remoteMe.set(post.uri, me);
+      countPill(post, (post.reactions || []).find((x) => x.name === r.name && x.url === r.url) || r, !undo);
+      acted(post);
+      onChange();
+    } catch (e) {
+      remoteFailed(e);
+    } finally {
+      postActionBusy(btn, false);
+    }
+  }
+
   function buttonsFor(post, onChange) {
     wantMine(post, onChange);
     const login = actingRemote();
@@ -1485,17 +1573,25 @@ PAGE = Page(build_page(r"""<!doctype html>
     const mine = post.mine || {};
     // The reaction picker only where a reaction can land: the post's room in
     // Matrix, or a server that takes reactions.
-    const picker = actingViaBridge() && (mine.member || mine.reacts) ? () => ({
+    // As one's own account, where its instance takes reactions: plain
+    // emoji (Matrix's image packs aren't the instance's).
+    const remoteOk = login ? remoteReacts(login, onChange) : null;
+    const picker = login ? (remoteOk ? () => ({
+      packs: Promise.resolve([]),
+      chosen: new Set((post.reactions || []).filter((r) => !r.url && remoteReacted(post, r)).map((r) => r.name)),
+      onPick: (choice) => remoteReact(login, post, (post.reactions || []).find((r) => !r.url && r.name === choice.key) || { name: choice.key, url: null, count: 0 }, null, onChange),
+    }) : null) : actingViaBridge() && (mine.member || mine.reacts) ? () => ({
       packs: mine.member || mine.reacts ? myPacks() : [],
       chosen: new Set((mine.reactions || []).map((r) => r.key).concat(mine.like ? [LIKE_KEY] : [])),
       onPick: (choice) => react(post, null, onChange, choice.key, choice.shortcode),
     }) : null;
-    // Otherwise React is grayed, saying why.
+    // Otherwise React (and the reactions under the post) are grayed, saying why.
     const reactOff = picker ? null
-      : actingRemote() ? "Reactions go through the bridge: post as your bridge identity to react."
+      : login ? (remoteOk === undefined ? "Checking whether " + login.domain + " takes reactions\u2026" : login.domain + " doesn't take emoji reactions.")
       : !actingViaBridge() ? "Sign in to the bridge to react."
       : post.mine === undefined ? "Checking whether " + (post.instance || "its server") + " takes reactions\u2026"
       : (post.instance || "Its server") + " doesn't take emoji reactions.";
+    post.reacting = { usable: !!picker, off: reactOff, login: login };
     return postButtons({
       replies: counts.replies, reposts: counts.reblogs, likes: counts.favourites,
       liked: !!mine.like, reposted: !!mine.repost, picker: picker, reactOff: reactOff,
@@ -1534,6 +1630,10 @@ PAGE = Page(build_page(r"""<!doctype html>
       relations.push(relationLine("↩", "reply to", hint || "", post.reply_hint_display_name ? post.reply_hint_display_name_html : "", hint ? "'s post" : " a post", open));
     }
     const b = post.boosted_by;
+    const buttons = buttonsFor(post, onChange), reacting = post.reacting || {};
+    const pills = (post.reactions || []).map((r) => Object.assign({}, r, {
+      me: !!r.me || (reacting.login ? remoteReacted(post, r) : !!ownReaction(post, r)),
+    }));
     return postCard({
       avatar: post.author.avatar_url, name: post.author.display_name, nameHtml: post.author.display_name_html,
       handle: post.author.handle, onAuthor: opener(post.author),
@@ -1542,10 +1642,12 @@ PAGE = Page(build_page(r"""<!doctype html>
       relations: relations, html: post.content_html, focused: focused, onOpen: open,
       // full_url is the full-resolution file; url may be a smaller preview.
       media: (post.media || []).map((m) => ({ type: m.type, url: m.url, full: m.full_url, description: m.description })),
-      reactions: post.reactions,
+      reactions: pills,
+      onReactPill: reacting.usable ? (r, btn) => pillReact(post, (post.reactions || []).find((x) => x.name === r.name && x.url === r.url) || r, btn, onChange) : null,
+      reactOff: reacting.off,
       // A real link: the matrix.to click listener (MSC2931 navigate) only
       // handles those.
-      actions: buttonsFor(post, onChange).concat([ownMenu(post, onChange)]),
+      actions: buttons.concat([ownMenu(post, onChange)]),
       // Import, or Open in Matrix once it's there: by the time.
       topActions: [post.already_imported && !outsider && !bridge.absent
         ? postOpenInMatrix(matrixToUrl(post.matrix_room_id, post.matrix_event_id), post.just_imported)

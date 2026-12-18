@@ -406,6 +406,12 @@
   .post-reactions { display: flex; flex-wrap: wrap; gap: 4px; }
   .reaction-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--bg) 50%, var(--system)); line-height: 24px; }
   .reaction-chip img.emoji { width: auto; height: 22px; max-width: 66px; vertical-align: middle; }
+  button.reaction-chip { color: var(--text); font: inherit; font-size: 13px; cursor: pointer; transition: background .1s, border-color .1s; }
+  button.reaction-chip:hover { border-color: var(--text-2); }
+  button.reaction-chip.on { border-color: var(--accent); background: var(--accent-subtle); }
+  button.reaction-chip.busy { opacity: .5; pointer-events: none; }
+  button.reaction-chip.off { opacity: .5; cursor: default; }
+  button.reaction-chip.off:hover { border-color: var(--line); }
   .post-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
   .post-action { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 8px; border: none; border-radius: 6px; background: none; color: var(--text-2); font-size: 13px; text-decoration: none; }
   button.post-action, a.post-action { cursor: pointer; transition: background .1s, color .1s; }
@@ -527,6 +533,8 @@
   .emoji-scroll { overflow-y: auto; padding: 0 8px 8px; }
   .emoji-head { display: flex; align-items: center; gap: 6px; padding: 10px 4px 4px; font-size: 14px; font-weight: 700; color: var(--text); }
   .emoji-head .emoji-mark { font-size: 16px; line-height: 1; }
+  .emoji-mark.letter { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; color: #fff; font-size: 14px; font-weight: 600; line-height: 1; }
+  .emoji-head .emoji-mark.letter { width: 20px; height: 20px; font-size: 11px; }
   .emoji-head img.emoji-mark { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
   .emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); }
   .emoji-cell { display: flex; align-items: center; justify-content: center; height: 36px; padding: 0; border: none; border-radius: 6px; background: none; font-size: 22px; cursor: pointer; }

@@ -8,7 +8,8 @@ a repost or quote record in a room of theirs. These routes do the rest:
 - ``POST /widget/api/post/mine`` ``{uris}``: per post, what the user
   already did to it (``like``, ``repost``: null or ``{events}``, the
   Matrix events (``{room_id, event_id}``) to redact to undo it;
-  ``reactions``: ``[{key, events}]``), whether its server takes emoji
+  ``reactions``: ``[{key, events, url?, name?}]``, a custom emoji's
+  image as the fediverse has it and its name), whether its server takes emoji
   reactions (``reacts``) and, for one
   mirrored into Matrix, where (``room_id``, ``event_id``) and whether
   they are in that room (``member``).
@@ -21,7 +22,13 @@ a repost or quote record in a room of theirs. These routes do the rest:
   Like (👍 in any skin tone) or EmojiReact straight over federation, for a
   post the user won't react to in Matrix. Kept in the reactions table
   without a Matrix event (``room_id``/``event_id`` None), so ``mine``
-  knows of it.
+  knows of it. ``key`` may also be a custom emoji's image as another
+  server has it (``https://``, with its ``shortcode``): one already on the
+  post, picked from its reactions. It goes out as that emoji, by that
+  address, and the bridge never fetches it.
+- ``POST /widget/api/post/emoji`` ``{url}``: the Matrix copy (``mxc``,
+  or null) the bridge already has of a custom emoji it saw elsewhere, for
+  reacting with it in Matrix.
 - ``POST /widget/api/post/reply`` ``{uri, content}``: a reply where the
   user isn't in the post's room. The bot sends it in the post's thread
   with an MSC4144 per-message profile naming the user, and it federates
@@ -148,6 +155,41 @@ async def _reaction_key(request: Request, record: ReactionRecord) -> str | None:
 _REACTING_SOFTWARE = frozenset({
     "pleroma", "akkoma", "misskey", "sharkey", "calckey", "firefish", "iceshrimp", "foundkey", "cherrypick",
 })
+
+
+async def _emoji_source(request: Request, key: str) -> dict[str, str]:
+    """A custom emoji reaction's image as the fediverse has it, and its
+    name, so the widget can tell it among a post's reactions."""
+    if key.startswith("https://"):
+        return {"url": key}
+    if not key.startswith("mxc://"):
+        return {}
+    source = await request.app.state.repository.get_custom_emoji_source(key)
+    if not source:
+        return {}
+    url, name = source
+    return {"url": url, "name": name} if name else {"url": url}
+
+
+# A custom emoji of another server's, reacted with from its pill: its
+# image's address and its name.
+_REMOTE_EMOJI_URL_MAX = 1000
+_SHORTCODE_RE = re.compile(r"^:[A-Za-z0-9_+\-]{1,100}:$")
+
+
+def _remote_emoji(key: str, shortcode: Any) -> bool:
+    """Whether ``key`` is a custom emoji by its image's address, as a pill
+    gives it. Anything else that looks like a link is refused."""
+    if not key.startswith(("https://", "http://")):
+        return False
+    try:
+        parts = urlsplit(key)
+    except ValueError:
+        parts = None
+    if (parts is None or parts.scheme != "https" or not parts.hostname or len(key) > _REMOTE_EMOJI_URL_MAX
+            or not isinstance(shortcode, str) or not _SHORTCODE_RE.match(shortcode)):
+        raise HTTPException(400, "That emoji can't be sent.")
+    return True
 
 
 async def _undo_events(request: Request, record: ReactionRecord) -> list[dict[str, str]]:
@@ -292,7 +334,7 @@ async def post_mine(request: Request) -> JSONResponse:
         if _is_favorite_emoji(key):
             mine["like"] = {"events": events}
         elif not any(r["key"] == key for r in mine["reactions"]):
-            mine["reactions"].append({"key": key, "events": events})
+            mine["reactions"].append(dict({"key": key, "events": events}, **await _emoji_source(request, key)))
     software: dict[str, bool] = {}
     for uri in uris:
         host = urlsplit(uri).hostname or ""
@@ -391,6 +433,16 @@ async def _author_of(request: Request, uri: str) -> str:
     return author
 
 
+@router.post("/widget/api/post/emoji")
+async def post_emoji(request: Request) -> JSONResponse:
+    _session_user(request)
+    body = await _json(request)
+    url = body.get("url")
+    if not isinstance(url, str) or not url.startswith("https://") or len(url) > _REMOTE_EMOJI_URL_MAX:
+        raise HTTPException(400, "url must be an emoji's image.")
+    return JSONResponse({"mxc": await request.app.state.repository.get_custom_emoji_mxc(url)})
+
+
 @router.post("/widget/api/post/react")
 async def post_react(request: Request) -> JSONResponse:
     from bridge.activitypub.urls import main_key_id
@@ -401,9 +453,14 @@ async def post_react(request: Request) -> JSONResponse:
     body = await _json(request)
     uri = _uri(body)
     key = body.get("key")
-    if not isinstance(key, str) or not key or len(key) > 300 or _is_repost_emoji(key):
-        raise HTTPException(400, "key must be an emoji.")
     shortcode = body.get("shortcode")
+    if not isinstance(key, str) or not key or len(key) > _REMOTE_EMOJI_URL_MAX or _is_repost_emoji(key):
+        raise HTTPException(400, "key must be an emoji.")
+    if _remote_emoji(key, shortcode):
+        # As the bridge's own copy where it has one, as a Matrix reaction is.
+        key = await request.app.state.repository.get_custom_emoji_mxc(key) or key
+    elif len(key) > 300:
+        raise HTTPException(400, "key must be an emoji.")
     content: dict[str, Any] = {"shortcode": shortcode} if isinstance(shortcode, str) and shortcode else {}
     undo = bool(body.get("undo"))
     like = _is_favorite_emoji(key)

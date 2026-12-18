@@ -902,6 +902,14 @@ async def build_reaction_activity(
     repository = request.app.state.repository
     config = request.app.state.config
     base = config.bridge.public_base_url
+    if key.startswith("https://"):
+        # Another server's custom emoji, by its own image (the widget's
+        # reaction pills): sent as that emoji, as its server named it.
+        shortcode = content.get("shortcode") or ""
+        return Activity(
+            id=activity_id, type="EmojiReact", actor=own_actor_id, object=target_object_id, content=shortcode,
+            tag=[{"type": "Emoji", "name": shortcode, "icon": {"type": "Image", "url": key}}],
+        )
     if _is_custom_image_reaction_key(key):
         # An MSC4027 custom-image reaction -- never a bare Like (there's no
         # "favorite" analog for an arbitrary image pack sticker), always an

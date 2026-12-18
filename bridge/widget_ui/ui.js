@@ -2281,7 +2281,7 @@
   // button), relations: [nodes], html, media, counts: [{icon, count,
   // title}], reactions: [{name, url, count}], actions: [nodes], focused,
   // repostedBy: {avatar, name, nameHtml, handle, onclick}, embeds: [nodes],
-  // onOpen}
+  // onOpen, onReactPill(reaction, button), reactOff}
   // old: the card this post has now, if any. It's then changed in place and
   // returned: each part is made again only if what it shows changed, so the
   // pictures and videos of a post that was just liked stay as they are.
@@ -2339,10 +2339,20 @@
     }
     if (p.focused && p.time) children.push(...part("time", p.time, () => [el("div", { class: "post-time-full", text: fullDateTime(p.time) })]));
     if (p.reactions && p.reactions.length) {
-      children.push(...part("reactions", p.reactions, () => [el("div", { class: "post-reactions" }, p.reactions.map((r) => el("span", { class: "reaction-chip", title: r.name }, [
-        r.url ? el("img", { class: "emoji", src: r.url, alt: r.name }) : document.createTextNode(r.name),
-        el("span", { text: String(r.count) }),
-      ])))]));
+      // Each one adds that reaction, or takes the user's back (onReactPill),
+      // or is grayed, saying why not (reactOff).
+      const usable = !!p.onReactPill, off = usable ? null : p.reactOff || null;
+      const chip = (r) => {
+        const face = [r.url ? el("img", { class: "emoji", src: r.url, alt: r.name }) : document.createTextNode(r.name), el("span", { text: String(r.count) })];
+        if (!usable && !off) return el("span", { class: "reaction-chip", title: r.name }, face);
+        const name = /^[\w+-]+$/.test(r.name) ? ":" + r.name + ":" : r.name;
+        const label = off ? off : r.me ? "Take back your " + name : "React with " + name;
+        const b = el("button", { class: "reaction-chip" + (r.me ? " on" : "") + (off ? " off" : ""), type: "button", title: label, "aria-label": label,
+          "aria-pressed": off ? null : r.me ? "true" : "false", "aria-disabled": off ? "true" : null }, face);
+        b.addEventListener("click", (e) => { e.stopPropagation(); if (off) toast(off, false); else p.onReactPill(r, b); });
+        return b;
+      };
+      children.push(...part("reactions", [p.reactions, usable, off], () => [el("div", { class: "post-reactions" }, p.reactions.map(chip))]));
     }
     children.push(el("div", { class: "post-actions" }, (p.counts || []).map((c) => el("span", { class: "post-action", title: c.title + ": " + (c.count || 0) }, [
       icon(c.icon), c.count ? el("span", { text: String(c.count) }) : null,
@@ -2781,18 +2791,21 @@
     return rooms.find((r) => PROFILE_ROOM_TYPES.includes(r.type) && r.owner === me) || null;
   }
   // Image packs in the rooms the client lets the page read, as custom emoji
-  // for the pickers: [{name, avatar (mxc), images: [{shortcode, mxc, label}]}].
-  // A pack's avatar is its room's or space's, else the one the pack names,
-  // else none (the picker then shows its first letter).
+  // for the pickers: [{name, room: {id, name, avatar (mxc or null)},
+  // images: [{shortcode, mxc, label}]}]. The picker groups them by room or
+  // space, shown by its avatar, else its name's first letter.
   async function imagePacks() {
-    const packs = [], seen = new Set(), roomAvatars = {};
+    const packs = [], seen = new Set(), roomAvatars = {}, roomNames = {};
     try {
       (await stateOf("m.room.avatar", "")).forEach((e) => {
         const url = e.content && e.content.url;
         if (typeof url === "string" && url.startsWith("mxc://")) roomAvatars[e.room_id] = url;
       });
-    } catch (e) {} // letters, then
-    const packAvatar = (url) => (typeof url === "string" && url.startsWith("mxc://") ? url : null);
+      (await stateOf("m.room.name", "")).forEach((e) => {
+        const name = e.content && e.content.name;
+        if (typeof name === "string" && name.trim()) roomNames[e.room_id] = name.trim();
+      });
+    } catch (e) {} // letters of the packs' names, then
     for (const type of IMAGE_PACK_TYPES) {
       for (const e of await stateOf(type)) {
         const id = e.room_id + "\n" + (e.state_key || "");
@@ -2806,7 +2819,7 @@
           const usage = (img && img.usage) || pack.usage;
           return img && typeof img.url === "string" && img.url.startsWith("mxc://") && (!Array.isArray(usage) || usage.includes("emoticon"));
         }).map((name) => ({ shortcode: ":" + name.replace(/^:|:$/g, "") + ":", mxc: images[name].url, label: images[name].body || name }));
-        if (list.length) packs.push({ name: pack.display_name || e.state_key || "Custom emoji", avatar: roomAvatars[e.room_id] || packAvatar(pack.avatar_url), images: list });
+        if (list.length) packs.push({ name: pack.display_name || e.state_key || "Custom emoji", room: { id: e.room_id, name: roomNames[e.room_id] || pack.display_name || "Custom emoji", avatar: roomAvatars[e.room_id] || null }, images: list });
       }
     }
     return packs;
@@ -2850,20 +2863,31 @@
       grid.textContent = "";
       if (q) {
         const found = [];
-        groups.forEach((g) => g.list.forEach((item) => { if ((item.label + " " + (item.shortcode || "")).toLowerCase().includes(q)) found.push(item); }));
+        groups.forEach((g) => g.sections.forEach((sec) => sec.list.forEach((item) => { if ((item.label + " " + (item.shortcode || "")).toLowerCase().includes(q)) found.push(item); })));
         grid.appendChild(el("div", { class: "emoji-grid" }, found.slice(0, 200).map(cell)));
         if (!found.length) grid.appendChild(el("div", { class: "muted pad-s", text: "No emoji found" }));
         return;
       }
+      // A room's packs one after another, each by the room's picture and its name.
       groups.forEach((g) => {
-        g.head = el("div", { class: "emoji-head" }, [groupMark(g), el("span", { text: g.name })]);
-        grid.appendChild(g.head);
-        grid.appendChild(el("div", { class: "emoji-grid" }, g.list.map(cell)));
+        g.head = null;
+        g.sections.forEach((sec) => {
+          const head = el("div", { class: "emoji-head" }, [groupMark(g), el("span", { text: sec.name })]);
+          if (!g.head) g.head = head;
+          grid.appendChild(head);
+          grid.appendChild(el("div", { class: "emoji-grid" }, sec.list.map(cell)));
+        });
       });
     }
-    // A group's picture: its pack's avatar, its emoji, or its first letter.
+    // A group's picture: its room's avatar, its emoji, or its room's first letter.
     function groupMark(g) {
-      if (!g.avatar) return el("span", { class: "emoji-mark", text: g.icon || (g.name || "?").slice(0, 1).toUpperCase() });
+      if (g.icon) return el("span", { class: "emoji-mark", text: g.icon });
+      // As Haven's placeholder avatar: the first letter on the name's colour.
+      if (!g.avatar) {
+        const letter = el("span", { class: "emoji-mark letter", text: (g.name || "?").trim().slice(0, 1).toUpperCase() || "?" });
+        letter.style.background = "var(--" + nameColorClass(g.name || "?") + ")";
+        return letter;
+      }
       const img = el("img", { class: "emoji-mark", alt: "" });
       mxcImage(g.avatar).then((url) => { if (url) img.src = url; });
       return img;
@@ -2889,13 +2913,19 @@
       groups.forEach((g) => { if (g.tab) g.tab.classList.toggle("on", !search.value.trim() && g === at); });
     }
     grid.addEventListener("scroll", mark);
-    const builtIn = EMOJI_GROUPS.map((g) => ({ name: g.name, icon: g.icon, list: g.list }));
+    const builtIn = EMOJI_GROUPS.map((g) => ({ name: g.name, icon: g.icon, sections: [{ name: g.name, list: g.list }] }));
     groups = builtIn;
     drawRail();
     draw();
     Promise.resolve(o.packs).then((packs) => {
       if (!packs || !packs.length || !node.isConnected) return;
-      groups = packs.map((p) => ({ name: p.name, avatar: p.avatar, list: p.images.map((i) => ({ mxc: i.mxc, shortcode: i.shortcode, label: i.label })) })).concat(builtIn);
+      const rooms = new Map();
+      packs.forEach((p) => {
+        const room = p.room || { id: p.name, name: p.name, avatar: null };
+        if (!rooms.has(room.id)) rooms.set(room.id, { name: room.name, avatar: room.avatar, sections: [] });
+        rooms.get(room.id).sections.push({ name: p.name, list: p.images.map((i) => ({ mxc: i.mxc, shortcode: i.shortcode, label: i.label })) });
+      });
+      groups = [...rooms.values()].concat(builtIn);
       drawRail();
       if (!search.value.trim()) draw();
     }).catch(() => {});

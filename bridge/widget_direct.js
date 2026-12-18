@@ -446,6 +446,10 @@
       return isObject(status) && typeof status.id === "string" ? status : null;
     },
     favourite(login, id, undo) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id) + (undo ? "/unfavourite" : "/favourite"), { form: {} }); },
+    // An emoji reaction, on Pleroma or Akkoma: name as they give it.
+    react(login, id, name, undo) {
+      return this.ask(login, "/api/v1/pleroma/statuses/" + encodeURIComponent(id) + "/reactions/" + encodeURIComponent(name), { method: undo ? "DELETE" : "PUT", form: {} });
+    },
     reblog(login, id, undo) { return this.ask(login, "/api/v1/statuses/" + encodeURIComponent(id) + (undo ? "/unreblog" : "/reblog"), { form: {} }); },
     // A file for a post: its media id, once the instance has it ready.
     async upload(login, file, description) {
