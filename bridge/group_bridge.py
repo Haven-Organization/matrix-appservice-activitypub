@@ -79,6 +79,7 @@ from bridge.activitypub.urls import (
     outbox_url,
     username_from_actor_url,
 )
+from bridge.group_announce import deliver_announce
 from bridge.backstage_space import room_creation_join_kwargs
 from bridge.crypto import generate_keypair
 from bridge.identity_resolution import resolve_acting_identity
@@ -86,7 +87,6 @@ from bridge.note_mirroring import (
     KNOCK_JOIN_RULE,
     PROFILE_BANNER_STATE_TYPE,
     attach_media_to_content,
-    deliver_to_actor_or_followers,
     mirrored_post_event_type,
     notify_mentioned_locals,
     resolve_and_invite_ghost,
@@ -855,15 +855,10 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
         )
     )
 
-    followers = await repository.list_followers(group.username)
-    for recipient_actor_id in followers:
-        try:
-            await deliver_to_actor_or_followers(
-                request, target_actor_id=recipient_actor_id, activity=announce_activity.to_dict(),
-                key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem,
-            )
-        except DeliveryError:
-            logger.warning("Failed to deliver Group Announce to %s", recipient_actor_id, exc_info=True)
+    await deliver_announce(
+        request, announce=announce_activity, followers=await repository.list_followers(group.username),
+        key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem, what="Group Announce",
+    )
     return True
 
 
@@ -949,14 +944,9 @@ async def _reannounce_owned_group_content(
         cc=[followers_url(base, group.username)],
     )
     repository = request.app.state.repository
-    followers = await repository.list_followers(group.username)
-    for recipient_actor_id in followers:
-        if recipient_actor_id == author_actor_id:
-            continue  # the poster already has their own copy -- no need to announce it back to them
-        try:
-            await deliver_to_actor_or_followers(
-                request, target_actor_id=recipient_actor_id, activity=announce_activity.to_dict(),
-                key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem,
-            )
-        except DeliveryError:
-            logger.warning("Failed to re-announce inbound Group content to %s", recipient_actor_id, exc_info=True)
+    # The poster already has their own copy: no need to announce it back to them.
+    await deliver_announce(
+        request, announce=announce_activity, followers=await repository.list_followers(group.username),
+        key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem,
+        skip=author_actor_id, what="re-announced Group content",
+    )
