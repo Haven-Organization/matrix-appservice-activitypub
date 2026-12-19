@@ -13,6 +13,7 @@ out wrapped to everyone, as before.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from urllib.parse import urlsplit
 
@@ -57,19 +58,25 @@ async def deliver_announce(
     skip: str | None = None, what: str = "Announce",
 ) -> None:
     """Send ``announce`` to each follower (but ``skip``, who wrote the
-    post), as a plain boost to servers that need one."""
+    post), as a plain boost to servers that need one. All at once, so a
+    server that's down (a connect timeout, both for its NodeInfo and its
+    inbox) doesn't hold up the others; ``deliver_to_actor_or_followers``
+    already bounds how many deliveries run together."""
     wrapped = announce.to_dict()
     plain = plain_boost(wrapped)
-    for recipient_actor_id in followers:
-        if recipient_actor_id == skip:
-            continue
-        activity = wrapped
-        if plain is not None and not await takes_announced_activities(request, recipient_actor_id):
-            activity = plain
+
+    async def send(recipient_actor_id: str) -> None:
         try:
+            activity = wrapped
+            if plain is not None and not await takes_announced_activities(request, recipient_actor_id):
+                activity = plain
             await deliver_to_actor_or_followers(
                 request, target_actor_id=recipient_actor_id, activity=activity,
                 key_id=key_id, private_key_pem=private_key_pem,
             )
         except DeliveryError:
             logger.warning("Failed to deliver %s to %s", what, recipient_actor_id, exc_info=True)
+        except Exception:
+            logger.exception("Failed to deliver %s to %s", what, recipient_actor_id)
+
+    await asyncio.gather(*(send(r) for r in dict.fromkeys(followers) if r != skip))
