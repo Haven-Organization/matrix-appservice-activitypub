@@ -910,10 +910,32 @@ def sibling_post_text(content: dict) -> str:
     its body, but not a bare filename."""
     said = content.get(SOCIAL_BODY_FIELD)
     if isinstance(said, str):
-        return said.strip()
+        return _without_quoted_link(said.strip(), content)
     if content.get("msgtype") in ("m.image", "m.video", "m.audio", "m.file"):
         return media_caption(content)
     return str(content.get("body") or "").strip()
+
+
+_TRAILING_LINK_RE = re.compile(r'(?:\s|<br\s*/?>)*<a href="([^"]*)">([^<]*)</a>\s*$')
+
+
+def _without_quoted_link(text: str, content: dict) -> str:
+    """``text`` (a sibling post's ``social.body``) without a last line
+    that is only its link to the post it quotes, which the quote already
+    shows: older Nostr bridge copies kept a quote's own nostr: link as a
+    trailing "post" link."""
+    target = (content.get(SOCIAL_RELATES_TO_FIELD) or {}).get("event_id")
+    formatted = content.get(SOCIAL_FORMATTED_BODY_FIELD)
+    if not isinstance(target, str) or not target or not isinstance(formatted, str):
+        return text
+    match = _TRAILING_LINK_RE.search(formatted)
+    if match is None or target not in html.unescape(match.group(1)):
+        return text
+    label = html.unescape(match.group(2))
+    head = text[: -len(label)] if label and text.endswith(label) else None
+    if head is None or (head and not head.endswith("\n")):
+        return text
+    return head.strip()
 
 
 def build_sibling_repost_note_content(
@@ -925,7 +947,8 @@ def build_sibling_repost_note_content(
     ``matrix-appservice-nostr`` -- see
     ``bridge.profile_posts._maybe_handle_sibling_bridge_repost``): a
     the reposter's own caption, if any, a "🔁 reposted <display name>'s
-    post:" line linking to ``external_url``, the original's text, then
+    post:" line linking to ``external_url``, the original's text in a
+    blockquote, then
     "RT: <link>" as the last line: the sibling bridges' layout. Same lowercase "reposted"
     + colon as every other repost header in this bridge (confirmed
     drifted to a capitalized "Reposted" until 2026-11-27).
@@ -949,7 +972,7 @@ def build_sibling_repost_note_content(
     return (
         (plain_text_to_note_html(caption, mention_links) if caption else "")
         + header
-        + (plain_text_to_note_html(original_text) if original_text else "")
+        + (f"<blockquote>{plain_text_to_note_html(original_text)}</blockquote>" if original_text else "")
         + link
     )
 
