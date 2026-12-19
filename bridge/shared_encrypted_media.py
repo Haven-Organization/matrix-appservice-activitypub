@@ -160,7 +160,15 @@ async def _ask_or_send(request: Request, *, room_id: str, sender: str, trigger_e
         await _send_encrypted_attachment_confirmation_request(
             request, room_id=room_id, sender=sender, trigger_event_id=trigger_event_id,
         )
-    elif trigger_event_id not in _SENDING:
+    else:
+        send_without_asking(request, room_id=room_id, trigger_event_id=trigger_event_id)
+
+
+def send_without_asking(request: Request, *, room_id: str, trigger_event_id: str) -> None:
+    """Make the copy and send the post on in the background, saying nothing
+    unless it fails: for a sender who chose not to be asked, or a room
+    where nobody is (see ``resolve_attachment_or_request_confirmation``)."""
+    if trigger_event_id not in _SENDING:
         _SENDING.add(trigger_event_id)
         _in_background(_send_without_asking(request, room_id=room_id, trigger_event_id=trigger_event_id))
 

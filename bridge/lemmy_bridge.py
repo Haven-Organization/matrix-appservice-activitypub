@@ -1600,9 +1600,9 @@ async def maybe_distribute_owned_community_message(request: Request, event: dict
         from bridge.media import build_ap_attachment, resolve_attachment_or_request_confirmation
 
         if not await resolve_attachment_or_request_confirmation(
-            request, content=content, room_id=room_id, sender=sender, trigger_event_id=matrix_event_id,
+            request, content=content, room_id=room_id, sender=sender, trigger_event_id=matrix_event_id, ask=False,
         ):
-            return True  # an encrypted attachment, confirmation requested, nothing federates yet
+            return True  # an encrypted attachment: sent once its copy is made
 
         title, body = _title_and_body_from_message((content.get("body") or "").strip())
         if not title:
@@ -1697,7 +1697,7 @@ async def maybe_federate_owned_community_edit(
 
     if not await resolve_attachment_or_request_confirmation(
         request, content=new_content, room_id=federated.room_id, sender=actor_record.matrix_user_id,
-        trigger_event_id=matrix_event_id, edit=True,
+        trigger_event_id=matrix_event_id, edit=True, ask=False,
     ):
         return True  # an encrypted attachment, confirmation requested, nothing federates yet
 

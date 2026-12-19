@@ -842,7 +842,7 @@ The largest image, video or other file the bridge downloads from another server,
 
 ## `encrypted_media`
 
-An image or video forwarded out of an end-to-end encrypted room keeps its file encrypted, with the key in the message. Federating it needs a decrypted copy on the homeserver, so the bot asks the sender first: reply "confirm", or react 👍 (any skin tone). React 🔓 instead and you are never asked again (the [`auto_decrypt_media`](COMMANDS.md#set) preference). matrix-appservice-nostr and matrix-appservice-atproto do the same, and on one server they can share it, so the sender is asked once and the file is decrypted once (see `bridge/shared_encrypted_media.py`).
+An image or video forwarded out of an end-to-end encrypted room keeps its file encrypted, with the key in the message. Federating it needs a decrypted copy on the homeserver, so the bot asks the sender first: reply "confirm", or react 👍 (any skin tone). React 🔓 instead and you are never asked again (the [`auto_decrypt_media`](COMMANDS.md#set) preference). In a Group or community this bridge hosts nobody is asked: the copy is made in the background and the message goes out, with a notice only if that fails. matrix-appservice-nostr and matrix-appservice-atproto do the same, and on one server they can share it, so the sender is asked once and the file is decrypted once (see `bridge/shared_encrypted_media.py`).
 
 | Key | Default | Meaning |
 |---|---|---|

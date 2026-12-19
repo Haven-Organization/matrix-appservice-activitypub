@@ -803,9 +803,9 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
     from bridge.media import build_ap_attachment, resolve_attachment_or_request_confirmation
 
     if not await resolve_attachment_or_request_confirmation(
-        request, content=content, room_id=room_id, sender=sender, trigger_event_id=matrix_event_id,
+        request, content=content, room_id=room_id, sender=sender, trigger_event_id=matrix_event_id, ask=False,
     ):
-        return True  # an encrypted attachment, confirmation requested, nothing federates yet
+        return True  # an encrypted attachment: sent once its copy is made
 
     attachment = build_ap_attachment(domains.base_of(actor_record.username, config.bridge.public_base_url), content)
     if not body and attachment is None:

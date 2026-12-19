@@ -34,7 +34,13 @@ from bridge.activitypub.urls import media_url, resolve_own_media_proxy_mxc
 from bridge.converted_video import prepare as prepare_video, use_known_copy
 from bridge.repository import ActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
-from bridge.shared_encrypted_media import ALWAYS_REACTION, PROMPT_FIELD, announce_if_needed, ask_in_turn
+from bridge.shared_encrypted_media import (
+    ALWAYS_REACTION,
+    PROMPT_FIELD,
+    announce_if_needed,
+    ask_in_turn,
+    send_without_asking,
+)
 from bridge.video_thumbnails import video_info_fields
 
 pillow_heif.register_heif_opener()
@@ -939,7 +945,7 @@ async def _send_encrypted_attachment_confirmation_request(
 
 async def resolve_attachment_or_request_confirmation(
     request: Request, *, content: dict, room_id: str, sender: str, trigger_event_id: str,
-    edit: bool = False, convert_video: bool = True,
+    edit: bool = False, convert_video: bool = True, ask: bool = True,
 ) -> bool:
     """Call this right before building/sending an outbound post/reply/DM/
     edit/chat message whose attachment comes from ``content``. Every one
@@ -961,7 +967,12 @@ async def resolve_attachment_or_request_confirmation(
 
     A video the fediverse can't play is then held the same way (False)
     while an MP4 copy is made, see ``bridge.converted_video``: ``edit``
-    only uses a known copy, ``convert_video=False`` leaves it as it is."""
+    only uses a known copy, ``convert_video=False`` leaves it as it is.
+
+    ``ask=False``: a room bridged as a whole (a Group or community this
+    bridge hosts), where everyone is already talking to the fediverse:
+    nobody is asked, the copy is made in the background and the event sent
+    on (False here too), with a notice only if that fails."""
     encrypted_mxc = unresolvable_encrypted_attachment_mxc(content)
     if encrypted_mxc is None:
         # nothing encrypted here at all, ordinary path, proceed as normal
@@ -977,6 +988,9 @@ async def resolve_attachment_or_request_confirmation(
         # already confirmed and resolved earlier, apply it and proceed transparently
         return await _video_ready(request, content, room_id, trigger_event_id, edit=edit, convert=convert_video)
 
+    if not ask:
+        send_without_asking(request, room_id=room_id, trigger_event_id=trigger_event_id)
+        return False
     # Asked now, or after the sibling bridges before this one had their turn.
     await ask_in_turn(request, room_id=room_id, sender=sender, trigger_event_id=trigger_event_id)
     return False
