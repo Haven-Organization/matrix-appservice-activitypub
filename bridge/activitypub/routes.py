@@ -1792,6 +1792,41 @@ async def get_note_matrix_source(request: Request, username: str, note_id: str) 
     )
 
 
+async def _thread_page_response(request: Request, federated, ap_object_id: str) -> HTMLResponse:
+    """The browser view of a post of ours (a note, or a hosted community's
+    post): its whole thread, on the page that holds this post."""
+    posts = await _build_thread_post_views(request, federated)
+    total_pages = max(1, (len(posts) + THREAD_PAGE_SIZE - 1) // THREAD_PAGE_SIZE)
+    # Defaults to whichever page the actually-requested post falls on --
+    # not always page 1 -- so a permalink to a specific reply deep in a
+    # long thread still shows that reply by default; ?page= overrides
+    # this for browsing the rest of the thread from there.
+    focused_index = next((i for i, p in enumerate(posts) if p.ap_object_id == ap_object_id), 0)
+    default_page = (focused_index // THREAD_PAGE_SIZE) + 1
+    try:
+        page = int(request.query_params.get("page", default_page))
+    except ValueError:
+        page = default_page
+    page = min(max(page, 1), total_pages)
+
+    start = (page - 1) * THREAD_PAGE_SIZE
+    page_posts = posts[start : start + THREAD_PAGE_SIZE]
+    # ap_object_id is the domain-aware URL of this very page (see
+    # actor_url), so these work for a name on an additional domain too.
+    prev_url = f"{ap_object_id}?page={page - 1}" if page > 1 else None
+    next_url = f"{ap_object_id}?page={page + 1}" if page < total_pages else None
+
+    html_doc = render_thread_page(
+        posts=page_posts,
+        focused_ap_object_id=ap_object_id,
+        page=page,
+        total_pages=total_pages,
+        prev_url=prev_url,
+        next_url=next_url,
+    )
+    return HTMLResponse(html_doc)
+
+
 @router.get("/actor/{username}/notes/{note_id}")
 async def get_note(request: Request, username: str, note_id: str) -> Response:
     """Serve a single distributed post at its own AP object IRI.
@@ -1836,36 +1871,7 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
         raise HTTPException(status_code=404, detail="Not Found")
 
     if _prefers_html(request):
-        posts = await _build_thread_post_views(request, federated)
-        total_pages = max(1, (len(posts) + THREAD_PAGE_SIZE - 1) // THREAD_PAGE_SIZE)
-        # Defaults to whichever page the actually-requested post falls on --
-        # not always page 1 -- so a permalink to a specific reply deep in a
-        # long thread still shows that reply by default; ?page= overrides
-        # this for browsing the rest of the thread from there.
-        focused_index = next((i for i, p in enumerate(posts) if p.ap_object_id == ap_object_id), 0)
-        default_page = (focused_index // THREAD_PAGE_SIZE) + 1
-        try:
-            page = int(request.query_params.get("page", default_page))
-        except ValueError:
-            page = default_page
-        page = min(max(page, 1), total_pages)
-
-        start = (page - 1) * THREAD_PAGE_SIZE
-        page_posts = posts[start : start + THREAD_PAGE_SIZE]
-        # ap_object_id is the domain-aware URL of this very page (see
-        # actor_url), so these work for a name on an additional domain too.
-        prev_url = f"{ap_object_id}?page={page - 1}" if page > 1 else None
-        next_url = f"{ap_object_id}?page={page + 1}" if page < total_pages else None
-
-        html_doc = render_thread_page(
-            posts=page_posts,
-            focused_ap_object_id=ap_object_id,
-            page=page,
-            total_pages=total_pages,
-            prev_url=prev_url,
-            next_url=next_url,
-        )
-        return HTMLResponse(html_doc)
+        return await _thread_page_response(request, federated, ap_object_id)
 
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     try:
@@ -2175,6 +2181,11 @@ async def get_lemmy_post(request: Request, username: str, post_id: str) -> Respo
     community = await repository.get_lemmy_community_by_room_id(federated.room_id)
     if community is None or await _is_private_room(repository, federated.room_id):
         raise HTTPException(status_code=404, detail="Not Found")
+
+    if _prefers_html(request):
+        # A browser (a link in the post on Pleroma, say) gets the same
+        # thread page a note does.
+        return await _thread_page_response(request, federated, ap_object_id)
 
     page = await _reconstruct_lemmy_page(request, federated=federated, community=community, base=base)
     if page is None:
