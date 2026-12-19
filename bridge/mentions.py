@@ -323,6 +323,21 @@ _PLAINTEXT_HANDLE_RE = re.compile(
 )
 
 
+# A link's own text: a handle or Matrix ID inside one (a profile link such
+# as https://example.social/@alice@example.org, or a matrix.to link) is
+# part of the link, not a mention. Live 2026-12-19, two pasted profile
+# links became mentions, and their linked handles broke the post's HTML.
+_URL_SPAN_RE = re.compile(r"https?://[^\s<>\"]+")
+
+
+def _outside_urls(pattern: re.Pattern, body: str):
+    """``pattern``'s matches in ``body`` that aren't inside a URL."""
+    spans = [m.span() for m in _URL_SPAN_RE.finditer(body)]
+    for match in pattern.finditer(body):
+        if not any(start <= match.start() < end for start, end in spans):
+            yield match
+
+
 async def resolve_plaintext_mentions(
     request: Request, body: str, *, already_tagged: set[str] | None = None
 ) -> tuple[list[dict], list[str]]:
@@ -370,7 +385,7 @@ async def resolve_plaintext_mentions(
     tags: list[dict] = []
     extra_cc: list[str] = []
     seen: set[str] = set()
-    for match in _PLAINTEXT_HANDLE_RE.finditer(body):
+    for match in _outside_urls(_PLAINTEXT_HANDLE_RE, body):
         username, domain = match.group("user"), match.group("domain")
         key = f"{username.lower()}@{domain.lower()}"
         if key in already_tagged or key in seen:
@@ -448,7 +463,7 @@ async def resolve_plaintext_mxid_mentions(
 
     tags: list[dict] = []
     extra_cc: list[str] = []
-    for match in _PLAINTEXT_MXID_RE.finditer(body):
+    for match in _outside_urls(_PLAINTEXT_MXID_RE, body):
         mxid = match.group("mxid")
         if is_own_bot(mxid, config):
             continue  # tagging the bot is a command, not a mention to federate

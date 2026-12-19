@@ -308,6 +308,41 @@ def _linkify_bare_urls(escaped: str) -> str:
     return _BARE_URL_RE.sub(_replace, escaped)
 
 
+_TAG_RE = re.compile(r"(<[^>]*>)")
+_TAG_NAME_RE = re.compile(r"<\s*(/?)\s*([A-Za-z0-9]+)")
+
+
+def _link_mentions(html_text: str, mention_links: dict[str, str] | None) -> str:
+    """Each resolved handle in ``html_text`` made a link to its actor, only
+    in text that isn't already inside a link (a URL that contains a
+    handle, such as a profile link) and never inside a tag, and only where
+    the handle stands on its own (not part of a longer handle or path)."""
+    if not mention_links:
+        return html_text
+    patterns = []
+    for handle, href in mention_links.items():
+        escaped_handle = html.escape(handle)
+        anchor = (
+            f'<a href="{html.escape(href, quote=True)}" class="mention" '
+            f'rel="nofollow noopener noreferrer" target="_blank">{escaped_handle}</a>'
+        )
+        patterns.append((re.compile(r"(?<![\w@/.])" + re.escape(escaped_handle) + r"(?![\w@/-]|\.\w)"), anchor))
+    parts = _TAG_RE.split(html_text)
+    in_link = 0
+    for index, part in enumerate(parts):
+        if index % 2:  # a tag
+            tag = _TAG_NAME_RE.match(part)
+            if tag and tag.group(2).lower() == "a":
+                in_link = max(0, in_link + (-1 if tag.group(1) else 1))
+            continue
+        if in_link:
+            continue
+        for pattern, anchor in patterns:
+            part = pattern.sub(lambda _m, a=anchor: a, part)
+        parts[index] = part
+    return "".join(parts)
+
+
 def plain_text_to_note_html(body: str, mention_links: dict[str, str] | None = None) -> str:
     """Escape a plaintext Matrix message body for use as an AP Note's ``content``.
 
@@ -326,15 +361,7 @@ def plain_text_to_note_html(body: str, mention_links: dict[str, str] | None = No
     """
     escaped = html.escape(body)
     escaped = _linkify_bare_urls(escaped)
-    for handle, href in (mention_links or {}).items():
-        escaped_handle = html.escape(handle)
-        if escaped_handle not in escaped:
-            continue
-        anchor = (
-            f'<a href="{html.escape(href, quote=True)}" class="mention" '
-            f'rel="nofollow noopener noreferrer" target="_blank">{escaped_handle}</a>'
-        )
-        escaped = escaped.replace(escaped_handle, anchor)
+    escaped = _link_mentions(escaped, mention_links)
     paragraphs = [f"<p>{line}</p>" for line in escaped.splitlines() if line.strip()]
     return "".join(paragraphs) or f"<p>{escaped}</p>"
 
@@ -471,15 +498,7 @@ def matrix_formatted_body_to_note_html(formatted_body: str, mention_links: dict[
     html_out = "".join(parser.html_parts).strip()
     if not html_out:
         return ""
-    for handle, href in (mention_links or {}).items():
-        escaped_handle = html.escape(handle)
-        if escaped_handle not in html_out:
-            continue
-        anchor = (
-            f'<a href="{html.escape(href, quote=True)}" class="mention" '
-            f'rel="nofollow noopener noreferrer" target="_blank">{escaped_handle}</a>'
-        )
-        html_out = html_out.replace(escaped_handle, anchor)
+    html_out = _link_mentions(html_out, mention_links)
     if not _OUTBOUND_BLOCK_START_RE.match(html_out):
         html_out = f"<p>{html_out}</p>"
     return html_out
