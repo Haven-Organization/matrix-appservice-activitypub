@@ -1833,7 +1833,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
         if not isinstance(in_reply_to, str):
             # A new thread from software without titled posts (Pleroma,
             # Mastodon): a post mentioning the community, titled from its
-            # first line, as Lemmy itself does.
+            # first line, as Lemmy itself does. The post sent on to
+            # followers is the original.
             community = await _resolve_owned_community_from_page(request, obj)
             if community is None:
                 return False
@@ -1843,8 +1844,9 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
             author_actor_id = obj.get("attributedTo")
             if not isinstance(author_actor_id, str):
                 return True
+            title, body = title_and_body(obj)
             federated = await import_lemmy_page(
-                request, page={**obj, "name": title_from_first_line(obj)}, author_actor_id=author_actor_id,
+                request, page={**obj, "name": title, "content": body}, author_actor_id=author_actor_id,
                 community_room=_as_community_room(community, base=base),
             )
             if federated is not None:
@@ -1890,15 +1892,29 @@ _TITLE_MAX = 200  # Lemmy's own limit
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@[\w.-]+(?:@[\w.-]+)?[\s,:]*)+")
 
 
-def title_from_first_line(note: dict) -> str:
-    """A title for a post that has none: the first line of its text,
-    without the mentions it starts with, cut to Lemmy's length limit."""
-    plain = html_to_plain_text(note.get("content") or "")
-    for line in plain.splitlines():
-        line = _LEADING_MENTIONS_RE.sub("", line.strip()).strip()
-        if line:
-            return line if len(line) <= _TITLE_MAX else line[: _TITLE_MAX - 1].rstrip() + "…"
-    return ""
+_LINE_BREAK_RE = re.compile(r"<br\s*/?>|</p>|\n", re.IGNORECASE)
+
+
+def title_and_body(note: dict) -> tuple[str, str]:
+    """A title for a post that has none, and what's left for its body: the
+    first line of its text, without the mentions it starts with, becomes
+    the title and the lines after it the body (a one-line post is all
+    title). A first line too long for Lemmy's limit is cut in the title and
+    the whole text kept as the body. No text at all: no title."""
+    content = note.get("content") or ""
+    pos = 0
+    while True:
+        match = _LINE_BREAK_RE.search(content, pos)
+        line = html_to_plain_text(content[pos:match.start() if match else len(content)])
+        title = _LEADING_MENTIONS_RE.sub("", line.strip()).strip()
+        if title:
+            if len(title) > _TITLE_MAX:
+                return title[: _TITLE_MAX - 1].rstrip() + "…", content
+            rest = content[match.end():] if match else ""
+            return title, rest if html_to_plain_text(rest).strip() else ""
+        if match is None:
+            return "", content
+        pos = match.end()
 
 
 def _as_community_room(community: LemmyCommunityRecord, *, base: str) -> LemmyCommunityRoom:
