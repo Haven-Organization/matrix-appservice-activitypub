@@ -215,6 +215,7 @@ class SynapseClient:
         content: bytes | None = None,
         content_type: str | None = None,
         as_user_id: str | None = None,
+        timeout: float | None = None,
     ) -> Any:
         # Most C-S API responses are JSON objects, but a few (e.g. the full
         # room state endpoint) are top-level JSON arrays -- Any rather than
@@ -238,6 +239,7 @@ class SynapseClient:
             params=request_params,
             json=json_body if content is None else None,
             content=content,
+            timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
         )
         if response.status_code >= 400:
             try:
@@ -572,14 +574,18 @@ class SynapseClient:
             as_user_id=as_user_id,
         )
 
-    async def join_room(self, room_id_or_alias: str, *, as_user_id: str | None = None) -> str:
+    async def join_room(
+        self, room_id_or_alias: str, *, as_user_id: str | None = None, timeout: float | None = None,
+    ) -> str:
         """Join ``as_user_id`` to a room. A no-op when they're already
         joined: Synapse writes a new member event for a repeat join whose
         content differs from the current one, built from the global profile,
         so it would drop fields the bridge added (the MSC4589 formatted
         displayname, which a later step then puts back) or the restricted
         join's ``join_authorised_via_users_server``, each time showing in
-        clients as "made no changes"."""
+        clients as "made no changes". ``timeout``: seconds to wait for the
+        join, in place of the client's default (a big space can take
+        Synapse longer)."""
         if as_user_id and room_id_or_alias.startswith("!"):
             try:
                 member = await self.get_room_state(room_id_or_alias, "m.room.member", as_user_id, as_user_id=as_user_id)
@@ -594,6 +600,7 @@ class SynapseClient:
             token=self._as_token,
             json_body=extra or None,
             as_user_id=as_user_id,
+            timeout=timeout,
         )
         return result["room_id"]
 

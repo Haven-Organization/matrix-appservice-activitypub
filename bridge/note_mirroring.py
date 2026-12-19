@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import Request
 
 from bridge import domains
@@ -1884,7 +1885,10 @@ async def resolve_and_invite_ghost(request: Request, actor_id: str, room_id: str
         if not await ensure_ghost_access(synapse, repository, config, room_id=room_id, ghost_mxid=mxid):
             inviter = await _inviter_for_room(request, room_id)
             await synapse.invite_user(room_id, mxid, as_user_id=inviter)
-    except SynapseError:
+    except (SynapseError, httpx.HTTPError):
+        # A homeserver too slow to answer (a timeout) loses the invite, not
+        # the activity the ghost is for: the caller carries on, and its own
+        # join or send says whether the ghost really can't act here.
         logger.info("Could not invite ghost %s into %s", mxid, room_id, exc_info=True)
     return mxid, actor_doc
 

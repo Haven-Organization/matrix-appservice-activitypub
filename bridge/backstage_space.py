@@ -188,6 +188,13 @@ def join_ghost_to_backstage_space_soon(synapse: SynapseClient, repository: Actor
     task.add_done_callback(_joining.discard)
 
 
+# Joining the backstage space: once per ghost, and with thousands of
+# members Synapse can take longer than an ordinary request's timeout. Live
+# 2026-12-19, a new ghost's join timed out, fell back to an invite, and that
+# invite timed out too, losing the Like it was for.
+SPACE_JOIN_TIMEOUT = 60.0
+
+
 async def _join_to_space(synapse: SynapseClient, config, space_room_id: str, mxid: str) -> bool:
     """The primary bot invites ``mxid`` into the backstage space and it
     joins, unless it already has. Whether it is a member afterwards."""
@@ -202,7 +209,7 @@ async def _join_to_space(synapse: SynapseClient, config, space_room_id: str, mxi
     try:
         if membership != "invite":
             await synapse.invite_user(space_room_id, mxid, as_user_id=bot)
-        await synapse.join_room(space_room_id, as_user_id=mxid)
+        await synapse.join_room(space_room_id, as_user_id=mxid, timeout=SPACE_JOIN_TIMEOUT)
     except (SynapseError, httpx.HTTPError):
         # Not being in the space only means invites instead of plain joins:
         # a slow homeserver mustn't fail what made the ghost.
