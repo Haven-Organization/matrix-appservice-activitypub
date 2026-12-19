@@ -77,7 +77,7 @@ from bridge.mentions import (
     resolve_plaintext_mentions,
     resolve_plaintext_mxid_mentions,
 )
-from bridge.msc4501_records import claim_reply_copy
+from bridge.msc4501_records import claim_reply_copy, is_chat_message
 from bridge.note_mirroring import deliver_to_actor_or_followers
 from bridge.post_counts import refresh_counts
 from bridge.repository import FederatedEvent
@@ -374,6 +374,10 @@ async def maybe_federate_reply(request: Request, event: dict) -> bool:
         # for a real reply and federated out. Bot bookkeeping stays in
         # Matrix, full stop.
         return True
+    if is_chat_message(content):
+        # Marked as chat: not a reply to federate. Later stages decide
+        # what it is (bridge.profile_posts never posts it either).
+        return False
 
     config = request.app.state.config
     sender = event.get("sender", "")

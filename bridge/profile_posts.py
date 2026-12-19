@@ -87,6 +87,7 @@ from bridge.msc4501_records import (
     msc4501_render_content,
     note_repost_act,
     repost_already_published,
+    is_chat_message,
 )
 from bridge.post_counts import refresh_counts
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
@@ -508,6 +509,9 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         # for ordinary post content and federated out to followers. Bot
         # bookkeeping stays in Matrix, full stop.
         return True
+
+    if is_chat_message(content):
+        return True  # said in the Profile Room's chat, not posted
 
     if (content.get("m.relates_to") or {}).get("rel_type") == "m.replace":
         # bridge.edit_bridge runs earlier in the dispatch chain and
