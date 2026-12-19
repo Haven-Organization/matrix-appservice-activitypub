@@ -15,11 +15,12 @@ concept at all. ``is_generic_group_actor`` is the gate that tells a Group
 apart from a Lemmy community or a PeerTube channel (both also
 ``Group``-typed) when deciding how to mirror a REMOTE one.
 
-A hosted Group's room gets NO MSC4501 ``room_type`` at all -- unlike a
-Profile Room/PeerTube channel (``org.matrix.msc4501.social.profile``) or
-a Lemmy community (``org.matrix.msc4501.social.group``), neither of which
-describes a flat chat room; it's created/adopted as a plain Matrix room,
-same as a DM/Chat ghost room.
+A Group's room, hosted or mirrored, is created with the MSC4501 group
+room type (``org.matrix.msc4501.social.group``), the same as a Lemmy
+community's: both are a group of people posting to one place, the type
+doesn't say whether it's a forum or a chat. A room adopted with ";link
+group" keeps whatever type it was created with (a room's type can't
+change).
 
 Structurally this follows ``bridge.lemmy_bridge``'s own split closely
 (mirroring vs. hosting, each with inbound/outbound halves), including
@@ -86,6 +87,7 @@ from bridge.identity_resolution import resolve_acting_identity
 from bridge.note_mirroring import (
     KNOCK_JOIN_RULE,
     PROFILE_BANNER_STATE_TYPE,
+    SOCIAL_GROUP_ROOM_TYPE,
     attach_media_to_content,
     mirrored_post_event_type,
     notify_mentioned_locals,
@@ -190,8 +192,8 @@ async def ensure_group_room(
     request: Request, *, group_actor_id: str, actor_doc: dict | None = None,
 ) -> GroupRoom | None:
     """Get-or-create the Matrix room mirroring ``group_actor_id``.
-    Idempotent -- safe to call on every follow. No ``room_type`` at all --
-    see this module's own docstring."""
+    Idempotent -- safe to call on every follow. Created with the MSC4501
+    group room type, see this module's own docstring."""
     repository = request.app.state.repository
     existing = await repository.get_group_room(group_actor_id)
     if existing is not None:
@@ -218,6 +220,7 @@ async def ensure_group_room(
             name=display_name,
             topic=html_to_plain_text(actor_doc.get("summary")) or f"Group: {display_name}",
             avatar_mxc=avatar_mxc,
+            room_type=SOCIAL_GROUP_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=KNOCK_JOIN_RULE),
         )
     except SynapseError:

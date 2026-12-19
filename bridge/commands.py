@@ -7517,10 +7517,9 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
             as_user_id=bot_mxid,
             name=display_name,
             invite=invite_now,
-            # No room_type at all -- NOT _SOCIAL_GROUP_ROOM_TYPE, which
-            # specifically denotes a Lemmy-style forum-of-posts shape (see
-            # bridge.group_bridge's own module docstring). A plain room,
-            # same as a DM/Chat ghost room.
+            # The MSC4501 group room type, as a community's room has (see
+            # bridge.group_bridge's own module docstring).
+            room_type=_SOCIAL_GROUP_ROOM_TYPE,
             **await room_creation_join_kwargs(synapse, repository, config, base_join_rule=_KNOCK_JOIN_RULE),
             # The creator becomes the group's first moderator (power level
             # 50) -- any member can post, not just the owner, same "no

@@ -169,7 +169,7 @@ Following, messaging, and everyday day-to-day commands.
 **What it does:** Follows the target as your own linked actor.
 - **Genuinely remote target:** creates or reuses a Remote User Room, invites you into it, and delivers a signed `Follow`.
 - **A Lemmy community** (a `Group` actor with its own moderators collection, detected via NodeInfo or the actor document): creates or reuses a SHARED `org.matrix.msc4501.social.group` room instead -- see [Lemmy communities](#lemmy-communities) below.
-- **A FEP-1b12 Group** (any other `Group`-typed actor -- e.g. Mitra, Friendica, Hubzilla): creates or reuses a shared PLAIN room (no MSC4501 room type) instead -- see [Groups](#groups) below.
+- **A FEP-1b12 Group** (any other `Group`-typed actor -- e.g. Mitra, Friendica, Hubzilla): creates or reuses a shared room (MSC4501 group room type) instead -- see [Groups](#groups) below.
 - **Actually another local user on this bridge** (tagged directly, or resolved via their own `@user@yourdomain` handle): handled entirely in-process. Invites you straight into their existing Profile Room (never fabricating a ghost for someone with a real Matrix account), records the follow both ways, and DMs them a notification.
 
 **Who can run it:** Requires a linked profile first.
@@ -535,7 +535,7 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Syntax:** `;create group <id> [as <number|id>] [display name]`. Same grammar as [`;create community`](#create-community-id-as-numberid-display-name).
 
-**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- any member can post, not just the owner, same "no single all-powerful owner" model as a Lemmy community), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels/communities. Unlike `;create community`, the room gets no MSC4501 `room_type` at all -- `social.group` specifically denotes a forum-of-posts shape, which doesn't describe a flat chat room.
+**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- any member can post, not just the owner, same "no single all-powerful owner" model as a Lemmy community), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels/communities. Like `;create community`, the room gets the MSC4501 group room type (`org.matrix.msc4501.social.group`).
 
 **Who can run it:** Any local user with a linked profile.
 
