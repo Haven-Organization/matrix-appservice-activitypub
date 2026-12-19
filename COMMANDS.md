@@ -511,7 +511,7 @@ Following/mirroring a remote Lemmy community (`bridge.lemmy_communities_enabled`
 
 **Who can run it:** Any local user with a linked profile.
 
-**Notes:** To post, just send an ordinary message: the first line becomes the post's title, a blank line, then the rest becomes the body. Reply to an existing post/comment to add a comment instead. Raising someone's Matrix power level to 50+ in the room makes them a real moderator (announced to followers); dropping it back below does the reverse. Banning a ghost sends a real `Block`; redacting someone else's post/comment sends a `Delete` signed as the moderator. If you own more than one identity, say which one moderates it with `as <number|id>` right after `<id>`, same as [`;create channel`](#create-channel-id-as-numberid-display-name).
+**Notes:** To post, just send an ordinary message: the first line becomes the post's title, a blank line, then the rest becomes the body. Reply to an existing post/comment to add a comment instead. On Pleroma or Mastodon, which have no post titles, a post that mentions the community and isn't a reply starts a new post, titled from its first line. Raising someone's Matrix power level to 50+ in the room makes them a real moderator (announced to followers); dropping it back below does the reverse. Banning a ghost sends a real `Block`; redacting someone else's post/comment sends a `Delete` signed as the moderator. If you own more than one identity, say which one moderates it with `as <number|id>` right after `<id>`, same as [`;create channel`](#create-channel-id-as-numberid-display-name).
 
 ---
 
@@ -539,7 +539,7 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Who can run it:** Any local user with a linked profile.
 
-**Notes:** To post, just send an ordinary message -- no title line, no blank-line convention. A reply to an existing message threads as a reply over ActivityPub too; an ordinary message is a flat, independent one. If you own more than one identity, say which one moderates it with `as <number|id>`, same as `;create community`.
+**Notes:** To post, just send an ordinary message -- no title line, no blank-line convention. A reply to an existing message threads as a reply over ActivityPub too; an ordinary message is a flat, independent one. Fediverse users post to the Group by mentioning it (or replying to one of its messages). If you own more than one identity, say which one moderates it with `as <number|id>`, same as `;create community`.
 
 ---
 

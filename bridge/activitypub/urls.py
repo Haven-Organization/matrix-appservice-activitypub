@@ -64,6 +64,30 @@ def shared_inbox_url(base_url: str) -> str:
     return f"{base_url}/inbox"
 
 
+def addressed_actor_ids(obj: dict) -> list[str]:
+    """Every actor IRI a post is addressed to, in order: its ``audience``
+    (FEP-1b12, as Lemmy and Mitra send), then ``to``, ``cc`` and its
+    ``Mention`` tags. Pleroma and Mastodon have no ``audience``: a post to
+    a group there just mentions it."""
+    found: list[str] = []
+
+    def add(value: object) -> None:
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, dict):
+                item = item.get("id")
+            if isinstance(item, str) and item not in found:
+                found.append(item)
+
+    add(obj.get("audience"))
+    add(obj.get("to"))
+    add(obj.get("cc"))
+    tags = obj.get("tag")
+    for tag in tags if isinstance(tags, list) else [tags]:
+        if isinstance(tag, dict) and tag.get("type") == "Mention":
+            add(tag.get("href"))
+    return found
+
+
 def username_from_actor_url(base_url: str, actor_id: str) -> str | None:
     """Reverse of ``actor_url`` -- the local username an actor IRI refers to,
     or None if it isn't one of ours (e.g. a remote actor's IRI)."""

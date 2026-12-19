@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import re
 import time
 import uuid
 from dataclasses import replace
@@ -73,6 +74,7 @@ from bridge.activitypub.sanitize import (
     strip_to_matrix_message,
 )
 from bridge.activitypub.urls import (
+    addressed_actor_ids,
     actor_url,
     followers_url,
     following_url,
@@ -1829,7 +1831,25 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
     if obj_type == "Note":
         in_reply_to = obj.get("inReplyTo")
         if not isinstance(in_reply_to, str):
-            return False
+            # A new thread from software without titled posts (Pleroma,
+            # Mastodon): a post mentioning the community, titled from its
+            # first line, as Lemmy itself does.
+            community = await _resolve_owned_community_from_page(request, obj)
+            if community is None:
+                return False
+            ap_object_id = obj.get("id")
+            if ap_object_id and await repository.get_federated_event_by_ap_object(ap_object_id) is not None:
+                return True
+            author_actor_id = obj.get("attributedTo")
+            if not isinstance(author_actor_id, str):
+                return True
+            federated = await import_lemmy_page(
+                request, page={**obj, "name": title_from_first_line(obj)}, author_actor_id=author_actor_id,
+                community_room=_as_community_room(community, base=base),
+            )
+            if federated is not None:
+                await _reannounce_owned_community_content(request, community=community, create_obj=obj, author_actor_id=author_actor_id)
+            return True
         parent = await repository.get_federated_event_by_ap_object(in_reply_to)
         if parent is None:
             return False
@@ -1854,14 +1874,31 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
 
 
 async def _resolve_owned_community_from_page(request: Request, page: dict) -> LemmyCommunityRecord | None:
-    audience = page.get("audience")
-    if not isinstance(audience, str):
-        return None
-    config = request.app.state.config
-    username = username_from_actor_url(config.bridge.public_base_url, audience)
-    if username is None:
-        return None
-    return await request.app.state.repository.get_lemmy_community(username)
+    """The hosted community a post is addressed to: named as its
+    ``audience``, or just mentioned (``to``/``cc``/a ``Mention`` tag), as
+    Pleroma and Mastodon address one."""
+    base = request.app.state.config.bridge.public_base_url
+    for actor_id in addressed_actor_ids(page):
+        username = username_from_actor_url(base, actor_id)
+        community = await request.app.state.repository.get_lemmy_community(username) if username else None
+        if community is not None:
+            return community
+    return None
+
+
+_TITLE_MAX = 200  # Lemmy's own limit
+_LEADING_MENTIONS_RE = re.compile(r"^(?:@[\w.-]+(?:@[\w.-]+)?[\s,:]*)+")
+
+
+def title_from_first_line(note: dict) -> str:
+    """A title for a post that has none: the first line of its text,
+    without the mentions it starts with, cut to Lemmy's length limit."""
+    plain = html_to_plain_text(note.get("content") or "")
+    for line in plain.splitlines():
+        line = _LEADING_MENTIONS_RE.sub("", line.strip()).strip()
+        if line:
+            return line if len(line) <= _TITLE_MAX else line[: _TITLE_MAX - 1].rstrip() + "…"
+    return ""
 
 
 def _as_community_room(community: LemmyCommunityRecord, *, base: str) -> LemmyCommunityRoom:

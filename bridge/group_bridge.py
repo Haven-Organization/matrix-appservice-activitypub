@@ -69,6 +69,7 @@ from bridge.activitypub.remote_actor import (
 )
 from bridge.activitypub.sanitize import html_to_plain_text, matrix_body_to_note_html, plain_text_to_note_html, strip_to_matrix_message
 from bridge.activitypub.urls import (
+    addressed_actor_ids,
     actor_url,
     followers_url,
     following_url,
@@ -876,7 +877,10 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
     it doesn't resolve) it's just a flat top-level message -- NORMAL for a
     Group, unlike Lemmy's Page-only top-level posts, so this never refuses
     it the way Lemmy's equivalent does. Either way, re-``Announce``s it to
-    our own followers afterward."""
+    our own followers afterward.
+
+    "Addressed" also means just mentioned, or a reply to a post in the
+    Group's room: Pleroma and Mastodon send no ``audience``."""
     from bridge.inbox_dispatch import _resolve_object
 
     repository = request.app.state.repository
@@ -884,14 +888,13 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
     if not isinstance(obj, dict) or obj.get("type") != "Note":
         return False
 
-    config = request.app.state.config
-    audience = obj.get("audience")
-    if not isinstance(audience, str):
-        return False
-    username = username_from_actor_url(config.bridge.public_base_url, audience)
-    if username is None:
-        return False
-    group = await repository.get_group(username)
+    in_reply_to = obj.get("inReplyTo")
+    parent = await repository.get_federated_event_by_ap_object(in_reply_to) if isinstance(in_reply_to, str) else None
+    group = await _addressed_owned_group(request, obj)
+    if group is None and parent is not None:
+        # A reply in one of our Groups' threads: Pleroma and Mastodon
+        # mention the person answered, not the Group.
+        group = await repository.get_group_by_room_id(parent.room_id)
     if group is None:
         return False
 
@@ -903,8 +906,6 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
     if not isinstance(author_actor_id, str):
         return True
 
-    in_reply_to = obj.get("inReplyTo")
-    parent = await repository.get_federated_event_by_ap_object(in_reply_to) if isinstance(in_reply_to, str) else None
     if parent is not None and parent.room_id == group.room_id:
         from bridge.inbox_dispatch import _mirror_note_as_reply
 
@@ -917,6 +918,19 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
     if federated is not None:
         await _reannounce_owned_group_content(request, group=group, create_obj=obj, author_actor_id=author_actor_id)
     return True
+
+
+async def _addressed_owned_group(request: Request, obj: dict) -> GroupRecord | None:
+    """The hosted Group a post is addressed to: named as its ``audience``,
+    or just mentioned (``to``/``cc``/a ``Mention`` tag), which is how
+    Pleroma's own groups are posted to."""
+    base = request.app.state.config.bridge.public_base_url
+    for actor_id in addressed_actor_ids(obj):
+        username = username_from_actor_url(base, actor_id)
+        group = await request.app.state.repository.get_group(username) if username else None
+        if group is not None:
+            return group
+    return None
 
 
 async def _reannounce_owned_group_content(
