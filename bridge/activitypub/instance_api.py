@@ -5,7 +5,8 @@ the rest of that API surface (statuses, media, timelines) -- but several
 directory/crawler sites (fedilist.com confirmed live 2026-10-14, also
 fedidb.com) probe this specific path alongside NodeInfo before listing a
 domain as a federated instance, and read ``contact_account`` for its admin
-contact. ``software.name``/``software.version`` live in
+contact, and some clients read the post length limit from it.
+``software.name``/``software.version`` live in
 ``bridge.activitypub.nodeinfo`` -- reused here rather than duplicated.
 """
 
@@ -13,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bridge.activitypub.nodeinfo import SOFTWARE_NAME, SOFTWARE_VERSION
+from bridge.activitypub.nodeinfo import MAX_POST_CHARACTERS, SOFTWARE_NAME, SOFTWARE_VERSION
 from bridge.activitypub.urls import actor_url
 from bridge.repository import ActorRecord
 
@@ -69,4 +70,7 @@ def build_mastodon_instance_document(
         "approval_required": False,
         "invites_enabled": False,
         "contact_account": contact_account,
+        # The post length limit, as Mastodon and Pleroma give it.
+        "max_toot_chars": MAX_POST_CHARACTERS,
+        "configuration": {"statuses": {"max_characters": MAX_POST_CHARACTERS}},
     }

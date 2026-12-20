@@ -92,6 +92,14 @@ def build_nodeinfo_discovery_document(public_base_url: str) -> dict[str, Any]:
     }
 
 
+# The longest post this bridge advertises, for clients that size their
+# compose box from it. Matrix caps a whole event at 65,536 bytes, and a
+# formatted post carries its text twice (body and formatted_body), so this
+# leaves room for that, multi-byte characters and the event's other fields.
+# The widget's compose box takes the same.
+MAX_POST_CHARACTERS = 20000
+
+
 def build_nodeinfo_document(schema_version: str, *, local_user_count: int) -> dict[str, Any]:
     """The actual NodeInfo document for one schema version. ``openRegistrations``
     is always ``False`` since this is an appservice mirroring an existing
@@ -107,5 +115,6 @@ def build_nodeinfo_document(schema_version: str, *, local_user_count: int) -> di
         "services": {"outbound": [], "inbound": []},
         "usage": {"users": {"total": local_user_count}},
         "openRegistrations": False,
-        "metadata": {},
+        # Misskey's name for the post length limit.
+        "metadata": {"maxNoteTextLength": MAX_POST_CHARACTERS},
     }

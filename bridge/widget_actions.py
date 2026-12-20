@@ -57,7 +57,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from bridge.activitypub.nodeinfo import remote_software_name
+from bridge.activitypub.nodeinfo import MAX_POST_CHARACTERS, remote_software_name
 from bridge.activitypub.remote_actor import RemoteActorFetchError, fetch_actor
 from bridge.activitypub.urls import actor_url
 from bridge.commands import IMPORT_NEEDS_PROFILE, import_from_public_api, import_quietly, may_import
@@ -85,7 +85,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_grant), Depends(require_room)], route_class=AnsweringRoute)
 
 _MAX_URIS = 100
-_MAX_BODY = 20000
+_MAX_BODY = MAX_POST_CHARACTERS
 _PURPOSES = ("reply", "repost", "quote")
 
 
