@@ -305,7 +305,7 @@ async def _build_channel_actor(request: Request, channel: PeerTubeChannelRecord)
         icon_media_type=await resolve_media_type(request, channel.icon_url),
         image_url=channel.banner_url,
         image_media_type=await resolve_media_type(request, channel.banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(channel.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, channel.username),
             owner=actor_url(base, channel.username),
@@ -344,7 +344,7 @@ async def _build_community_actor(request: Request, community: LemmyCommunityReco
         icon_media_type=await resolve_media_type(request, community.icon_url),
         image_url=community.banner_url,
         image_media_type=await resolve_media_type(request, community.banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(community.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, community.username),
             owner=actor_url(base, community.username),
@@ -385,7 +385,7 @@ async def _build_group_actor(request: Request, group: GroupRecord) -> Actor:
         icon_media_type=await resolve_media_type(request, group.icon_url),
         image_url=group.banner_url,
         image_media_type=await resolve_media_type(request, group.banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(group.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, group.username),
             owner=actor_url(base, group.username),

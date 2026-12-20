@@ -558,7 +558,7 @@ async def push_channel_update(request: Any, channel: Any) -> None:
         icon_media_type=await resolve_media_type(request, channel.icon_url),
         image_url=channel.banner_url,
         image_media_type=await resolve_media_type(request, channel.banner_url),
-        shared_inbox=shared_inbox_url(base),
+        shared_inbox=shared_inbox_url(domains.base_of(channel.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, channel.username),
             owner=actor_url(base, channel.username),

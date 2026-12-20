@@ -74,6 +74,7 @@ from bridge.activitypub.sanitize import (
     strip_to_matrix_message,
 )
 from bridge.activitypub.urls import (
+    shared_inbox_url,
     addressed_actor_ids,
     actor_url,
     followers_url,
@@ -1245,7 +1246,7 @@ async def push_community_update(request: Request, community: LemmyCommunityRecor
         discoverable=True,
         icon_url=community.icon_url,
         image_url=community.banner_url,
-        shared_inbox=f"{base}/inbox",
+        shared_inbox=shared_inbox_url(domains.base_of(community.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, community.username), owner=actor_url(base, community.username),
             public_key_pem=community.public_key_pem,

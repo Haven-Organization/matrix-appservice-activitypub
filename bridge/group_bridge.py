@@ -70,6 +70,7 @@ from bridge.activitypub.remote_actor import (
 )
 from bridge.activitypub.sanitize import html_to_plain_text, matrix_body_to_note_html, plain_text_to_note_html, strip_to_matrix_message
 from bridge.activitypub.urls import (
+    shared_inbox_url,
     addressed_actor_ids,
     actor_url,
     followers_url,
@@ -608,7 +609,7 @@ async def push_group_update(request: Request, group: GroupRecord) -> None:
         discoverable=True,
         icon_url=group.icon_url,
         image_url=group.banner_url,
-        shared_inbox=f"{base}/inbox",
+        shared_inbox=shared_inbox_url(domains.base_of(group.username, base)),
         public_key=PublicKey(
             id=main_key_id(base, group.username), owner=actor_url(base, group.username),
             public_key_pem=group.public_key_pem,
