@@ -57,7 +57,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 
-from bridge import domains
+from bridge import domains, group_permissions
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, Note, PublicKey
 from bridge.activitypub.nodeinfo import remote_software_name
@@ -610,6 +610,7 @@ async def push_group_update(request: Request, group: GroupRecord) -> None:
         icon_url=group.icon_url,
         image_url=group.banner_url,
         shared_inbox=shared_inbox_url(domains.base_of(group.username, base)),
+        **await group_permissions.actor_fields(request, group.username, group.room_id),
         public_key=PublicKey(
             id=main_key_id(base, group.username), owner=actor_url(base, group.username),
             public_key_pem=group.public_key_pem,
@@ -635,6 +636,29 @@ async def push_group_update(request: Request, group: GroupRecord) -> None:
 
 
 # -- room-state -> Group actor field sync ------------------------------------
+
+
+async def maybe_handle_owned_group_power_level_change(request: Request, event: dict) -> bool:
+    """A power-level change in a hosted Group's room that changes who may
+    post or the affiliations (FEP-5219, ``bridge.group_permissions``):
+    the Group sends its ``Update`` so other servers read them again."""
+    if event.get("type") != "m.room.power_levels":
+        return False
+    room_id = event.get("room_id", "")
+    if not room_id:
+        return False
+    group = await request.app.state.repository.get_group_by_room_id(room_id)
+    if group is None:
+        return False
+    content = event.get("content") or {}
+    prev_content = (event.get("unsigned") or {}).get("prev_content") or {}
+    if group_permissions.permissions_changed(prev_content, content):
+        await push_group_update(request, group)
+        await group_permissions.announce_changes(
+            request, username=group.username, room_id=room_id, old=prev_content, new=content,
+            private_key_pem=group.private_key_pem,
+        )
+    return True
 
 
 async def maybe_handle_owned_group_name_change(request: Request, event: dict) -> bool:

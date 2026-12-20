@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 
 from fastapi import Request
 
-from bridge import domains
+from bridge import domains, group_permissions
 from bridge.activitypub.delivery import DeliveryError, deliver_activity
 from bridge.activitypub.models import AS_PUBLIC, Activity, Actor, Note, PublicKey
 from bridge.activitypub.nodeinfo import remote_software_name
@@ -1247,6 +1247,7 @@ async def push_community_update(request: Request, community: LemmyCommunityRecor
         icon_url=community.icon_url,
         image_url=community.banner_url,
         shared_inbox=shared_inbox_url(domains.base_of(community.username, base)),
+        **await group_permissions.actor_fields(request, community.username, community.room_id),
         public_key=PublicKey(
             id=main_key_id(base, community.username), owner=actor_url(base, community.username),
             public_key_pem=community.public_key_pem,
@@ -1387,7 +1388,9 @@ async def maybe_handle_owned_community_power_level_change(request: Request, even
     thing: persists the change to ``moderator_actor_ids`` and announces a
     real ``Add``/``Remove`` (target: this community's own moderators
     collection) to followers, exactly the shape real Lemmy itself sends
-    (confirmed against join-lemmy.org's federation docs). Uses Synapse's
+    (confirmed against join-lemmy.org's federation docs). A change to who
+    may post or to the affiliations also sends the community's ``Update``
+    (``bridge.group_permissions``). Uses Synapse's
     own ``unsigned.prev_content`` to diff, same technique
     ``bridge.pinned_posts`` already uses for ``m.room.pinned_events``."""
     if event.get("type") != "m.room.power_levels":
@@ -1404,6 +1407,14 @@ async def maybe_handle_owned_community_power_level_change(request: Request, even
     prev_content = (event.get("unsigned") or {}).get("prev_content") or {}
     new_users = content.get("users") or {}
     old_users = prev_content.get("users") or {}
+
+    # Who may post and the affiliations (FEP-5219, bridge.group_permissions).
+    if group_permissions.permissions_changed(prev_content, content):
+        await push_community_update(request, community)
+        await group_permissions.announce_changes(
+            request, username=community.username, room_id=room_id, old=prev_content, new=content,
+            private_key_pem=community.private_key_pem,
+        )
 
     newly_modded = {
         mxid for mxid, level in new_users.items()

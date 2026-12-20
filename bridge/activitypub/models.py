@@ -166,6 +166,13 @@ class Actor:
     # before this was toggleable, just no longer omitted from the wire
     # format in the default case.
     discoverable: bool | None = None
+    # FEP-5219 (bridge.group_permissions): a hosted Group's or community's
+    # affiliations and (semi-private only) participants collections, and
+    # who may view and post ("none" or "member"). Never set for anything else.
+    affiliations_url: str | None = None
+    participants_url: str | None = None
+    can_view: str | None = None
+    can_create: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         icon = (
@@ -201,6 +208,10 @@ class Actor:
                 "attributedTo": self.attributed_to if self.attributed_to is not None else self.attributed_to_urls,
                 "discoverable": self.discoverable,
                 "indexable": self.discoverable,
+                "affiliations": self.affiliations_url,
+                "participants": self.participants_url,
+                "canView": self.can_view,
+                "canCreate": self.can_create,
                 "publicKey": self.public_key.to_dict(),
                 "icon": icon,
                 "image": image,

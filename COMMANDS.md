@@ -560,7 +560,7 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Syntax:** Run inside the room of a group or community this bridge hosts. `;members` lists who may post to it; `;members add <who>` lets someone post; `;members remove <who>` stops them. `<who>` is a Fediverse handle (`@alice@example.social`), a mention of a Fediverse account already in the room, or a Matrix ID. Links aren't accepted.
 
-**What it does:** Uses the same posting level Haven uses for a group's timeline (`software.haven.social.root_post` in the room's power levels). Adding a Fediverse account brings its ghost into the room at that level, and adding a Matrix user sets them to it (and invites them if they aren't in the room). Removing someone sets them back to the room's default level; their ghost and what they already posted stay. Changing someone's level from Haven or any Matrix client does the same thing, since the room's power levels are the list.
+**What it does:** Uses the same posting level Haven uses for a group's timeline (`software.haven.social.root_post` in the room's power levels). Adding a Fediverse account brings its ghost into the room at that level, and adding a Matrix user sets them to it (and invites them if they aren't in the room). Removing someone sets them back to the room's default level; their ghost and what they already posted stay. Changing someone's level from Haven or any Matrix client does the same thing, since the room's power levels are the list. The list is also published as the group's or community's FEP-5219 `affiliations` (see [FEATURES.md](FEATURES.md)).
 
 **Who can run it:** Anyone in the room can list; changing who may post takes the level needed to change the room's power levels, or a bridge admin.
 

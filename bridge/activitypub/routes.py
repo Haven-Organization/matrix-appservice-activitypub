@@ -39,7 +39,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from bridge import actor_hosts, domains
+from bridge import actor_hosts, domains, group_permissions
 from bridge.activitypub.models import (
     ACTIVITY_JSON_CONTENT_TYPE,
     AS_PUBLIC,
@@ -84,6 +84,8 @@ from bridge.activitypub.urls import (
     main_key_id,
     media_url,
     moderators_url,
+    affiliations_url,
+    participants_url,
     outbox_url,
     shared_inbox_url,
     username_from_actor_url,
@@ -345,6 +347,7 @@ async def _build_community_actor(request: Request, community: LemmyCommunityReco
         image_url=community.banner_url,
         image_media_type=await resolve_media_type(request, community.banner_url),
         shared_inbox=shared_inbox_url(domains.base_of(community.username, base)),
+        **await group_permissions.actor_fields(request, community.username, community.room_id),
         public_key=PublicKey(
             id=main_key_id(base, community.username),
             owner=actor_url(base, community.username),
@@ -386,6 +389,7 @@ async def _build_group_actor(request: Request, group: GroupRecord) -> Actor:
         image_url=group.banner_url,
         image_media_type=await resolve_media_type(request, group.banner_url),
         shared_inbox=shared_inbox_url(domains.base_of(group.username, base)),
+        **await group_permissions.actor_fields(request, group.username, group.room_id),
         public_key=PublicKey(
             id=main_key_id(base, group.username),
             owner=actor_url(base, group.username),
@@ -2486,6 +2490,38 @@ async def get_moderators(request: Request, username: str) -> JSONResponse:
     return _collection_or_page(request, collection)
 
 
+async def _hosted_group_or_community(request: Request, username: str) -> GroupRecord | LemmyCommunityRecord:
+    repository: ActorRepository = request.app.state.repository
+    record = await repository.get_group(username) or await repository.get_lemmy_community(username)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No such group: {username}")
+    return record
+
+
+@router.api_route("/affiliations/{username}", methods=["GET", "HEAD"])
+async def get_affiliations(request: Request, username: str) -> JSONResponse:
+    """A hosted Group's or community's FEP-5219 affiliations, read from its
+    room's power levels (see ``bridge.group_permissions``)."""
+    record = await _hosted_group_or_community(request, username)
+    base = request.app.state.config.bridge.public_base_url
+    items = await group_permissions.affiliations(request, record.username, record.room_id)
+    return _activity_json(group_permissions.collection(
+        affiliations_url(base, record.username), actor_url(base, record.username), items,
+    ))
+
+
+@router.api_route("/participants/{username}", methods=["GET", "HEAD"])
+async def get_participants(request: Request, username: str) -> JSONResponse:
+    """Who may post in a semi-private hosted Group or community (FEP-5219,
+    see ``bridge.group_permissions``); empty when anyone may."""
+    record = await _hosted_group_or_community(request, username)
+    base = request.app.state.config.bridge.public_base_url
+    items = await group_permissions.participants(request, record.username, record.room_id)
+    return _activity_json(group_permissions.collection(
+        participants_url(base, record.username), actor_url(base, record.username), items,
+    ))
+
+
 @router.api_route("/featured/{username}", methods=["GET", "HEAD"])
 async def get_featured(request: Request, username: str) -> JSONResponse:
     """A local actor's pinned posts, as Mastodon/Pleroma/Akkoma's own
@@ -2624,7 +2660,7 @@ def _resolve_shared_inbox_target(activity: Activity, base: str) -> str | None:
     Undo/Block -- everything else routes purely off ``activity.actor`` and
     doesn't need a target username at all, see ``bridge.inbox_dispatch``)."""
     target: Any = None
-    if activity.type in ("Follow", "Block"):
+    if activity.type in ("Follow", "Join", "Block"):
         # Both name the targeted local actor directly as their object.
         target = activity.object_id()
     elif activity.type in ("Accept", "Reject"):
@@ -2632,7 +2668,7 @@ def _resolve_shared_inbox_target(activity: Activity, base: str) -> str | None:
         target = inner.get("actor") if isinstance(inner, dict) else None
     elif activity.type == "Undo":
         inner = activity.object
-        if isinstance(inner, dict) and inner.get("type") == "Follow":
+        if isinstance(inner, dict) and inner.get("type") in ("Follow", "Join"):
             target = inner.get("object")
             if isinstance(target, dict):
                 target = target.get("id")

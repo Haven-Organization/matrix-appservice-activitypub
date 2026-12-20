@@ -248,6 +248,23 @@ async def _handle_follow(request: Request, username: str, activity: Activity) ->
         await _announce_new_follower(request, record, activity.actor)
 
 
+async def _is_hosted_group_or_community(request: Request, username: str) -> bool:
+    repository = request.app.state.repository
+    return bool(username) and (
+        await repository.get_group(username) is not None
+        or await repository.get_lemmy_community(username) is not None
+    )
+
+
+async def _handle_join(request: Request, username: str, activity: Activity) -> None:
+    """FEP-5219's ``Join`` to a hosted Group or community: the same as a
+    ``Follow`` there (anyone may follow; who may post is the room's posting
+    level, see ``bridge.group_permissions``), and its ``Undo`` the same as
+    unfollowing. A ``Join`` to anything else is ignored."""
+    if await _is_hosted_group_or_community(request, username):
+        await _handle_follow(request, username, activity)
+
+
 async def _reject_blocked_follow(
     request: Request, *, username: str, record: ActorRecord, activity: Activity
 ) -> None:
@@ -1166,7 +1183,7 @@ async def _handle_undo(request: Request, username: str, activity: Activity) -> N
 
     inner = activity.object
     inner_type = inner.get("type") if isinstance(inner, dict) else None
-    if inner_type == "Follow":
+    if inner_type == "Follow" or (inner_type == "Join" and await _is_hosted_group_or_community(request, username)):
         await repository.remove_follower(username, activity.actor)
 
 
@@ -3926,6 +3943,7 @@ async def _handle_create_dispatch(request: Request, username: str, activity: Act
 
 _HANDLERS = {
     "Follow": _handle_follow,
+    "Join": _handle_join,
     "Accept": _handle_accept,
     "Reject": _handle_reject,
     "Undo": _handle_undo,

@@ -56,6 +56,18 @@ def moderators_url(base_url: str, username: str) -> str:
     return f"{base}/moderators/{name}"
 
 
+def affiliations_url(base_url: str, username: str) -> str:
+    """A hosted Group's or community's FEP-5219 affiliations collection."""
+    base, name = _place(base_url, username)
+    return f"{base}/affiliations/{name}"
+
+
+def participants_url(base_url: str, username: str) -> str:
+    """A semi-private Group's or community's FEP-5219 participants collection."""
+    base, name = _place(base_url, username)
+    return f"{base}/participants/{name}"
+
+
 def main_key_id(base_url: str, username: str) -> str:
     return f"{actor_url(base_url, username)}#main-key"
 

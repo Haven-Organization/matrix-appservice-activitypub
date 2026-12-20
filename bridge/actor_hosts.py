@@ -18,12 +18,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from bridge import domains
 
 # Paths whose second segment is a local actor's name.
-_NAMED = re.compile(r"^/(actor|outbox|followers|following|moderators|featured|playlists|inbox)/([^/]+)(/.*)?$")
+_NAMED = re.compile(r"^/(actor|outbox|followers|following|moderators|affiliations|participants|featured|playlists|inbox)/([^/]+)(/.*)?$")
 
 # What an additional domain's address serves besides the widget.
 _OPEN = re.compile(
     r"^/(widget(/.*)?|inbox|\.well-known/(webfinger|nodeinfo|host-meta)|nodeinfo/[^/]+|api/v1/instance(/peers)?|media/.+"
-    r"|(actor|outbox|followers|following|moderators|featured|playlists|inbox)/.+)$"
+    r"|(actor|outbox|followers|following|moderators|affiliations|participants|featured|playlists|inbox)/.+)$"
 )
 
 

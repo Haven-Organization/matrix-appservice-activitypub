@@ -80,6 +80,7 @@ from bridge.group_bridge import (
     maybe_handle_owned_group_avatar_change,
     maybe_handle_owned_group_banner_change,
     maybe_handle_owned_group_name_change,
+    maybe_handle_owned_group_power_level_change,
     maybe_handle_owned_group_topic_change,
 )
 from bridge.ghosts import maybe_add_formatted_displayname_on_join, maybe_add_formatted_room_name
@@ -526,6 +527,8 @@ async def _dispatch_single_event(request: Request, event: dict) -> None:
         return
     handled_as_owned_group_banner_change = await maybe_handle_owned_group_banner_change(request, event)
     if handled_as_owned_group_banner_change:
+        return
+    if await maybe_handle_owned_group_power_level_change(request, event):
         return
     handled_as_reaction = await maybe_federate_reaction(request, event)
     if handled_as_reaction:
