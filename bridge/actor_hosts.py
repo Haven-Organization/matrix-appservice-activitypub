@@ -27,6 +27,12 @@ _OPEN = re.compile(
 )
 
 
+def signed_path(scope: Scope) -> str:
+    """The path as the sender sent it, before any rewrite here: what an
+    HTTP signature's ``(request-target)`` covers."""
+    return str(scope.get("signed_path") or scope.get("path", ""))
+
+
 def additional_domain_paths(path: str) -> bool:
     """For ``app.state.additional_domain_paths``: what an additional
     domain's address answers."""
@@ -66,5 +72,6 @@ class ActorHosts:
                     stem, ext = (name[:-4], ".rss") if name.endswith(".rss") else (name, "")
                     stored = f"{stem}@{domain}{ext}"
                     new_path = f"/{match.group(1)}/{stored}{match.group(3) or ''}"
-                    scope = dict(scope, path=new_path, raw_path=new_path.encode())
+                    # Signatures cover the path the sender asked for.
+                    scope = dict(scope, path=new_path, raw_path=new_path.encode(), signed_path=path)
         await self._app(scope, receive, send)

@@ -39,7 +39,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from bridge import domains
+from bridge import actor_hosts, domains
 from bridge.activitypub.models import (
     ACTIVITY_JSON_CONTENT_TYPE,
     AS_PUBLIC,
@@ -2534,7 +2534,7 @@ async def _verify_and_parse_activity(request: Request) -> Activity:
     try:
         key_id = await verify_incoming_request(
             method=request.method,
-            path=request.url.path,
+            path=actor_hosts.signed_path(request.scope),
             headers=dict(request.headers),
             body=body,
             resolve_public_key=request.app.state.key_cache.get,
