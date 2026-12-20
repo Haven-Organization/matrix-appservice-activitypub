@@ -53,6 +53,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from fastapi import Request
 
+from bridge.domain_bots import is_own_bot
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)
@@ -371,7 +372,7 @@ async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, int
         )
     except SynapseError:
         latest = None
-    previous = (latest or {}).get("content") if (latest or {}).get("sender") == bot else None
+    previous = (latest or {}).get("content") if is_own_bot((latest or {}).get("sender"), config) else None
     fetched_at = (previous or {}).get("fetched_at")
     if not interaction and isinstance(fetched_at, (int, float)) and time.time() * 1000 - fetched_at < _cooldown(config) * 1000:
         return  # refreshed recently, before a restart

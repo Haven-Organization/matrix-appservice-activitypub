@@ -6741,6 +6741,17 @@ async def _new_profile_username(
     return username, existing, is_first_identity_ever, None
 
 
+async def _create_room_as(synapse, creator: str, **kwargs) -> str:
+    """Create a room as ``creator`` (the primary bot or a domain bot, see
+    ``bridge.domain_bots.bot_for_user``). A domain bot's room is recorded
+    as its own at once, so whatever the bridge then does there "as the
+    bot" is done as that domain bot and the primary bot is never needed in
+    it (``bridge.synapse_client``)."""
+    room_id = await synapse.create_room(as_user_id=creator, **kwargs)
+    synapse.note_bot_room(room_id, creator)
+    return room_id
+
+
 async def _handle_create_profile(
     request: Request, *, sender: str, room_id: str, custom_id: str = "",
     display_name_override: str | None = None, avatar_mxc_override: str | None = None,
@@ -6834,10 +6845,13 @@ async def _handle_create_profile(
             await repository.mark_media_published(matrix_avatar_mxc)
 
     # A person a domain bot invites (bridge.inviting) is invited once the room exists.
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
+    # The room is the domain bot's when sender's identities live on a domain
+    # with one (bridge.domain_bots), else the primary bot's.
+    creator = bot_for_user(config, sender)
+    invite_now, invite_later = await creation_invites(request.app, creator, [sender])
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+        new_room_id = await _create_room_as(
+            synapse, creator,
             name=display_name,
             # No placeholder topic -- the room's topic IS the bio now (see
             # maybe_handle_topic_change), so it starts unset for a brand
@@ -6895,7 +6909,7 @@ async def _handle_create_profile(
             is_third_party=is_third_party_sender,
         )
     await repository.register_local_actor(record)
-    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_room_id, invite_later, creator)
     if existing is None:
         await welcome_new_user(request, matrix_user_id=sender)
     else:
@@ -7067,10 +7081,13 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
 
     bot_mxid = _bot_mxid(config)
     # A person a domain bot invites (bridge.inviting) is invited once the room exists.
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
+    # The room is the domain bot's when sender's identities live on a domain
+    # with one (bridge.domain_bots), else the primary bot's.
+    creator = bot_for_user(config, sender)
+    invite_now, invite_later = await creation_invites(request.app, creator, [sender])
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+        new_room_id = await _create_room_as(
+            synapse, creator,
             name=display_name,
             invite=invite_now,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,
@@ -7096,7 +7113,7 @@ async def _handle_create_channel(request: Request, *, sender: str, room_id: str,
         display_name=display_name,
     )
     await repository.register_peertube_channel(record)
-    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_room_id, invite_later, creator)
 
     base = config.bridge.public_base_url
     await _send_bridge_info(
@@ -7183,12 +7200,14 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         await _notice(request, room_id, f"{domains.handle(community_id, at=False)} is already taken.")
         return
 
-    bot_mxid = _bot_mxid(config)
     # A person a domain bot invites (bridge.inviting) is invited once the room exists.
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
+    # The room is the domain bot's when sender's identities live on a domain
+    # with one (bridge.domain_bots), else the primary bot's.
+    creator = bot_for_user(config, sender)
+    invite_now, invite_later = await creation_invites(request.app, creator, [sender])
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+        new_room_id = await _create_room_as(
+            synapse, creator,
             name=display_name,
             invite=invite_now,
             room_type=_SOCIAL_GROUP_ROOM_TYPE,
@@ -7208,7 +7227,7 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         request, owner=owner, community_id=community_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
-    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_room_id, invite_later, creator)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
@@ -7509,12 +7528,14 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         await _notice(request, room_id, f"{domains.handle(group_id, at=False)} is already taken.")
         return
 
-    bot_mxid = _bot_mxid(config)
     # A person a domain bot invites (bridge.inviting) is invited once the room exists.
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [sender])
+    # The room is the domain bot's when sender's identities live on a domain
+    # with one (bridge.domain_bots), else the primary bot's.
+    creator = bot_for_user(config, sender)
+    invite_now, invite_later = await creation_invites(request.app, creator, [sender])
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+        new_room_id = await _create_room_as(
+            synapse, creator,
             name=display_name,
             invite=invite_now,
             # The MSC4501 group room type, as a community's room has (see
@@ -7535,7 +7556,7 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         request, owner=owner, group_id=group_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
-    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_room_id, invite_later, creator)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
     message = (
@@ -10846,10 +10867,13 @@ async def _replace_profile_room(
     )
 
     # People a domain bot invites (bridge.inviting) are invited once the room exists.
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [owner, *extra_invitees])
+    # The room is the domain bot's when owner's identities live on a domain
+    # with one (bridge.domain_bots), else the primary bot's.
+    creator = bot_for_user(config, owner)
+    invite_now, invite_later = await creation_invites(request.app, creator, [owner, *extra_invitees])
     try:
-        new_room_id = await synapse.create_room(
-            as_user_id=bot_mxid,
+        new_room_id = await _create_room_as(
+            synapse, creator,
             name=display_name,
             # No placeholder topic -- carry the existing bio over verbatim
             # instead (see maybe_handle_topic_change), same reasoning as
@@ -10877,7 +10901,7 @@ async def _replace_profile_room(
     await repository.register_local_actor(
         dataclasses.replace(actor_record, room_id=new_room_id, display_name=display_name, icon_url=icon_url)
     )
-    await invite_after_creation(request.app, new_room_id, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_room_id, invite_later, creator)
 
     base = config.bridge.public_base_url
     await _send_bridge_info(

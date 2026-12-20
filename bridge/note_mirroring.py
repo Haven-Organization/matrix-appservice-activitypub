@@ -1393,7 +1393,8 @@ async def send_bridge_info(
     (the ``m.bridge`` lookup is present in its source but commented out),
     so relying on ``m.bridge`` alone leaves the tab empty in that client."""
     config = request.app.state.config
-    bot_mxid = _bot_mxid(config)
+    # A domain bot's own room names that bot (bridge.domain_bots).
+    bot_mxid = request.app.state.synapse.bot_of_room(room_id) or _bot_mxid(config)
     # The channel is only its ID: a name or avatar here would go stale,
     # and keeping it current costs state events on every profile edit.
     channel: dict = {"id": actor_id}
