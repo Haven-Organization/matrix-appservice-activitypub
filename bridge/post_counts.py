@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -369,6 +370,106 @@ def _worth_storing(counts: dict[str, Any]) -> bool:
     return any(counts.get(k) for k in _NUMBER_FIELDS) or bool(counts.get("reactions"))
 
 
+
+# The room's list of whose counts events to count (Haven reads only those):
+# room state, so only someone allowed to change it can add a sender, and
+# where this bridge's bot can, it locks the event to power level 100.
+SENDERS_EVENT_TYPE = "software.haven.post_counts.senders"
+_SENDERS_LEVEL = 100
+# Rooms whose list had the bot when last checked, and when. Another bridge
+# writing the list at the same moment can drop it again, so it's checked
+# anew after a while.
+_LISTED: dict[str, float] = {}
+_LISTED_TTL = 3600
+
+
+async def ensure_listed(homeserver: Any, room_id: str, bot: str, ghost_prefix: str) -> bool:
+    """Make sure ``room_id``'s senders list names ``bot``, leaving any
+    other bridge's entry in it. True if it does. Where the bot can't change
+    the room's state, its creator does if that's one of this bridge's
+    ghosts (a ghost's own profile room)."""
+    now = time.monotonic()
+    if now - _LISTED.get(room_id, -_LISTED_TTL) < _LISTED_TTL:
+        return True
+    try:
+        listed = await _list_bot(homeserver, room_id, bot, ghost_prefix)
+    except SynapseError:
+        logger.info("Could not list %s as a counts sender in %s", bot, room_id, exc_info=True)
+        return False
+    if len(_LISTED) > 50000:
+        _LISTED.clear()
+    _LISTED[room_id] = now
+    return listed
+
+
+async def _list_bot(homeserver: Any, room_id: str, bot: str, ghost_prefix: str) -> bool:
+    state = await homeserver.get_full_room_state(room_id, as_user_id=bot)
+    current = _state_content(state, SENDERS_EVENT_TYPE)
+    levels = _state_content(state, "m.room.power_levels")
+    events = levels.get("events") if isinstance(levels.get("events"), dict) else {}
+    senders = [s for s in current.get("senders") or [] if isinstance(s, str) and s]
+    locked = events.get(SENDERS_EVENT_TYPE) == _SENDERS_LEVEL
+    if bot in senders and locked:
+        return True
+    power, creators = _power(state, levels)
+    server = bot.partition(":")[2]
+    actors = [bot, *(c for c in creators if c.startswith(ghost_prefix) and c.endswith(f":{server}"))]
+    state_default = levels.get("state_default", 50)
+    if not locked:
+        needed = events.get("m.room.power_levels", state_default)
+        actor = next((a for a in actors if power(a) >= max(_level(needed), _SENDERS_LEVEL)), None)
+        if actor:
+            content = {**levels, "events": {**events, SENDERS_EVENT_TYPE: _SENDERS_LEVEL}}
+            await homeserver.send_state_event(room_id, "m.room.power_levels", "", content, as_user_id=actor)
+            events = content["events"]
+    if bot in senders:
+        return True
+    needed = _level(events.get(SENDERS_EVENT_TYPE, state_default))
+    actor = next((a for a in actors if power(a) >= needed), None)
+    if actor is None:
+        return False
+    await homeserver.send_state_event(
+        room_id, SENDERS_EVENT_TYPE, "", {**current, "senders": [*senders, bot]}, as_user_id=actor
+    )
+    return True
+
+
+# Room versions whose creators hold no special power; from version 12 on,
+# the creators outrank everyone and aren't in the power levels' users.
+_PLAIN_CREATOR_VERSIONS = frozenset(str(v) for v in range(1, 12))
+
+
+def _state_content(state: list[dict], event_type: str) -> dict:
+    for event in state:
+        if event.get("type") == event_type and event.get("state_key") == "":
+            content = event.get("content")
+            return content if isinstance(content, dict) else {}
+    return {}
+
+
+def _level(value: Any) -> int | float:
+    return value if isinstance(value, int) and not isinstance(value, bool) else math.inf
+
+
+def _power(state: list[dict], levels: dict) -> tuple[Any, list[str]]:
+    """A user's power level in the room, and the room's creators."""
+    create = next((e for e in state if e.get("type") == "m.room.create" and e.get("state_key") == ""), {})
+    content = create.get("content") if isinstance(create.get("content"), dict) else {}
+    extra = content.get("additional_creators") if isinstance(content.get("additional_creators"), list) else []
+    creators = [c for c in [create.get("sender"), *extra] if isinstance(c, str) and c]
+    supreme = set() if str(content.get("room_version") or "1") in _PLAIN_CREATOR_VERSIONS else set(creators)
+    users = levels.get("users") if isinstance(levels.get("users"), dict) else {}
+    default = levels.get("users_default", 0)
+
+    def power(user: str) -> int | float:
+        if user in supreme:
+            return math.inf
+        value = users.get(user, default)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    return power, creators
+
+
 async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, interaction: bool) -> None:
     from bridge.note_mirroring import _bot_mxid
 
@@ -403,6 +504,7 @@ async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, int
         "fetched_at": int(time.time() * 1000),
         "m.relates_to": {"rel_type": "m.reference", "event_id": target.event_id},
     }
+    await ensure_listed(synapse, target.room_id, bot, f"@{config.appservice.user_prefix}")
     try:
         await synapse.send_message_event(target.room_id, content, event_type=COUNTS_EVENT_TYPE, as_user_id=bot)
     except SynapseError:
