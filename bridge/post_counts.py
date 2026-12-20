@@ -120,15 +120,27 @@ async def _custom_emoji_mxc(request: Request, name: str, url: Any) -> str | None
 
 async def _reaction_list(request: Request, found: list[tuple[str, int, Any]]) -> list[dict[str, Any]]:
     """``found``: (key, count, image url or None). Custom emoji keys are
-    kept as ``:name:``."""
-    reactions = []
-    for key, count, url in sorted(found, key=lambda r: -r[1])[:_MAX_REACTIONS]:
+    kept as ``:name:``, without the ``@host`` Pleroma and Akkoma give one
+    from another server, so a local user's reaction nets against it.
+    Entries that end up with the same key are merged."""
+    merged: dict[str, list[Any]] = {}
+    for key, count, url in found:
         if not key or count <= 0:
             continue
+        if url:
+            key = key.strip(":").partition("@")[0]
+            if not key:
+                continue
+        entry = merged.setdefault(key, [key, 0, None, 0])
+        entry[1] += count
+        if url and count > entry[3]:
+            entry[2], entry[3] = url, count
+    reactions = []
+    for key, count, url, _ in sorted(merged.values(), key=lambda r: -r[1])[:_MAX_REACTIONS]:
         entry: dict[str, Any] = {"key": key, "count": count}
         if url:
-            entry["key"] = f":{key.strip(':')}:"
-            mxc = await _custom_emoji_mxc(request, key.strip(":"), url)
+            entry["key"] = f":{key}:"
+            mxc = await _custom_emoji_mxc(request, key, url)
             if mxc:
                 entry["mxc"] = mxc
         reactions.append(entry)
