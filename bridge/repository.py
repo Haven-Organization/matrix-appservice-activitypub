@@ -157,9 +157,9 @@ class GroupRecord:
     collection concept, so there's no ``moderator_actor_ids`` equivalent --
     ``owner_username`` here is bookkeeping (the creator) only, since (like
     a community, unlike a channel) any room member with a linked profile
-    can post, not just the owner. Unlike ``LemmyCommunityRecord``'s
-    room, a Group's room gets no MSC4501 ``room_type`` at all -- see
-    ``bridge.group_bridge``'s own module docstring."""
+    can post, not just the owner. Its room gets the MSC4501 group room
+    type, like a ``LemmyCommunityRecord``'s (see ``bridge.group_bridge``'s
+    own module docstring)."""
 
     username: str
     owner_username: str
