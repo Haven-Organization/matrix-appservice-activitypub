@@ -58,6 +58,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
 - [Groups](#groups)
   - [`;create group`](#create-group-id-as-numberid-display-name)
   - [`;link group`](#link-group-id)
+  - [`;members`](#members--members-addremove-aliceexamplesocial)
 - [Admin](#admin)
   - [`;allow`](#allow-mxidhomeserverroom-value-fullshadowmatrix-only)
   - [`;disallow`](#disallow-mxidhomeserverroom-value)
@@ -507,7 +508,7 @@ Following/mirroring a remote Lemmy community (`bridge.lemmy_communities_enabled`
 
 **Syntax:** `;create community <id> [as <number|id>] [display name]`. `<id>` becomes the community's fediverse username (`id@bridge-domain`); everything after it, if given, becomes its display name (defaults to `<id>` itself).
 
-**What it does:** Mints a real, federating Lemmy-compatible community: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself (unlike mirroring, this bridge is the authoritative home instance). Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- a community has no single all-powerful owner, matching real Lemmy's own model), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels (all ultimately served at `/actor/{username}`), so an `<id>` already taken by any of them is rejected.
+**What it does:** Mints a real, federating Lemmy-compatible community: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself (unlike mirroring, this bridge is the authoritative home instance). Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- a community has no single all-powerful owner, matching real Lemmy's own model), and adds it to your personal Fediverse space. Only trusted members post at first, see [`;members`](#members--members-addremove-aliceexamplesocial). Shares the same global actor-username namespace as profiles/channels (all ultimately served at `/actor/{username}`), so an `<id>` already taken by any of them is rejected.
 
 **Who can run it:** Any local user with a linked profile.
 
@@ -535,11 +536,11 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Syntax:** `;create group <id> [as <number|id>] [display name]`. Same grammar as [`;create community`](#create-community-id-as-numberid-display-name).
 
-**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50 -- any member can post, not just the owner, same "no single all-powerful owner" model as a Lemmy community), and adds it to your personal Fediverse space. Shares the same global actor-username namespace as profiles/channels/communities. Like `;create community`, the room gets the MSC4501 group room type (`org.matrix.msc4501.social.group`).
+**What it does:** Mints a real, federating FEP-1b12 Group: a `Group`-typed ActivityPub actor with its own keypair, hosted by this bridge itself. Creates a brand-new Matrix room (bot as creator/admin), invites you and makes one of your Profiles its first moderator (power level 50, same "no single all-powerful owner" model as a Lemmy community), and adds it to your personal Fediverse space. Only trusted members post at first, see [`;members`](#members--members-addremove-aliceexamplesocial). Shares the same global actor-username namespace as profiles/channels/communities. Like `;create community`, the room gets the MSC4501 group room type (`org.matrix.msc4501.social.group`).
 
 **Who can run it:** Any local user with a linked profile.
 
-**Notes:** To post, just send an ordinary message -- no title line, no blank-line convention. A reply to an existing message threads as a reply over ActivityPub too; an ordinary message is a flat, independent one. Fediverse users post to the Group by mentioning it (or replying to one of its messages). If you own more than one identity, say which one moderates it with `as <number|id>`, same as `;create community`.
+**Notes:** To post, just send an ordinary message -- no title line, no blank-line convention. A reply to an existing message threads as a reply over ActivityPub too; an ordinary message is a flat, independent one. Fediverse users post to the Group by mentioning it (or replying to one of its messages), once they may post there (see [`;members`](#members--members-addremove-aliceexamplesocial)). If you own more than one identity, say which one moderates it with `as <number|id>`, same as `;create community`.
 
 ---
 
@@ -552,6 +553,18 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 **Who can run it:** Any local user with a linked profile who controls the target room.
 
 **Notes:** A lasting change to what the room IS, same category as [`;link profile`](#link-profile)/[`;link community`](#link-community-id) -- not reversible by an `;unlink` command (none exists for Groups yet).
+
+---
+
+### `;members` / `;members add|remove @alice@example.social`
+
+**Syntax:** Run inside the room of a group or community this bridge hosts. `;members` lists who may post to it; `;members add <who>` lets someone post; `;members remove <who>` stops them. `<who>` is a Fediverse handle (`@alice@example.social`), a mention of a Fediverse account already in the room, or a Matrix ID. Links aren't accepted.
+
+**What it does:** Uses the same posting level Haven uses for a group's timeline (`software.haven.social.root_post` in the room's power levels). Adding a Fediverse account brings its ghost into the room at that level, and adding a Matrix user sets them to it (and invites them if they aren't in the room). Removing someone sets them back to the room's default level; their ghost and what they already posted stay. Changing someone's level from Haven or any Matrix client does the same thing, since the room's power levels are the list.
+
+**Who can run it:** Anyone in the room can list; changing who may post takes the level needed to change the room's power levels, or a bridge admin.
+
+**Notes:** A new post from a Fediverse account that mentions the group or community is only taken in and boosted when the account may post; otherwise it only comes in the ways any post would (for example, someone here follows them). Replies to posts already in the room still come in. Rooms made by `;create group` and `;create community` start with only trusted members posting (Haven's "Trusted": members at 1, posting at 10). A room without a posting choice lets every member and any account that mentions it post, and its first `;members add` makes the choice. On the Matrix side, what a member below the level sends, or sends from Haven's chat, is chat and never federates.
 
 ---
 

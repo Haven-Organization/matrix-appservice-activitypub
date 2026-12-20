@@ -1798,8 +1798,11 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
     in this bridge already goes through. Either way, since we're the
     authoritative home for this content, we re-``Announce`` it to our own
     followers afterward -- the one thing nothing else in this bridge needs
-    to do, see this module's own module-level docstring."""
+    to do, see this module's own module-level docstring. A new post (not a
+    comment) is taken only from a member who may post there
+    (``bridge.social_posting``)."""
     from bridge.inbox_dispatch import _resolve_object
+    from bridge.social_posting import actor_may_post
 
     repository = request.app.state.repository
     obj = await _resolve_object(request, activity.object)
@@ -1818,6 +1821,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
         author_actor_id = obj.get("attributedTo")
         if not isinstance(author_actor_id, str):
             return True
+        if not await actor_may_post(request, community.room_id, author_actor_id):
+            return False  # not a member who may post (";members add", bridge.social_posting)
         federated = await import_lemmy_page(
             request, page=obj, author_actor_id=author_actor_id,
             community_room=_as_community_room(community, base=base),
@@ -1842,6 +1847,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
             author_actor_id = obj.get("attributedTo")
             if not isinstance(author_actor_id, str):
                 return True
+            if not await actor_may_post(request, community.room_id, author_actor_id):
+                return False  # not a member who may post (";members add", bridge.social_posting)
             title, body = title_and_body(obj)
             federated = await import_lemmy_page(
                 request, page={**obj, "name": title, "content": body}, author_actor_id=author_actor_id,

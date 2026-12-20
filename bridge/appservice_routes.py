@@ -180,9 +180,14 @@ async def _dispatch_outbound_send(request: Request, event: dict) -> None:
     decides whether ``event`` is even relevant to it (room type, sender,
     ...), so replaying the whole chain against an arbitrary historical
     event is always safe: at most one of them will actually do anything.
-    Nothing a matrix-only sender sends goes out (see ``_is_matrix_only_sender``)."""
+    Nothing a matrix-only sender sends goes out (see ``_is_matrix_only_sender``),
+    nor chat in a hosted Group's or community's room (``bridge.social_posting``)."""
     if await _is_matrix_only_sender(request, event):
         return
+    from bridge.social_posting import is_chat_in_hosted_room
+
+    if await is_chat_in_hosted_room(request, event):
+        return  # chat in a hosted Group's or community's room (bridge.social_posting)
     handled_as_edit = await maybe_federate_edit(request, event)
     if not handled_as_edit:
         handled_as_chat = await maybe_federate_chat_message(request, event)

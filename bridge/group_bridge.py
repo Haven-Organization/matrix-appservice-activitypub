@@ -879,7 +879,9 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
     our own followers afterward.
 
     "Addressed" also means just mentioned, or a reply to a post in the
-    Group's room: Pleroma and Mastodon send no ``audience``."""
+    Group's room: Pleroma and Mastodon send no ``audience``. A new post
+    (not a reply in the room) is taken only from a member who may post
+    there (``bridge.social_posting``)."""
     from bridge.inbox_dispatch import _resolve_object
 
     repository = request.app.state.repository
@@ -910,6 +912,12 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
 
         federated = await _mirror_note_as_reply(request, obj, parent, author_actor_id)
     else:
+        from bridge.social_posting import actor_may_post
+
+        if not await actor_may_post(request, group.room_id, author_actor_id):
+            # Not a member who may post (";members add"): the Group doesn't
+            # take it, and it comes in only the ways any post would.
+            return False
         federated = await _import_unthreaded_group_note(
             request, note=obj, author_actor_id=author_actor_id, room_id=group.room_id,
         )

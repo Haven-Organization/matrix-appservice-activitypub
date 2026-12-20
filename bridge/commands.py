@@ -253,6 +253,7 @@ from bridge.crypto import generate_keypair
 from bridge.domain_bots import bot_for_user, is_own_bot, own_bots
 from bridge.invite_levels import creation_power_override
 from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
+from bridge.social_posting import start_trusted_posting
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
     extract_outbound_emoji_tags,
@@ -428,7 +429,7 @@ _COMMAND_PREFIX = ";"
 _COMMAND_KEYWORDS = (
     r"unlink|unfollow|following|import|follow|link|delete|create|replace|rejoin|banner|"
     r"dm|chat|boost|repost|set|unblock|block|unmute|mute|backfill|widget|leave|help|"
-    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters|sync|keys"
+    r"disallow|allowed|allow|refresh|joinguild|leaveguild|unpublish|publish|edit|id|posters|members|sync|keys"
 )
 
 
@@ -1017,6 +1018,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await _handle_sync_profile(request, sender=sender, room_id=room_id, argument=argument[len("profile"):].strip())
         elif subcommand == "posters":
             await _handle_posters(request, sender=sender, room_id=room_id, argument=argument)
+        elif subcommand == "members":
+            await _handle_members(request, sender=sender, room_id=room_id, argument=argument, content=content)
         elif subcommand == "dm":
             await _handle_dm(request, sender=sender, room_id=room_id, handle=argument, content=content)
         elif subcommand == "chat":
@@ -1313,6 +1316,12 @@ def _help_sections(
                     f"{_COMMAND_PREFIX}sync profile [on|off]",
                     "Run inside a Profile Room: show, or (its owner or a bridge admin) turn on or off, whether "
                     "its name, avatar and banner follow the owner's global Matrix profile.",
+                ),
+                (
+                    f"{_COMMAND_PREFIX}members [add|remove @alice@example.social]",
+                    "Run inside the room of a group or community you made: list who may post to it, or (its "
+                    "admins) let a Fediverse account or Matrix user post to it, or stop them. Only members' "
+                    "new posts that mention it are taken in and boosted.",
                 ),
                 (
                     f"{_COMMAND_PREFIX}posters [add|remove @user:example.org]",
@@ -3673,6 +3682,164 @@ async def _handle_posters(request: Request, *, sender: str, room_id: str, argume
         f"{mxid} can now post as {identity} from this room: their posts, replies, polls and reactions "
         f"here go out as {identity}, never as themselves.{invited}",
     )
+
+
+_MEMBERS_USAGE = (
+    f"Usage: {_COMMAND_PREFIX}members (list who may post here) | "
+    f"{_COMMAND_PREFIX}members add @alice@example.social | {_COMMAND_PREFIX}members remove @alice@example.social "
+    "(a Fediverse handle, a mention of one already here, or a Matrix ID)"
+)
+
+
+async def _handle_members(request: Request, *, sender: str, room_id: str, argument: str, content: dict) -> None:
+    """List, add or remove who may post in the room of a Group or community
+    this bridge hosts (see ``bridge.social_posting``). Anyone in the room
+    may list them; changing them takes the level needed to change the
+    room's power levels, or a bridge admin. Adding a Fediverse account
+    brings its ghost in at the posting level; adding a Matrix user invites
+    them if they aren't in the room. Removing someone only lowers them to
+    the default level: their ghost stays, as do their posts."""
+    from bridge.note_mirroring import resolve_and_invite_ghost
+    from bridge.social_posting import required_level, room_levels, user_level, with_member
+
+    config = request.app.state.config
+    repository = request.app.state.repository
+    synapse = request.app.state.synapse
+    group = await repository.get_group_by_room_id(room_id) if room_id else None
+    community = None if group is not None or not room_id else await repository.get_lemmy_community_by_room_id(room_id)
+    hosted = group or community
+    if hosted is None:
+        await _notice(
+            request, room_id,
+            f'Run "{_COMMAND_PREFIX}members" inside the room of a group or community made with '
+            f'"{_COMMAND_PREFIX}create group" or "{_COMMAND_PREFIX}create community".',
+        )
+        return
+    name = domains.handle(hosted.username)
+    bot_mxid = _bot_mxid(config)
+    levels = await room_levels(synapse, room_id, bot_mxid)
+
+    parts = argument.strip().split(None, 1)
+    action = parts[0].lower() if parts else "list"
+    if action == "list" and len(parts) <= 1:
+        required = required_level(levels)
+        if required is None:
+            await _notice(
+                request, room_id,
+                f"Everyone in this room can post to {name}, and so can any Fediverse account that mentions it. "
+                f'"{_COMMAND_PREFIX}members add" makes it members only.',
+            )
+            return
+        lines = []
+        for mxid, level in sorted((levels.get("users") or {}).items()):
+            if not isinstance(level, int) or level < required or is_own_bot(mxid, config):
+                continue
+            ghost = await repository.get_ghost_profile_by_mxid(mxid)
+            lines.append(f"- {ghost.handle or ghost.actor_id}" if ghost is not None else f"- {mxid}")
+        if not lines:
+            await _notice(request, room_id, f'Nobody may post to {name} yet. Add someone with "{_COMMAND_PREFIX}members add".')
+            return
+        await _notice(request, room_id, "\n".join([f"May post to {name}:", *lines]))
+        return
+    if action not in ("add", "remove") or len(parts) != 2:
+        await _notice(request, room_id, _MEMBERS_USAGE)
+        return
+
+    events = levels.get("events") or {}
+    needed = events.get("m.room.power_levels", levels.get("state_default", 50))
+    if user_level(levels, sender) < (needed if isinstance(needed, int) else 50) and not await _is_matrix_admin(request, sender):
+        await _notice(request, room_id, f"Only this room's admins or a bridge admin can change who posts to {name}.")
+        return
+
+    target = parts[1].strip()
+    allow = action == "add"
+    member: str | None = None
+    label = target
+    actor_id: str | None = None
+    tagged = await _resolve_tagged_ghost(request, content)
+    if tagged is not None:
+        actor_id, label = tagged.actor_id, tagged.handle or tagged.actor_id
+    elif target.startswith(("http://", "https://")):
+        await _notice(request, room_id, f"Give a handle such as @alice@example.social, not a link. {_MEMBERS_USAGE}")
+        return
+    elif _MXID_RE.match(target):
+        ghost = await repository.get_ghost_profile_by_mxid(target)
+        if ghost is not None:
+            actor_id, label = ghost.actor_id, ghost.handle or ghost.actor_id
+        elif is_own_bot(target, config) or is_foreign_bridge_user(target, config):
+            await _notice(request, room_id, f"{target} is a bridge account, not someone who posts.")
+            return
+        else:
+            member = target
+    else:
+        try:
+            actor_id = await resolve_remote_actor_id(request.app.state.http_client, target)
+        except WebfingerNotFoundError:
+            await _notice(request, room_id, f"Couldn't find {target}: check the handle and try again.")
+            return
+        except WebfingerUnreachableError:
+            await _notice(request, room_id, f"Couldn't reach {target}'s server right now: try again in a bit.")
+            return
+        except WebfingerError:
+            await _notice(request, room_id, _MEMBERS_USAGE)
+            return
+        local_username = username_from_actor_url(config.bridge.public_base_url, actor_id)
+        if local_username is not None:
+            local = await repository.get_local_actor(local_username)
+            if local is None or not local.matrix_user_id:
+                await _notice(request, room_id, f"{target} isn't an active profile on this bridge.")
+                return
+            actor_id, member = None, local.matrix_user_id
+
+    if actor_id is not None:
+        if allow:
+            resolved = await resolve_and_invite_ghost(request, actor_id, room_id)
+            if resolved is None:
+                await _notice(request, room_id, f"Couldn't bring {label} into this room.")
+                return
+            member = resolved[0]
+        else:
+            ghost = await repository.get_ghost_profile(actor_id)
+            member = ghost.mxid if ghost is not None else None
+            if not member:
+                await _notice(request, room_id, f"{label} isn't a member of {name}.")
+                return
+
+    assert member is not None
+    changed = with_member(levels, member, allow)
+    if changed == levels:
+        await _notice(
+            request, room_id,
+            f"{label} can already post to {name}." if allow else f"{label} isn't a member of {name}.",
+        )
+        return
+    try:
+        await synapse.send_state_event(room_id, "m.room.power_levels", "", changed, as_user_id=bot_mxid)
+    except SynapseError as exc:
+        logger.warning("Could not change who posts in %s: %s", room_id, exc)
+        await _notice(request, room_id, f"Couldn't change who may post to {name}.")
+        return
+    if allow and actor_id is None:
+        try:
+            membership = (await synapse.get_room_state(room_id, "m.room.member", member, as_user_id=bot_mxid)).get("membership")
+        except SynapseError:
+            membership = None
+        if membership not in ("join", "invite"):
+            try:
+                await invite_into_bridge_room(request.app, room_id, member, bot_mxid)
+            except SynapseError:
+                logger.warning("Could not invite %s to %s", member, room_id, exc_info=True)
+    if allow:
+        await _notice(
+            request, room_id,
+            f"{label} can now post to {name}: their new posts that mention it are boosted to its followers.",
+        )
+    else:
+        await _notice(
+            request, room_id,
+            f"{label} can no longer post to {name}. What they already posted stays, and replies to posts "
+            "here still come in.",
+        )
 
 
 def _forced_encryption_notice(kind_label: str) -> str:
@@ -7227,6 +7394,7 @@ async def _handle_create_community(request: Request, *, sender: str, room_id: st
         request, owner=owner, community_id=community_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
+    await start_trusted_posting(request, new_room_id)
     await invite_after_creation(request.app, new_room_id, invite_later, creator)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
@@ -7556,6 +7724,7 @@ async def _handle_create_group(request: Request, *, sender: str, room_id: str, a
         request, owner=owner, group_id=group_id, room_id=new_room_id,
         display_name=display_name, summary="", icon_mxc=None, banner_mxc=None,
     )
+    await start_trusted_posting(request, new_room_id)
     await invite_after_creation(request.app, new_room_id, invite_later, creator)
     await add_room_to_space(request, matrix_user_id=sender, child_room_id=new_room_id)
 
