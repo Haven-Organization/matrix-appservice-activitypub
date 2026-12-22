@@ -3181,7 +3181,7 @@ async def _resolve_owned_identity(
         if owner is not None and owner.matrix_user_id == sender:
             return channel.username, "channel"
 
-    if identities and await repository.get_bot_dm_room_owner(room_id) == sender:
+    if identities and sender in await repository.get_bot_dm_room_owners(room_id):
         active = await repository.get_active_local_actor(sender)
         if active is not None:
             return active.username, "profile"
@@ -10636,9 +10636,12 @@ async def _classify_replace_room_target(request: Request, *, room_id: str, sende
             raise _ReplaceRoomTargetError("Only this chat's owner (or a Matrix server admin) can replace this room.")
         return "this Chat room"
 
-    notification_owner = await repository.get_bot_dm_room_owner(room_id)
-    if notification_owner is not None:
-        if notification_owner != sender and not await _is_matrix_admin(request, sender):
+    notification_owners = await repository.get_bot_dm_room_owners(room_id)
+    if notification_owners:
+        if len(notification_owners) > 1:
+            # A replacement would be one person's: the others would be left behind.
+            raise _ReplaceRoomTargetError("This Notifications room is shared by several people, so it can't be replaced.")
+        if notification_owners[0] != sender and not await _is_matrix_admin(request, sender):
             raise _ReplaceRoomTargetError(
                 "Only this room's owner (or a Matrix server admin) can replace this Notifications room."
             )

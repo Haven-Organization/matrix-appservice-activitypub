@@ -423,7 +423,7 @@ async def _room_details(request: Request, matrix_user_id: str, room_id: str) -> 
     remote_room = await repository.get_remote_actor_room_by_room_id(room_id)
     dm_actor_id = await repository.get_ghost_dm_room_actor_id(room_id)
     chat_actor_id = await repository.get_ghost_chat_room_actor_id(room_id)
-    notification_owner = await repository.get_bot_dm_room_owner(room_id)
+    notification_owners = await repository.get_bot_dm_room_owners(room_id)
 
     if profile_owner is not None:
         is_owner = profile_owner == matrix_user_id
@@ -463,8 +463,8 @@ async def _room_details(request: Request, matrix_user_id: str, room_id: str) -> 
         room = {"kind": "dm", "actor_id": dm_actor_id}
     elif chat_actor_id is not None:
         room = {"kind": "chat", "actor_id": chat_actor_id}
-    elif notification_owner is not None:
-        room = {"kind": "notifications", "is_owner": notification_owner == matrix_user_id}
+    elif notification_owners:
+        room = {"kind": "notifications", "is_owner": matrix_user_id in notification_owners}
     return room
 
 

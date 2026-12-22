@@ -1550,6 +1550,12 @@ class ActorRepository(Protocol):
         is and check they're the one running the command (or an admin)."""
         ...
 
+    async def get_bot_dm_room_owners(self, room_id: str) -> list[str]:
+        """Every ``matrix_user_id`` whose notifications room ``room_id`` is:
+        one room may be shared by several users (the same person's accounts,
+        say). Empty if it is nobody's."""
+        ...
+
     async def get_ghost_dm_room(self, actor_id: str, matrix_user_id: str) -> str | None:
         """The room ID of the 1:1 direct-message room between the ghost for
         ``actor_id`` and ``matrix_user_id`` (see
@@ -2502,6 +2508,9 @@ class InMemoryActorRepository:
             if dm_room_id == room_id:
                 return matrix_user_id
         return None
+
+    async def get_bot_dm_room_owners(self, room_id: str) -> list[str]:
+        return sorted(user for user, dm_room_id in self._bot_dm_rooms.items() if dm_room_id == room_id)
 
     async def get_ghost_dm_room(self, actor_id: str, matrix_user_id: str) -> str | None:
         return self._ghost_dm_rooms.get((actor_id, matrix_user_id))

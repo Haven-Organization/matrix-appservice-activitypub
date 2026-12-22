@@ -2968,6 +2968,15 @@ class SqliteActorRepository:
     async def get_bot_dm_room_owner(self, room_id: str) -> str | None:
         return await self._run(self._get_bot_dm_room_owner, room_id)
 
+    def _get_bot_dm_room_owners(self, room_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT matrix_user_id FROM bot_dm_rooms WHERE room_id = ? ORDER BY matrix_user_id", (room_id,)
+        ).fetchall()
+        return [row["matrix_user_id"] for row in rows]
+
+    async def get_bot_dm_room_owners(self, room_id: str) -> list[str]:
+        return await self._run(self._get_bot_dm_room_owners, room_id)
+
     # -- ghost DM rooms -------------------------------------------------------
 
     def _get_ghost_dm_room(self, actor_id: str, matrix_user_id: str) -> str | None:

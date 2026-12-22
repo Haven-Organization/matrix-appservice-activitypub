@@ -2221,6 +2221,12 @@ class PostgresActorRepository:
         row = await self._pool.fetchrow("SELECT matrix_user_id FROM bot_dm_rooms WHERE room_id = $1", room_id)
         return row["matrix_user_id"] if row else None
 
+    async def get_bot_dm_room_owners(self, room_id: str) -> list[str]:
+        rows = await self._pool.fetch(
+            "SELECT matrix_user_id FROM bot_dm_rooms WHERE room_id = $1 ORDER BY matrix_user_id", room_id
+        )
+        return [row["matrix_user_id"] for row in rows]
+
     # -- ghost DM rooms -------------------------------------------------------
 
     async def get_ghost_dm_room(self, actor_id: str, matrix_user_id: str) -> str | None:

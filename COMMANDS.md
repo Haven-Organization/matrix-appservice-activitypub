@@ -700,6 +700,7 @@ Confirmed live 2026-08-27 (issue #6): a user who didn't realize `;link profile` 
 - Your own linked Profile Room: you, or a Matrix server admin.
 - Someone else's Remote User Room: admin only.
 - A DM/Chat/Notifications room: that room's owner, or an admin.
+- A Notifications room shared by several people (one person's accounts on two homeservers, say, each pointed at the same room by a server admin): never, since the others would be left behind.
 
 **Notes:** Anyone not automatically re-invited is left in the retired room, which stays around, just tombstoned. Nobody's forced out of it. Refuses outright, with no warning shown at all, if the room turns out to be ambiguously registered as more than one kind at once -- that means something's already wrong (a bug, not a normal state), and this command isn't the way to fix it; contact a Matrix server admin instead.
 

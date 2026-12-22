@@ -660,7 +660,7 @@ async def maybe_handle_join(request: Request, event: dict) -> bool:
     channel_room = await repository.get_channel_room_by_room_id(room_id)
     community_room = await repository.get_lemmy_community_room_by_room_id(room_id)
     group_room = await repository.get_group_room_by_room_id(room_id)
-    is_notification_room = await repository.get_bot_dm_room_owner(room_id) == joined_user
+    is_notification_room = joined_user in await repository.get_bot_dm_room_owners(room_id)
     # A guild's own Space -- distinct from a Channel room (below), which
     # already resolves its guild via channel_room.guild_actor_id. Neither
     # kind was in this gate at all before the guild-invite-code auto-join
