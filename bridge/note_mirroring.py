@@ -75,7 +75,7 @@ from bridge.post_counts import refresh_counts
 from bridge.repository import ActorRecord, ActorRepository, FederatedEvent, GhostProfile, RemoteActorRoom
 from bridge.synapse_client import SynapseError
 from bridge.video_thumbnails import cached_source_thumbnail, remember_source_thumbnail, video_info_fields
-from bridge.domain_bots import is_own_bot
+from bridge.domain_bots import bot_for_user, is_own_bot
 from bridge.invite_levels import creation_power_override
 from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
 
@@ -2365,6 +2365,9 @@ async def ensure_ghost_dm_room(
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
 
+    # The bot of the user's own domain when it has one (bridge.domain_bots);
+    # the ghost still makes the room.
+    room_bot = bot_for_user(config, matrix_user_id)
     dm_room_id = await repository.get_ghost_dm_room(actor_id, matrix_user_id)
     if dm_room_id is None:
         if respect_silence and await _recipient_silenced(request, matrix_user_id, actor_id):
@@ -2373,7 +2376,7 @@ async def ensure_ghost_dm_room(
             dm_room_id = await synapse.create_room(
                 as_user_id=mxid,
                 name=f"{display_name} (DM)",
-                invite=[matrix_user_id, bot_mxid],
+                invite=[matrix_user_id, room_bot],
                 is_direct=True,
                 avatar_mxc=avatar_mxc,
                 preset="trusted_private_chat",
@@ -2388,12 +2391,14 @@ async def ensure_ghost_dm_room(
                 # regardless of room version -- see SynapseClient.create_room's
                 # own additional_creators docstring for how it handles pre-v12
                 # vs v12+ differently under the hood.
-                additional_creators=[bot_mxid],
+                additional_creators=[room_bot],
                 room_type=SOCIAL_PROFILE_ROOM_TYPE,
             )
         except SynapseError:
             logger.warning("Could not create DM room for %s with %s", actor_id, matrix_user_id, exc_info=True)
             return None
+        if room_bot != bot_mxid:
+            synapse.note_bot_room(dm_room_id, room_bot)
         if await warn_if_encrypted(request, dm_room_id, bot_mxid):
             # Never registered as "the" DM room for this pair -- it's
             # unusable, and leaving it registered would make every future
@@ -2606,6 +2611,7 @@ async def ensure_ghost_chat_room(
     config = request.app.state.config
     bot_mxid = _bot_mxid(config)
 
+    room_bot = bot_for_user(config, matrix_user_id)  # as in the DM room
     chat_room_id = await repository.get_ghost_chat_room(actor_id, matrix_user_id)
     if chat_room_id is None:
         if respect_silence and await _recipient_silenced(request, matrix_user_id, actor_id):
@@ -2614,7 +2620,7 @@ async def ensure_ghost_chat_room(
             chat_room_id = await synapse.create_room(
                 as_user_id=mxid,
                 name=f"{display_name} (Chat)",
-                invite=[matrix_user_id, bot_mxid],
+                invite=[matrix_user_id, room_bot],
                 is_direct=True,
                 avatar_mxc=avatar_mxc,
                 preset="trusted_private_chat",
@@ -2622,11 +2628,13 @@ async def ensure_ghost_chat_room(
                 join_rule=KNOCK_JOIN_RULE,
                 # bot_mxid kept at the same level as the ghost creator -- see
                 # the identical reasoning in ensure_ghost_dm_room above.
-                additional_creators=[bot_mxid],
+                additional_creators=[room_bot],
             )
         except SynapseError:
             logger.warning("Could not create chat room for %s with %s", actor_id, matrix_user_id, exc_info=True)
             return None
+        if room_bot != bot_mxid:
+            synapse.note_bot_room(chat_room_id, room_bot)
         if await warn_if_encrypted(request, chat_room_id, bot_mxid):
             # See ensure_ghost_dm_room's identical reasoning: never
             # registered, so a retry isn't stuck pointing at a dead room.

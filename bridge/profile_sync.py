@@ -71,8 +71,12 @@ def _mxc(value: Any) -> str | None:
     return None
 
 
-def bot_of(app: Any) -> str:
-    return primary_bot(app.state.config)
+def bot_of(app: Any, room_id: str = "") -> str:
+    """The bot that acts in ``room_id``: a domain bot in its own rooms
+    (``bridge.domain_bots``), else the primary bot. Its power is what
+    counts there, since the homeserver client acts as it."""
+    found = app.state.synapse.bot_of_room(room_id) if room_id else None
+    return found or primary_bot(app.state.config)
 
 
 # The global profile
@@ -241,7 +245,7 @@ async def apply_fields(
     power for that event type."""
     synapse = app.state.synapse
     config = app.state.config
-    bot = bot_of(app)
+    bot = bot_of(app, room_id)
     result = ApplyResult()
     names = [n for n, v in wanted.items() if n in _STATE and not (n in ("display_name", "topic") and v is None)]
     if not names:
@@ -522,7 +526,7 @@ async def _send_grant(app: Any, room_id: str, joiner: str, owner: str) -> bool:
     """Raise ``joiner`` by the room's power levels as they are right now.
     True when a power levels event was sent."""
     synapse = app.state.synapse
-    bot = bot_of(app)
+    bot = bot_of(app, room_id)
     try:
         power = await room_power(synapse, room_id, bot)
     except SynapseError:
@@ -547,7 +551,7 @@ async def _grant_fallback(app: Any, room_id: str, joiner: str, owner: str) -> No
     """When the leader didn't raise ``joiner`` in time, do it."""
     await asyncio.sleep(SIBLING_GRANT_FALLBACK_SECONDS)
     try:
-        if joiner in await _joined(app.state.synapse, room_id, bot_of(app)):
+        if joiner in await _joined(app.state.synapse, room_id, bot_of(app, room_id)):
             await _send_grant(app, room_id, joiner, owner)
     except SynapseError:
         logger.info("Could not read the members of %s", room_id, exc_info=True)
@@ -591,7 +595,7 @@ async def maybe_grant_sibling_power(request: Any, event: dict) -> bool:
     if record is None:
         return False  # only rooms this bridge runs as a Profile Room
     synapse = app.state.synapse
-    bot = bot_of(app)
+    bot = bot_of(app, room_id)
     owner = record.matrix_user_id
     if await _inviter_of(synapse, event, bot) != owner:
         logger.info("Not raising %s in %s: its owner didn't invite it", sibling, room_id)
@@ -622,7 +626,7 @@ async def wait_for_sibling_grant(app: Any, room_id: str, fields: list[str]) -> b
     if not event_types:
         return True
     synapse = app.state.synapse
-    bot = bot_of(app)
+    bot = bot_of(app, room_id)
     try:
         power = await room_power(synapse, room_id, bot)
         state = await synapse.get_full_room_state(room_id, as_user_id=bot)

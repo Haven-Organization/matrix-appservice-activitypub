@@ -23,6 +23,7 @@ import logging
 
 from fastapi import Request
 
+from bridge.domain_bots import bot_for_user
 from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
 from bridge.synapse_client import SynapseError
 
@@ -60,7 +61,9 @@ async def ensure_user_space(request: Request, *, matrix_user_id: str) -> str | N
         return existing
 
     config = request.app.state.config
-    bot_mxid = _bot_mxid(config)
+    # Owned by the bot of the user's own domain when it has one
+    # (bridge.domain_bots), recorded as its room once made.
+    bot_mxid = bot_for_user(config, matrix_user_id)
     # A person a domain bot invites (bridge.inviting) is invited once the space exists.
     invite_now, invite_later = await creation_invites(request.app, bot_mxid, [matrix_user_id])
     try:
@@ -82,6 +85,7 @@ async def ensure_user_space(request: Request, *, matrix_user_id: str) -> str | N
         logger.warning("Could not create Fediverse space for %s", matrix_user_id, exc_info=True)
         return None
 
+    request.app.state.synapse.note_bot_room(space_room_id, bot_mxid)  # no-op for the primary bot
     await repository.register_user_space(matrix_user_id, space_room_id)
     await invite_after_creation(request.app, space_room_id, invite_later, bot_mxid)
     return space_room_id
@@ -214,9 +218,11 @@ async def replace_user_space(request: Request, *, matrix_user_id: str) -> str:
             predecessor["event_id"] = last[0]["event_id"]
     except SynapseError:
         pass
-    invite_now, invite_later = await creation_invites(request.app, bot_mxid, [matrix_user_id])
+    # The new one is the user's own domain bot's, as in ensure_user_space.
+    creator = bot_for_user(config, matrix_user_id)
+    invite_now, invite_later = await creation_invites(request.app, creator, [matrix_user_id])
     new_space = await synapse.create_room(
-        as_user_id=bot_mxid,
+        as_user_id=creator,
         name=SPACE_NAME,
         invite=invite_now,
         avatar_mxc=config.appservice.bot_avatar_mxc,
@@ -225,8 +231,9 @@ async def replace_user_space(request: Request, *, matrix_user_id: str) -> str:
         # As ensure_user_space: the creator stays out of its own users.
         power_level_content_override={"users": {matrix_user_id: 99}},
     )
+    synapse.note_bot_room(new_space, creator)
     await repository.register_user_space(matrix_user_id, new_space)
-    await invite_after_creation(request.app, new_space, invite_later, bot_mxid)
+    await invite_after_creation(request.app, new_space, invite_later, creator)
     for child, content in children.items():
         await _set_space_child(request, space_room_id=new_space, child_room_id=child, add=True, order=content.get("order"))
         await _set_space_child(request, space_room_id=old_space, child_room_id=child, add=False)

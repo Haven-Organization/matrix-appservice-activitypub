@@ -9,9 +9,12 @@ server's users, and users of other homeservers whose grant puts their
 identities on the domain): it is the one they start a DM with, it owns
 their Notifications room, it creates and owns the rooms they make for
 themselves (Profile Rooms and the rooms of the channels, communities and
-groups they create, see ``bridge.commands._create_room_as``), and it
-answers commands in the rooms it is in. Everything else (other Profile
-Rooms, ghosts, mirroring, spaces) stays with the primary bot. The domain bot only joins
+groups they create, see ``bridge.commands._create_room_as``), a room they
+adopt as their Profile Room with the widget's Create Profile, their space,
+and the bot's place in their DM and Chat rooms (``bot_for_user``), and it
+answers commands in the rooms it is in. Everything else (Remote User
+Rooms and other shared rooms, ghosts, mirroring) stays with the primary
+bot. The domain bot only joins
 those rooms as a helper to invite its own users there (``bridge.inviting``),
 and they are never recorded as its rooms.
 

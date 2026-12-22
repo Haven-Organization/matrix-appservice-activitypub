@@ -504,7 +504,10 @@ async def _refresh(request: Request, ap_object_id: str, doc: dict | None, *, int
         "fetched_at": int(time.time() * 1000),
         "m.relates_to": {"rel_type": "m.reference", "event_id": target.event_id},
     }
-    await ensure_listed(synapse, target.room_id, bot, f"@{config.appservice.user_prefix}")
+    # The bot that really sends there: a domain bot in its own rooms.
+    await ensure_listed(
+        synapse, target.room_id, synapse.bot_of_room(target.room_id) or bot, f"@{config.appservice.user_prefix}"
+    )
     try:
         await synapse.send_message_event(target.room_id, content, event_type=COUNTS_EVENT_TYPE, as_user_id=bot)
     except SynapseError:

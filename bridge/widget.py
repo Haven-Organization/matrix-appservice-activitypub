@@ -54,7 +54,7 @@ from bridge.bridge_settings import (
     known_settings,
     value_of,
 )
-from bridge.domain_bots import domain_bots, primary_bot
+from bridge.domain_bots import bot_for_user, domain_bots, primary_bot
 from bridge.ghosts import sync_bot_profile
 from bridge.commands import (
     _ALLOW_RULE_TYPES,
@@ -357,7 +357,8 @@ async def _create_profile_context(request: Request, user: str) -> dict[str, Any]
             matrix = {key: found[key] for key in ("display_name", "avatar_mxc", "banner_mxc")}
     config = request.app.state.config
     return {
-        **profile, "matrix": matrix, "link_bot": primary_bot(config), "create_v2": True,
+        # The bot of the user's own domain when it has one (bridge.domain_bots).
+        **profile, "matrix": matrix, "link_bot": bot_for_user(config, user), "create_v2": True,
         "sibling_bots": list(getattr(config.appservice, "other_bot_users", None) or ()),
     }
 
@@ -1706,7 +1707,7 @@ async def widget_new_profile(request: Request) -> JSONResponse:
 
     config = request.app.state.config
     synapse = request.app.state.synapse
-    bot = primary_bot(config)
+    bot = bot_for_user(config, user)
     if room_id:
         used_as = await _room_already_bridged_as(request, room_id)
         if used_as is not None:
@@ -1781,11 +1782,14 @@ async def _new_profile_in_room(
     global_profile: dict | None, desired: dict[str, Any],
 ) -> JSONResponse:
     synapse = request.app.state.synapse
-    bot = primary_bot(request.app.state.config)
+    # The bot the page invited: the user's own domain's when it has one,
+    # which then runs the room (bridge.domain_bots).
+    bot = bot_for_user(request.app.state.config, user)
     try:
         await synapse.join_room(room_id, as_user_id=bot)
     except SynapseError:
         return _answer(False, f"I couldn't join that room. Invite {bot} to it first.")
+    synapse.note_bot_room(room_id, bot)  # no-op for the primary bot
 
     async def refuse(message: str) -> JSONResponse:
         # Leave again, unless the room is one the bridge uses for something.
@@ -1794,6 +1798,8 @@ async def _new_profile_in_room(
                 await synapse.leave_room(room_id, as_user_id=bot)
             except SynapseError:
                 logger.info("Could not leave %s again", room_id, exc_info=True)
+            if bot != primary_bot(request.app.state.config):
+                synapse.forget_bot_room(room_id)
         return _answer(False, message)
 
     problem = await _eligible_room_problem(request, user, room_id)
