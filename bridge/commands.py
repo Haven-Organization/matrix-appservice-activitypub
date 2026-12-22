@@ -604,8 +604,10 @@ def is_foreign_bot_command(content: dict, config) -> bool:
     - Anything else is a short/punctuation-style prefix (``;``, ``]``,
       ``!``, ``nostr:``, ...), matched only at the very START of the
       first line (same anchoring as ``_PREFIXED_COMMAND_RE``) AND only
-      when the prefix is immediately followed by whitespace or the end
-      of the line -- same loose-but-deliberate heuristic as this
+      when the prefix is immediately followed by whitespace, the end of
+      the line, or a lowercase command word that itself ends there
+      (``]republish``, added after a sibling bridge's command federated
+      as a group post in 2026-12) -- same loose-but-deliberate heuristic as this
       bridge's own ``_PREFIX_ADDRESS_RE`` (there's no way to know another
       bot's own keyword vocabulary, so this is as close to "looks
       command-shaped" as we can get without one). A bare
@@ -644,7 +646,11 @@ def is_foreign_bot_command(content: dict, config) -> bool:
         if _MXID_RE.match(prefix):
             if prefix in mentioned or prefix in body:
                 return True
-        elif re.match(rf"^{re.escape(prefix)}(?:\s|$)", first_line):
+        elif re.match(rf"^{re.escape(prefix)}(?:[a-z][a-z0-9_-]*)?(?:\s|$)", first_line):
+            # The prefix alone, or glued to a lowercase command word the
+            # way the sibling bridges' commands are written ("]republish",
+            # "[posters add ..."). A bracketed tag ("[FREE] song",
+            # "[Release notes] ...") still isn't one.
             return True
     return False
 
