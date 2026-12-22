@@ -1720,14 +1720,23 @@
     const nameInput = el("input", { type: "text", placeholder: o.placeholder || "name", autocomplete: "off" });
     // The hint shows the handle being made: "{name}" in it is what is typed.
     const hint = el("div", { class: "sub small cp-hint" });
-    const showHint = () => { hint.textContent = (o.hint || "").split("{name}").join(nameInput.value.trim() || "name"); };
+    // A domain the user may take itself as a handle (ctx.profile.domain_handle,
+    // only some bridges and users): offered as its own choice, and named
+    // right if typed.
+    const domainHandle = typeof prof.domain_handle === "string" ? prof.domain_handle : "";
+    const showHint = () => {
+      const typed = nameInput.value.trim();
+      hint.textContent = domainHandle && typed.toLowerCase().replace(/^@/, "") === domainHandle
+        ? "Your handle will be @" + domainHandle + "."
+        : (o.hint || "").split("{name}").join(typed || "name");
+    };
     nameInput.addEventListener("input", showHint);
     showHint();
     const custom = el("div", { class: "cp-custom hidden" }, [field("Name", nameInput), hint]);
     const nameSelect = dropdown([
       { value: "", label: "Use my username" + (prof.handle ? " (" + prof.handle + ")" : "") },
       { value: "custom", label: "Choose another name" },
-    ], "", (v) => { custom.classList.toggle("hidden", v !== "custom"); if (v === "custom") nameInput.focus(); }, "Name");
+    ].concat(domainHandle ? [{ value: "domain", label: "The domain itself (" + domainHandle + ")" }] : []), "", (v) => { custom.classList.toggle("hidden", v !== "custom"); if (v === "custom") nameInput.focus(); }, "Name");
 
     const roomSelect = dropdown(roomOptions(), "", (v) => { pickRoom(v); roomSelect.setOptions(roomOptions()); }, "Room");
     const roomNote = el("div", { class: "sub small cp-note hidden" });
@@ -1911,7 +1920,7 @@
       let topic = null;
       if (allowed("bio")) topic = room ? (bio.value === room.topic ? null : bio.value) : (bio.value.trim() ? bio.value : null);
       const b = {
-        custom_id: nameSelect.value === "custom" ? nameInput.value.trim() : "", room_id: room ? room.room_id : "", sync: sync,
+        custom_id: nameSelect.value === "custom" ? nameInput.value.trim() : nameSelect.value === "domain" ? domainHandle : "", room_id: room ? room.room_id : "", sync: sync,
         display_name: name, bio: topic, avatar_mxc: images ? images.avatar : null, banner_mxc: images ? images.banner : null,
       };
       if (dryRun) b.dry_run = true;
