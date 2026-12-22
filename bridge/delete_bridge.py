@@ -116,6 +116,12 @@ async def maybe_federate_delete(request: Request, event: dict) -> bool:
     owned_community = await repository.get_lemmy_community_by_room_id(federated.room_id)
     if owned_community is not None:
         followers |= set(await repository.list_followers(owned_community.username))
+    # The same for a post in one of OUR OWN hosted Groups: it reached only
+    # the Group's followers, through the Group's Announce
+    # (bridge.group_bridge.maybe_distribute_group_message).
+    owned_group = await repository.get_group_by_room_id(federated.room_id)
+    if owned_group is not None:
+        followers |= set(await repository.list_followers(owned_group.username))
 
     async def _deliver_one(follower_actor_id: str) -> None:
         async with _DELIVERY_SEMAPHORE:
