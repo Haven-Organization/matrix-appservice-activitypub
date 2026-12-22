@@ -52,7 +52,7 @@ from fastapi import Request
 from bridge.activitypub.models import AS_PUBLIC, Activity, Note
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url
 from bridge.commands import is_foreign_bridge_user
-from bridge.allowed_posters import ensure_posting_actor, poster_identity
+from bridge.allowed_posters import poster_identity
 from bridge.shadow_identity import is_third_party_still_allowed, shadow_created_notice
 from bridge.inbox_dispatch import _fetch_post_preview, _notify_post_owner, build_preview_media_content, quote_block_html
 from bridge.matrix_links import matrix_to_link
@@ -1071,10 +1071,11 @@ async def maybe_federate_reaction(request: Request, event: dict) -> bool:
         # function rather than just the repost branch below.
         return True
 
-    # An allowed poster (";posters") reacts from a Profile Room as its identity.
-    resolution = await ensure_posting_actor(request, sender=sender, room_id=room_id)
-    if resolution is None:
-        return True  # an allowed poster of a parked identity
+    # A reaction is the reactor's own, even in a Profile Room whose owner
+    # lets them post as it (";posters"): only their posts and replies are its.
+    from bridge.shadow_identity import ensure_shadow_actor
+
+    resolution = await ensure_shadow_actor(request, sender=sender, room_id=room_id)
     actor_record = resolution.record
     if actor_record is None:
         try:
