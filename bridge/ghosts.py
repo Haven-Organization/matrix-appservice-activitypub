@@ -427,6 +427,30 @@ async def maybe_add_formatted_room_name(synapse: SynapseClient, config, event: d
     await _add_formatted_room_name(synapse, room_id, sender, displayname, formatted)
 
 
+async def tidy_bridge_channel(synapse: SynapseClient, room_id: str, actor_id: str, *, as_user_id: str) -> None:
+    """Drop the account's name and avatar from ``room_id``'s bridge info
+    (``note_mirroring.send_bridge_info``), where older versions put them.
+    The channel is only its ID now, but rooms made before that kept the
+    name and avatar they were made with, which bridge-aware clients still
+    show. Run on a profile change, which sends state to the room anyway, so
+    each old room is fixed once, the first time it would have gone stale.
+    Best-effort: a room without such leftovers is left alone."""
+    state_key = f"activitypub://{actor_id}"
+    for event_type in ("m.bridge", "uk.half-shot.bridge"):
+        try:
+            current = await synapse.get_room_state(room_id, event_type, state_key, as_user_id=as_user_id)
+        except SynapseError:
+            continue
+        channel = current.get("channel") if isinstance(current, dict) else None
+        if not isinstance(channel, dict) or not {"displayname", "avatar_url"} & channel.keys():
+            continue
+        content = {**current, "channel": {k: v for k, v in channel.items() if k not in ("displayname", "avatar_url")}}
+        try:
+            await synapse.send_state_event(room_id, event_type, state_key, content, as_user_id=as_user_id)
+        except SynapseError:
+            logger.debug("Could not tidy %s in %s", event_type, room_id, exc_info=True)
+
+
 async def sync_ghost_profile(
     synapse: SynapseClient,
     http_client: httpx.AsyncClient,
@@ -548,6 +572,11 @@ async def sync_ghost_profile(
 
     if avatar_mxc:
         await _sync_room_avatars(synapse, repository, actor_id=actor_id, mxid=mxid, avatar_mxc=avatar_mxc)
+
+    if name_changed or avatar_mxc:
+        remote_actor_room = await repository.get_remote_actor_room(actor_id)
+        if remote_actor_room is not None:
+            await tidy_bridge_channel(synapse, remote_actor_room.room_id, actor_id, as_user_id=mxid)
 
     if (
         display_name != cached_display_name

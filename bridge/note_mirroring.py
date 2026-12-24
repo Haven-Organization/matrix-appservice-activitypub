@@ -1670,6 +1670,14 @@ async def push_profile_update(request: Request, actor_record: ActorRecord) -> No
         config, repository, actor_record.matrix_user_id
     ):
         return
+    if actor_record.room_id:
+        from bridge.ghosts import tidy_bridge_channel  # local: keeps the import graph as it was
+
+        synapse = request.app.state.synapse
+        await tidy_bridge_channel(
+            synapse, actor_record.room_id, actor_url(base, actor_record.username),
+            as_user_id=synapse.bot_of_room(actor_record.room_id) or _bot_mxid(config),
+        )
 
     actor = Actor(
         id=actor_url(base, actor_record.username),
