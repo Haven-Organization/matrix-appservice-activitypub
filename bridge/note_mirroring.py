@@ -161,6 +161,8 @@ CONNECTIONS_FIELD = "fyi.cisnt.connections"
 # ghost's mxid) holding the same connections, so a client can show them as
 # verified by the bridge rather than trusting a user-editable profile field.
 VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
+# Its state key: this bridge's platform, the same as protocol.id in m.bridge.
+VERIFIED_CONNECTIONS_KEY = "activitypub"
 # MSC4607 caps a connection's plain value at 200 characters.
 _CONNECTION_VALUE_MAX = 200
 
@@ -188,7 +190,10 @@ async def set_ghost_connections(
     ghost's, never a local user's) MSC4462 connections profile field, and
     have the bridge bot send the same connections as
     ``software.haven.verified_connections`` state in its profile room
-    ``room_id``, skipped when that state already matches. Called wherever
+    ``room_id``, skipped when that state already matches. Its state key is
+    the platform (``activitypub``), so each bridge sharing a room vouches
+    under its own key; a key starting with "@" would be reserved for that
+    user, and the bot couldn't send it. Called wherever
     a ghost's room is registered or refreshed, the same places as
     ``set_ghost_profile_room``. Best effort; turning the setting off
     clears nothing."""
@@ -203,9 +208,9 @@ async def set_ghost_connections(
         logger.info("Could not set %s for %s", CONNECTIONS_FIELD, mxid, exc_info=True)
     if not room_id:
         return
-    content = {"connections": connections}
+    content = {"user_id": mxid, "connections": connections}
     try:
-        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, mxid)
+        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, VERIFIED_CONNECTIONS_KEY)
     except SynapseError:
         current = None
     if current == content:
@@ -215,7 +220,7 @@ async def set_ghost_connections(
     # refusal gets one join and one retry.
     for attempt in (1, 2):
         try:
-            await synapse.send_state_event(room_id, VERIFIED_CONNECTIONS_EVENT, mxid, content)
+            await synapse.send_state_event(room_id, VERIFIED_CONNECTIONS_EVENT, VERIFIED_CONNECTIONS_KEY, content)
             return
         except SynapseError as exc:
             if attempt == 1 and exc.errcode == "M_FORBIDDEN":
