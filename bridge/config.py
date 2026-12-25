@@ -117,7 +117,7 @@ class BridgeSection:
     set_msc4501_profile_room: bool = False
     # Whether each ghost gets an MSC4462 profile connection (with the MSC4607
     # platform, icon and value keys) for its ActivityPub account, and the bot
-    # sends the same as software.haven.verified_connections state in its room.
+    # sends the same as software.haven.verified_connection state in its room.
     # Needs MSC4133 on the homeserver; turning it off clears nothing.
     msc4607_profile_connections: bool = False
     # Whether an inbound Like/EmojiReact whose custom-emoji shortcode

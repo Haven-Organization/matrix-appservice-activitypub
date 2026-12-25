@@ -635,7 +635,7 @@ Either way, never tears down any identity already provisioned under the grant --
 
 - The ghost's own Matrix display name and avatar.
 - The Remote User Room's name, avatar, and banner.
-- With `bridge.msc4607_profile_connections` on, the ghost's profile connections and the room's `software.haven.verified_connections` state. Nothing is removed when it's off, and an older MSC4503 field is left alone.
+- With `bridge.msc4607_profile_connections` on, the ghost's profile connections and the room's `software.haven.verified_connection` state. Nothing is removed when it's off, and an older MSC4503 field is left alone.
 - The room's `history_visibility` -- brought into line with `bridge.world_readable_remote_rooms` either way, not just applied once at room creation.
 
 **Who can run it:** Matrix server admins only.
