@@ -184,8 +184,15 @@ An app that ships this bridge's widget (see `python -m bridge.widget_export`) le
     "activitypub": "https://bridge.example.org",
     "atproto": "https://pds.example.org",
     "nostr": "https://nostr.example.org"
+  },
+  "software.haven.bridge_bots": {
+    "activitypub": "@fediverse:example.org",
+    "atproto": "@bluesky:example.org",
+    "nostr": "@nostr:example.org"
   }
 }
 ```
+
+`software.haven.bridge_bots` names each bridge's bot (its `sender_localpart` on your server name). Apps trust a remote user's handle (`software.haven.verified_connection`, see [`bridge.msc4607_profile_connections`](CONFIG.md#bridge-msc4607_profile_connections)) only when that bot sent it, so list it here if you turn that setting on. Users of another server name of the same homeserver have the same bots.
 
 Each value is the address the bridge serves `/widget` at: its main one, or in an additional domain's own well-known that domain's `public_base_url`. Typing the bridge's own address also works: the widget checks that `/widget/bundle/manifest.json` there names a fediverse bridge (`"bridge": "activitypub"`).
