@@ -121,11 +121,9 @@ SOCIAL_PROFILE_ROOM_FIELD = "org.matrix.msc4501.social.profile_room"
 # MSC4503 (External Protocol Handles) -- a ghost's actual ActivityPub
 # handle (e.g. "@alice@mastodon.social"), which neither displayname (their
 # free-text, non-unique AP display name) nor their bridge-generated MXID
-# actually carries. Same field, same shape, used two ways -- see
-# set_ghost_external_handle (an MSC4133 profile field, kept current) and
-# event_external_handle_content (a point-in-time snapshot on each event,
-# since a handle can change, e.g. Fediverse account migration, after a
-# given event was already sent).
+# actually carries. This bridge no longer writes it (MSC4462/MSC4607
+# connections replace it, see CONNECTIONS_FIELD), but ghosts and events
+# written before keep it, and sibling bridges' content is still read for it.
 EXTERNAL_HANDLE_FIELD = "org.matrix.msc4503.external_handle"
 
 
@@ -156,80 +154,78 @@ def resolve_cross_bridge_handle(content: dict, *, fallback: str | None = None) -
     return handle_meta.get("handle") or per_message_profile.get("displayname") or fallback
 
 
-def _external_handle_value(config, *, handle: str, profile_url: str | None = None) -> dict:
-    """Builds an MSC4503 ``m.external_handle`` object. ``protocol.avatar_url``
-    is the bridge bot's own configured avatar (``appservice.bot_avatar_mxc``,
-    per the user's explicit choice 2026-07-10) -- omitted if the operator
-    never set one, same as every other optional field here."""
-    protocol: dict = {"id": "activitypub", "displayname": "Fediverse"}
+# MSC4462 (Links in Profile) with the MSC4607 additions: a ghost's real
+# ActivityPub account as a profile connection, under MSC4462's unstable key.
+CONNECTIONS_FIELD = "fyi.cisnt.connections"
+# Room state the bridge bot sends in a ghost's profile room (state_key: the
+# ghost's mxid) holding the same connections, so a client can show them as
+# verified by the bridge rather than trusting a user-editable profile field.
+VERIFIED_CONNECTIONS_EVENT = "software.haven.verified_connections"
+# MSC4607 caps a connection's plain value at 200 characters.
+_CONNECTION_VALUE_MAX = 200
+
+
+def profile_connections(config, *, handle: str, profile_url: str | None = None) -> list[dict]:
+    """The MSC4462/MSC4607 connections for a ghost: one entry for its
+    ActivityPub account. ``platform`` matches ``protocol.id`` in this
+    bridge's m.bridge state, ``icon`` is the bot avatar used there too, and
+    ``uri`` is only kept when it is an http(s) link (MSC4462 asks clients
+    to hide other schemes)."""
+    connection: dict = {"description": "Fediverse"}
+    if profile_url and profile_url.startswith(("https://", "http://")):
+        connection["uri"] = profile_url
+    connection["org.matrix.msc4607.platform"] = "activitypub"
     if config.appservice.bot_avatar_mxc:
-        protocol["avatar_url"] = config.appservice.bot_avatar_mxc
-    value: dict = {"handle": handle, "protocol": protocol}
-    if profile_url:
-        value["url"] = profile_url
-    return value
+        connection["org.matrix.msc4607.icon"] = config.appservice.bot_avatar_mxc
+    connection["org.matrix.msc4607.value"] = handle[:_CONNECTION_VALUE_MAX]
+    return [connection]
 
 
-async def set_ghost_external_handle(
-    request: Request, *, mxid: str, handle: str, profile_url: str | None = None
+async def set_ghost_connections(
+    request: Request, *, mxid: str, room_id: str | None, handle: str, profile_url: str | None = None
 ) -> None:
-    """Point ``mxid`` (a ghost) at ``handle`` as its MSC4503
-    ``m.external_handle`` profile field -- same MSC4133 mechanism, same
-    best-effort/off-by-default reasoning, as ``set_ghost_profile_room``
-    right above (see ``bridge.config.BridgeSection.msc4503_external_handle``,
-    "profile"/"both"). Call this every time a ghost's Remote User Room is
-    registered or changes (a first follow, a mention-triggered import, or
-    a ``;replace room``), same call sites as set_ghost_profile_room --
-    a handle essentially never changes short of the account itself moving,
-    which this bridge has no separate signal for anyway."""
-    if request.app.state.config.bridge.msc4503_external_handle not in ("profile", "both"):
+    """With ``bridge.msc4607_profile_connections``, set ``mxid``'s (a
+    ghost's, never a local user's) MSC4462 connections profile field, and
+    have the bridge bot send the same connections as
+    ``software.haven.verified_connections`` state in its profile room
+    ``room_id``, skipped when that state already matches. Called wherever
+    a ghost's room is registered or refreshed, the same places as
+    ``set_ghost_profile_room``. Best effort; turning the setting off
+    clears nothing."""
+    config = request.app.state.config
+    if not config.bridge.msc4607_profile_connections:
         return
     synapse = request.app.state.synapse
-    config = request.app.state.config
+    connections = profile_connections(config, handle=handle, profile_url=profile_url)
     try:
-        await synapse.set_profile_field(
-            mxid, EXTERNAL_HANDLE_FIELD, _external_handle_value(config, handle=handle, profile_url=profile_url)
-        )
+        await synapse.set_profile_field(mxid, CONNECTIONS_FIELD, connections)
     except SynapseError:
-        logger.info("Could not set %s for %s", EXTERNAL_HANDLE_FIELD, mxid, exc_info=True)
-
-
-async def clear_ghost_external_handle(request: Request, *, mxid: str) -> None:
-    """Remove ``mxid``'s MSC4503 ``m.external_handle`` profile field, if
-    set -- the inverse of ``set_ghost_external_handle``, used by
-    ``;refresh`` to retract a stale field left over from before
-    ``bridge.msc4503_external_handle`` was turned off (or set to
-    "events" only), rather than leaving it stuck at whatever it was last
-    set to forever. Best-effort, same as every other MSC4133 call here --
-    a homeserver without MSC4133 support (or a field that was never set
-    in the first place) just 404s/errors, silently."""
-    synapse = request.app.state.synapse
+        logger.info("Could not set %s for %s", CONNECTIONS_FIELD, mxid, exc_info=True)
+    if not room_id:
+        return
+    content = {"connections": connections}
     try:
-        await synapse.delete_profile_field(mxid, EXTERNAL_HANDLE_FIELD)
+        current = await synapse.get_room_state(room_id, VERIFIED_CONNECTIONS_EVENT, mxid)
     except SynapseError:
-        logger.info("Could not clear %s for %s", EXTERNAL_HANDLE_FIELD, mxid, exc_info=True)
-
-
-async def event_external_handle_content(request: Request, actor_id: str) -> dict | None:
-    """The MSC4503 ``m.external_handle`` value to embed on a single mirrored
-    event authored by ``actor_id``, or ``None`` if the feature is off or no
-    handle is on record for them yet. Sourced from the already-cached
-    ``GhostProfile.handle`` (no network fetch) -- deliberately without a
-    ``url``, unlike the profile-field use above: that would need caching
-    the actor's profile-page URL alongside the handle, a
-    ``GhostProfile`` schema change this feature doesn't need badly enough
-    to justify on its own. A per-event snapshot is exactly the point of
-    this half of MSC4503 (see EXTERNAL_HANDLE_FIELD's own docstring) --
-    called at every one of this bridge's existing content.external_url
-    call sites, the closest existing precedent for "a link back to
-    wherever this came from" on a mirrored event."""
-    if request.app.state.config.bridge.msc4503_external_handle not in ("events", "both"):
-        return None
-    repository = request.app.state.repository
-    ghost_profile = await repository.get_ghost_profile(actor_id)
-    if ghost_profile is None or not ghost_profile.handle:
-        return None
-    return _external_handle_value(request.app.state.config, handle=ghost_profile.handle)
+        current = None
+    if current == content:
+        return
+    # As the room's bot (the primary bot, or the domain bot that runs the
+    # room). Right after a room is made the bot may only be invited, so a
+    # refusal gets one join and one retry.
+    for attempt in (1, 2):
+        try:
+            await synapse.send_state_event(room_id, VERIFIED_CONNECTIONS_EVENT, mxid, content)
+            return
+        except SynapseError as exc:
+            if attempt == 1 and exc.errcode == "M_FORBIDDEN":
+                try:
+                    await synapse.join_room(room_id)
+                    continue
+                except SynapseError:
+                    pass
+            logger.info("Could not send %s in %s", VERIFIED_CONNECTIONS_EVENT, room_id, exc_info=True)
+            return
 
 
 # The inverse of SOCIAL_PROFILE_ROOM_FIELD: a room-level state event
@@ -705,9 +701,9 @@ async def sync_remote_room_history_visibility(request: Request, *, room_id: str)
     (``bridge.commands._handle_refresh``), so a later config change
     converges already-existing rooms too, not just newly-created ones --
     same "actively converge to current config, don't just apply once and
-    forget" pattern as that command's own MSC4503 ``m.external_handle``
-    field. Independent of ``ghost_room_join_rule``: this only ever touches
-    history_visibility, never join_rules. Best-effort, matching this
+    forget" pattern as that command's other settings. Independent of
+    ``ghost_room_join_rule``: this only ever touches history_visibility,
+    never join_rules. Best-effort, matching this
     module's own room-styling calls."""
     config = request.app.state.config
     synapse = request.app.state.synapse
@@ -2566,9 +2562,6 @@ async def mirror_direct_message(
     src = source_post_url(note)
     if src:
         message_content["external_url"] = src
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # Only the first attachment (if any) is embedded as real Matrix media --
     # see attach_media_to_content's docstring for why the rest are appended
@@ -3263,8 +3256,9 @@ async def ensure_remote_actor_room(
         )
         await sync_remote_room_history_visibility(request, room_id=new_room_id)
         await set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
-        await set_ghost_external_handle(
-            request, mxid=mxid, handle=f"@{username}@{domain}", profile_url=extract_actor_url(author_doc)
+        await set_ghost_connections(
+            request, mxid=mxid, room_id=new_room_id, handle=f"@{username}@{domain}",
+            profile_url=extract_actor_url(author_doc),
         )
         await set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
@@ -3405,9 +3399,6 @@ async def _import_note_locked(
     src = source_post_url(note)
     if src:
         message_content["external_url"] = src
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # Only the first attachment (if any) is embedded as real Matrix media --
     # see attach_media_to_content's docstring for why the rest are appended
@@ -3586,9 +3577,6 @@ async def _import_question_locked(
     src = source_post_url(question)
     if src:
         poll_content["external_url"] = src
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        poll_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     config = request.app.state.config
     max_clock_skew = config.federation.max_clock_skew

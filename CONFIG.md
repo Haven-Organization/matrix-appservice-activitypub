@@ -60,7 +60,7 @@ The bridge reads `config.yaml` once, at startup, so restart it after a change. T
     - [MSC4589 formatted displaynames (`bridge.use_msc4589_formatted_displayname`)](#bridge-use_msc4589_formatted_displayname)
     - [MSC4069 profile updates (`bridge.use_msc4069_inhibit_propagation`)](#bridge-use_msc4069_inhibit_propagation)
     - [MSC4501 profile room (`bridge.set_msc4501_profile_room`)](#bridge-set_msc4501_profile_room)
-    - [MSC4503 external handle (`bridge.msc4503_external_handle`)](#bridge-msc4503_external_handle)
+    - [MSC4607 profile connections (`bridge.msc4607_profile_connections`)](#bridge-msc4607_profile_connections)
     - [MSC4027 custom reactions (`bridge.msc4027_custom_reactions`)](#bridge-msc4027_custom_reactions)
   - [PeerTube video channels](#peertube-video-channels)
     - [Enable PeerTube channels (`bridge.peertube_channels_enabled`)](#bridge-peertube_channels_enabled)
@@ -534,13 +534,15 @@ Set `org.matrix.msc4501.social.profile_room` (MSC4133 Extensible Profiles) on ev
 
 ---
 
-<a id="bridge-msc4503_external_handle"></a>
+<a id="bridge-msc4607_profile_connections"></a>
 
-#### MSC4503 external handle (`bridge.msc4503_external_handle`)
+#### MSC4607 profile connections (`bridge.msc4607_profile_connections`)
 
-**Default:** `off`. One of `off`, `profile`, `events`, `both`.
+**Default:** `false`
 
-Where each ghost's real ActivityPub handle (e.g. `@alice@mastodon.social`) is recorded (MSC4503): as a field on its Matrix profile (`profile`, same MSC4133 requirement as above), as a snapshot on every event it sends (`events`), or `both`.
+List each ghost's ActivityPub account on its Matrix profile as an MSC4462 connection (`fyi.cisnt.connections`) with the MSC4607 keys: `description` "Fediverse", `uri` its profile page, `org.matrix.msc4607.platform` `activitypub`, `org.matrix.msc4607.icon` the bot avatar (`appservice.bot_avatar_mxc`) and `org.matrix.msc4607.value` its handle (e.g. `@alice@example.org`). The bot also sends the same list as `software.haven.verified_connections` state (state key: the ghost's user ID, content `{"connections": [...]}`) in the ghost's room, so a client can trust it as checked by the bridge. Needs MSC4133 on the homeserver, as above. Never set on a local user's own account, and turning it off clears nothing. It is set when a ghost's room is made, never in the background: a ghost from before the setting was turned on gets it when an admin runs `;refresh` on it.
+
+This replaces `bridge.msc4503_external_handle`, which is gone: the bridge no longer writes MSC4503 `org.matrix.msc4503.external_handle`, but leaves what it wrote before in place, and an old value in config.yaml is ignored.
 
 ---
 

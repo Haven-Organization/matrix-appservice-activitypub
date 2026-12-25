@@ -348,7 +348,6 @@ from bridge.note_mirroring import SOCIAL_PROFILE_ROOM_TYPE as _SOCIAL_PROFILE_RO
 from bridge.note_mirroring import attach_media_to_content as _attach_media_to_content
 from bridge.note_mirroring import resolve_old_remote_actor_room as _resolve_old_remote_actor_room
 from bridge.note_mirroring import (
-    EXTERNAL_HANDLE_FIELD,
     PER_MESSAGE_PROFILE_FIELD,
     SOCIAL_BODY_FIELD,
     SOCIAL_FORMATTED_BODY_FIELD,
@@ -357,12 +356,10 @@ from bridge.note_mirroring import (
     RoomForcedEncryptedError,
     actor_html_with_avatar,
     build_repost_note_content,
-    clear_ghost_external_handle,
     deliver_to_actor_or_followers,
     ensure_ghost_chat_room,
     ensure_ghost_dm_room,
     ensure_remote_actor_room,
-    event_external_handle_content,
     import_question,
     import_video,
     notify_mentioned_locals,
@@ -373,7 +370,7 @@ from bridge.note_mirroring import (
     resolve_actor_matrix_identity,
     resolve_event_ts,
     resolve_mention_pills,
-    set_ghost_external_handle,
+    set_ghost_connections,
     social_relates_to,
     thread_reply_relates_to,
     unfollow_remote_actor,
@@ -1548,9 +1545,9 @@ def _help_sections(
                 (
                     f"{_COMMAND_PREFIX}refresh [@user@instance.org]",
                     "Re-fetch a ghost's live profile right now and bring their display name/avatar, their "
-                    "room's name/avatar/banner, and their MSC4503 external-handle profile field (set or "
-                    "removed, matching whatever bridge.msc4503_external_handle currently allows) all up to "
-                    "date immediately. The handle can be omitted when run inside that account's own room.",
+                    "room's name/avatar/banner, and (with bridge.msc4607_profile_connections) their profile "
+                    "connections all up to date immediately. The handle can be omitted when run inside that "
+                    "account's own room.",
                 ),
             ],
         ),
@@ -2316,7 +2313,9 @@ async def _establish_remote_follow(
         )
         await _sync_remote_room_history_visibility(request, room_id=new_room_id)
         await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
-        await set_ghost_external_handle(request, mxid=mxid, handle=handle, profile_url=extract_actor_url(actor_doc))
+        await set_ghost_connections(
+            request, mxid=mxid, room_id=new_room_id, handle=handle, profile_url=extract_actor_url(actor_doc),
+        )
         await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
             await _set_ghost_room_banner(request, room_id=new_room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
@@ -5749,8 +5748,9 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
         )
         await _sync_remote_room_history_visibility(request, room_id=new_room_id)
         await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
-        await set_ghost_external_handle(
-            request, mxid=mxid, handle=f"@{username}@{domain}", profile_url=extract_actor_url(author_doc),
+        await set_ghost_connections(
+            request, mxid=mxid, room_id=new_room_id, handle=f"@{username}@{domain}",
+            profile_url=extract_actor_url(author_doc),
         )
         await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
         if banner_mxc:
@@ -5789,9 +5789,6 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
     source_url = _source_post_url(obj)
     if source_url:
         message_content["external_url"] = source_url
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # Only the first attachment (if any) is embedded as real Matrix
     # media -- see attach_media_to_content's docstring for why the rest
@@ -5993,12 +5990,10 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
       a repeat ;refresh with nothing genuinely changed doesn't re-upload
       the same avatar and show a spurious "changed their avatar" event.
     - The Remote User Room's name/avatar/banner (same change detection).
-    - The MSC4503 ``m.external_handle`` profile field, brought into line
-      with the CURRENT ``bridge.msc4503_external_handle`` setting either
-      way -- set/refreshed if it now allows profile data ("profile"/
-      "both"), actively removed if it doesn't (e.g. the operator just
-      turned this off, or switched to "events" only), rather than leaving
-      a stale value in place forever either way.
+    - The MSC4462/MSC4607 connections profile field and the room's
+      verified connections state, when
+      ``bridge.msc4607_profile_connections`` is on. Nothing is cleared
+      when it is off, and an older MSC4503 field is left as it is.
     - The room's ``history_visibility``, brought into line with the
       CURRENT ``bridge.world_readable_remote_rooms`` setting either way --
       see ``bridge.note_mirroring.sync_remote_room_history_visibility``.
@@ -6169,17 +6164,16 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
     if banner_mxc:
         await _set_ghost_room_banner(request, room_id=remote_room.room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
 
-    # MSC4503 -- brought into line with the CURRENT setting either way.
+    # MSC4462/MSC4607 connections, when bridge.msc4607_profile_connections
+    # is on. An older MSC4503 field stays as it is.
     handle_str = f"@{username}@{domain}"
-    if config.bridge.msc4503_external_handle in ("profile", "both"):
-        await set_ghost_external_handle(
-            request, mxid=mxid, handle=handle_str, profile_url=extract_actor_url(actor_doc)
-        )
-    else:
-        await clear_ghost_external_handle(request, mxid=mxid)
+    await set_ghost_connections(
+        request, mxid=mxid, room_id=remote_room.room_id, handle=handle_str,
+        profile_url=extract_actor_url(actor_doc),
+    )
 
-    # bridge.world_readable_remote_rooms -- same "converge to the current
-    # setting either way" treatment as MSC4503 above, not just applied once
+    # bridge.world_readable_remote_rooms: "converge to the current
+    # setting either way" treatment, not just applied once
     # at room creation and then forgotten.
     await _sync_remote_room_history_visibility(request, room_id=remote_room.room_id)
 
@@ -11225,8 +11219,9 @@ async def _replace_remote_actor_room(
     )
     await _sync_remote_room_history_visibility(request, room_id=new_room_id)
     await _set_ghost_profile_room(request, mxid=mxid, room_id=new_room_id)
-    await set_ghost_external_handle(
-        request, mxid=mxid, handle=f"@{username}@{domain}", profile_url=extract_actor_url(actor_doc)
+    await set_ghost_connections(
+        request, mxid=mxid, room_id=new_room_id, handle=f"@{username}@{domain}",
+        profile_url=extract_actor_url(actor_doc),
     )
     await _set_profile_user_id(request, room_id=new_room_id, matrix_user_id=mxid, as_user_id=mxid)
     if banner_mxc:

@@ -115,24 +115,11 @@ class BridgeSection:
     # set_msc4501_profile_room_id 2026-08-15, matching the field's own
     # rename (now a {room_id, via} block, not a bare room-id string).
     set_msc4501_profile_room: bool = False
-    # Whether/where to set org.matrix.msc4503.external_handle (MSC4503,
-    # "External Protocol Handles") on every ghost -- carrying the actual
-    # ActivityPub handle (e.g. "@alice@mastodon.social") a display name and
-    # bridge-generated MXID alone can't express. Two independent places it
-    # can go, since they have different tradeoffs (see
-    # bridge.note_mirroring.set_ghost_external_handle/
-    # event_external_handle_content):
-    #   - "profile": an MSC4133 profile field on the ghost's own Matrix
-    #     account, kept current -- needs the homeserver's own MSC4133
-    #     support (same as set_msc4501_profile_room above; not on by
-    #     default even there).
-    #   - "events": a point-in-time snapshot on every event the ghost
-    #     sends -- no such dependency, always safe/additive.
-    #   - "both": both of the above.
-    #   - "off" (default): neither -- same off-by-default reasoning as
-    #     set_msc4501_profile_room, since at least the "profile" half
-    #     needs an explicit homeserver opt-in first.
-    msc4503_external_handle: str = "off"
+    # Whether each ghost gets an MSC4462 profile connection (with the MSC4607
+    # platform, icon and value keys) for its ActivityPub account, and the bot
+    # sends the same as software.haven.verified_connections state in its room.
+    # Needs MSC4133 on the homeserver; turning it off clears nothing.
+    msc4607_profile_connections: bool = False
     # Whether an inbound Like/EmojiReact whose custom-emoji shortcode
     # resolves to an image (see bridge.custom_emoji.resolve_custom_emoji_image)
     # gets mirrored as a real MSC4027 custom-image reaction -- an m.reaction
@@ -761,12 +748,6 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
             f"bridge.local_profile_room_join_rule must be one of {_valid_join_rules}, "
             f"got {local_profile_room_join_rule!r}"
         )
-    msc4503_external_handle = bridge_raw.get("msc4503_external_handle", "off")
-    if msc4503_external_handle not in ("off", "profile", "events", "both"):
-        raise ConfigError(
-            "bridge.msc4503_external_handle must be one of 'off', 'profile', 'events', 'both', "
-            f"got {msc4503_external_handle!r}"
-        )
     follow_video_media_mode = bridge_raw.get("follow_video_media_mode", "link")
     if follow_video_media_mode not in ("link", "embed"):
         raise ConfigError(
@@ -806,7 +787,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> BridgeConfig:
         notifications_room_as_dm=notifications_room_as_dm,
         backfill_default_count=int(bridge_raw.get("backfill_default_count", 15)),
         set_msc4501_profile_room=bool(bridge_raw.get("set_msc4501_profile_room", False)),
-        msc4503_external_handle=msc4503_external_handle,
+        msc4607_profile_connections=bool(bridge_raw.get("msc4607_profile_connections", False)),
         msc4027_custom_reactions=bool(bridge_raw.get("msc4027_custom_reactions", False)),
         msc4144_per_message_profiles=bool(bridge_raw.get("msc4144_per_message_profiles", True)),
         use_msc4589_formatted_displayname=bool(bridge_raw.get("use_msc4589_formatted_displayname", False)),

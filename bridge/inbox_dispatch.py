@@ -87,7 +87,6 @@ from bridge.media import fetch_and_upload_media, filename_with_extension, unreso
 from bridge.ghosts import ghost_mxid, set_ghost_profile
 from bridge.notifications import notification_actor_html, notify_user
 from bridge.note_mirroring import (
-    EXTERNAL_HANDLE_FIELD,
     POLL_END_EVENT_TYPE,
     SOCIAL_BODY_FIELD,
     SOCIAL_FORMATTED_BODY_FIELD,
@@ -97,7 +96,6 @@ from bridge.note_mirroring import (
     activity_lock,
     actor_html_with_avatar,
     ensure_remote_actor_room,
-    event_external_handle_content,
     extract_poll_tallies,
     find_poll_thread_children,
     import_note,
@@ -2149,9 +2147,6 @@ async def _handle_create(request: Request, username: str, activity: Activity, *,
     source_url = _source_post_url(obj)
     if source_url:
         message_content["external_url"] = source_url
-    handle_content = await event_external_handle_content(request, activity.actor)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # Only the first attachment (if any) is embedded as real Matrix media --
     # see attach_media_to_content's docstring for why the rest are appended
@@ -2398,9 +2393,6 @@ async def _mirror_note_as_reply(
     source_url = _source_post_url(note)
     if source_url:
         message_content["external_url"] = source_url
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # See _handle_create's identical reasoning: only the first attachment is
     # embedded, the rest are appended as plain links -- an ActivityPub post
@@ -2600,9 +2592,6 @@ async def _echo_reply_in_own_room(
     source_url = _source_post_url(note)
     if source_url:
         message_content["external_url"] = source_url
-    handle_content = await event_external_handle_content(request, author_actor_id)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
     attachments = extract_attachments(note)
     # reply_event is the threaded copy _mirror_note_as_reply just built from
     # this SAME note -- if it embedded an attachment, its own mxc:// is read
@@ -3051,15 +3040,6 @@ async def _handle_announce_locked(request: Request, username: str, activity: Act
     message_content = await _build_repost_message(
         request, remote_room, obj, original_author_id, original_actor_doc, imported_link, imported_ref,
     )
-    # The actual SENDER of this event is the reposter (remote_room's own
-    # ghost), not original_author_id (whose content is only quoted/embedded
-    # here) -- MSC4503 defines this field as the sender's handle, same
-    # distinction external_url doesn't need to make since IT deliberately
-    # points at the reposted post's own permalink instead.
-    handle_content = await event_external_handle_content(request, activity.actor)
-    if handle_content:
-        message_content[EXTERNAL_HANDLE_FIELD] = handle_content
-
     # See _handle_create's identical reasoning: only the reposted post's
     # first attachment is embedded, the rest are appended as plain links --
     # an ActivityPub post always maps to exactly one Matrix event, reposted
@@ -3567,9 +3547,6 @@ async def _handle_note_update(request: Request, obj: dict) -> None:
     src = _source_post_url(obj)
     if src:
         new_content["external_url"] = src
-    handle_content = await event_external_handle_content(request, federated.author_actor_id)
-    if handle_content:
-        new_content[EXTERNAL_HANDLE_FIELD] = handle_content
 
     # Only the first attachment (if any) is embedded as real Matrix media --
     # same reasoning as _import_note_locked's identical comment: an
