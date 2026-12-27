@@ -186,7 +186,7 @@
       author: Object.assign(who(user, name), { url: !user.host && typeof user.username === "string" && user.username ? "https://" + domain + "/@" + user.username : null }),
       media: list(base.files).filter((f) => isObject(f) && typeof f.url === "string").map((f) => {
         const mime = strOr(f.type, "");
-        const kind = mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : null;
+        const kind = mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : mime.startsWith("audio/") ? "audio" : null;
         return kind ? { type: kind, url: f.url, description: strOr(f.comment, "") } : null;
       }).filter(Boolean),
       counts: { replies: base.repliesCount || 0, reblogs: base.renoteCount || 0, favourites: base.reactionCount || 0 },

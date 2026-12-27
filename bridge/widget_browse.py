@@ -550,7 +550,7 @@ def _normalize_misskey_note(note: dict[str, Any], *, instance_domain: str) -> di
         if not isinstance(f, dict) or not isinstance(f.get("url"), str):
             continue
         mime = f.get("type") if isinstance(f.get("type"), str) else ""
-        kind = "image" if mime.startswith("image/") else "video" if mime.startswith("video/") else None
+        kind = "image" if mime.startswith("image/") else "video" if mime.startswith("video/") else "audio" if mime.startswith("audio/") else None
         if kind is None:
             continue
         media.append({
@@ -1746,7 +1746,11 @@ def _post_view_to_widget_post(view: Any) -> dict[str, Any]:
     media: list[dict[str, Any]] = []
     if view.attachment:
         ap_type = view.attachment.get("type") or ""
-        kind = "image" if ap_type == "Image" else "video" if ap_type == "Video" else None
+        mime = view.attachment.get("mediaType") or ""
+        kind = {"Image": "image", "Video": "video", "Audio": "audio"}.get(ap_type)
+        if kind is None and isinstance(mime, str):
+            # A file sent as m.file still plays if its type says so.
+            kind = next((k for k in ("image", "video", "audio") if mime.startswith(k + "/")), None)
         if kind and isinstance(view.attachment.get("url"), str):
             media.append({"type": kind, "url": view.attachment["url"], "description": ""})
     favourites = view.reactions.like_count + sum(e.count for e in view.reactions.emojis)
