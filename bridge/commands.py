@@ -406,6 +406,7 @@ from bridge.spaces import (
     set_guild_invite_code,
 )
 from bridge.synapse_client import SynapseError
+from bridge.post_counts import refresh_counts
 from bridge.widget_answers import say
 
 logger = logging.getLogger(__name__)
@@ -1057,6 +1058,8 @@ async def maybe_handle_command(request: Request, event: dict) -> bool:
             await _handle_keys(request, sender=sender, room_id=room_id, argument=argument)
         elif subcommand == "refresh" and argument.strip().lower() == "poll":
             await _handle_poll_refresh(request, room_id=room_id, content=content)
+        elif subcommand == "refresh" and argument.strip().lower() == "counts":
+            await _handle_counts_refresh(request, room_id=room_id, content=content)
         elif subcommand == "refresh":
             await _handle_refresh(request, sender=sender, room_id=room_id, argument=argument, content=content)
         elif subcommand == "joinguild":
@@ -1386,6 +1389,12 @@ def _help_sections(
                         f'"{_COMMAND_PREFIX}refresh" in the Admin section.'
                         if is_admin else ""
                     ),
+                ),
+                (
+                    f"{_COMMAND_PREFIX}refresh counts",
+                    "Reply to a post to refetch its likes, reposts and reactions from its server, at most once "
+                    f"every few minutes per post. A bare \"{_COMMAND_PREFIX}refresh\" as a reply does this too "
+                    "(and refreshes a poll's tallies).",
                 ),
                 (
                     f"{_COMMAND_PREFIX}set",
@@ -5969,6 +5978,59 @@ async def _handle_poll_refresh(request: Request, *, room_id: str, content: dict)
         await _notice(request, room_id, "Couldn't refresh that poll -- it may no longer be reachable.")
 
 
+async def _is_poll(request: Request, target: FederatedEvent) -> bool:
+    try:
+        event = await request.app.state.synapse.get_event(target.room_id, target.event_id)
+    except SynapseError:
+        return False
+    return event.get("type") == "org.matrix.msc3381.poll.start"
+
+
+def _counts_refresh_text(wait: float | None) -> str | None:
+    """What a refresh command says about a post's counts, given what
+    ``refresh_counts`` returned."""
+    if wait is None:
+        return None
+    if wait <= 0:
+        return "Fetching its likes and reposts now."
+    minutes = max(1, round(wait / 60))
+    return (
+        "Its likes and reposts were fetched in the last few minutes, so they'll be fetched again in about "
+        f"{minutes} minute{'s' if minutes != 1 else ''}."
+    )
+
+
+async def _refresh_post(request: Request, *, room_id: str, target: FederatedEvent) -> None:
+    """Bare ``;refresh`` as a reply to a mirrored post (or anything in its
+    thread): a poll's tallies, and the post's likes, reposts and reactions
+    (``bridge.post_counts``) at most once per
+    ``bridge.post_counts_refresh_seconds``. Any local user, as for
+    ``;refresh poll``; never touches anyone's profile."""
+    lines: list[str] = []
+    if await _is_poll(request, target):
+        if await refresh_poll_tallies(request, target=target):
+            lines.append("Refreshed the poll's tallies.")
+        else:
+            lines.append("Couldn't refresh that poll: it may no longer be reachable.")
+    counts = _counts_refresh_text(refresh_counts(request, target.reposted_object_id or target.ap_object_id))
+    if counts:
+        lines.append(counts)
+    await _notice(request, room_id, " ".join(lines) or "There's nothing to refresh on that post.")
+
+
+async def _handle_counts_refresh(request: Request, *, room_id: str, content: dict) -> None:
+    """``;refresh counts``: refetch a mirrored post's likes, reposts and
+    reactions now (see ``_refresh_post``)."""
+    target = await _resolve_poll_refresh_target(request, content)
+    if target is None:
+        await _notice(
+            request, room_id, f'Reply to a post with "{_COMMAND_PREFIX}refresh counts" to refetch its likes and reposts.'
+        )
+        return
+    text = _counts_refresh_text(refresh_counts(request, target.reposted_object_id or target.ap_object_id))
+    await _notice(request, room_id, text or "There are no counts to refresh on that post.")
+
+
 async def _handle_refresh(request: Request, *, sender: str, room_id: str, argument: str, content: dict) -> None:
     """``;refresh @user@instance.org`` (admin-only, or bare ``;refresh`` run
     inside that account's own Remote User Room, same "argument or implied
@@ -6050,12 +6112,9 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
             await _notice(request, room_id, "Resyncing this community now.")
             return
 
-        poll_target = await _resolve_poll_refresh_target(request, content)
-        if poll_target is not None:
-            if await refresh_poll_tallies(request, target=poll_target):
-                await _notice(request, room_id, "Refreshed.")
-            else:
-                await _notice(request, room_id, "Couldn't refresh that poll -- it may no longer be reachable.")
+        post_target = await _resolve_poll_refresh_target(request, content)
+        if post_target is not None:
+            await _refresh_post(request, room_id=room_id, target=post_target)
             return
 
     if not await _is_matrix_admin(request, sender):

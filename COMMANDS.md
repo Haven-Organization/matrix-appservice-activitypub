@@ -40,6 +40,7 @@ The bridge is controlled from inside Matrix by either tagging/mentioning the bot
   - [`;leave unfollowed`](#leave-unfollowed)
   - [`;backfill`](#backfill-n)
   - [`;refresh poll`](#refresh-poll-reply-to-a-poll-or-anything-in-its-thread)
+  - [`;refresh counts`](#refresh-counts-reply-to-a-post)
   - [`;widget`](#widget)
 - [Guild](#guild)
   - [`;joinguild`](#joinguild-codeguildexamplecom)
@@ -360,11 +361,23 @@ One-off account/room-recovery operations and other things almost nobody needs da
 
 **What it does:** Actively re-fetches the poll's current live state from its own ActivityPub id and reflects it: refreshed vote tallies (posted/edited as a thread reply under the poll) and closed state, if it's ended. Exists because some remote implementations -- confirmed for Pleroma/Akkoma -- never push a live update over federation at all, live or at close, so a mirrored poll's tallies can otherwise sit stale forever. The same refresh already runs automatically right after you vote on a mirrored poll; this command is for anyone who wants to check again without voting again (which most polls don't allow anyway).
 
-Bare `;refresh` checks for poll-thread context FIRST, before falling back to the admin-only ghost-profile refresh (see [Admin](#admin)) -- so replying to refresh a poll never also touches anyone's profile, and vice versa: a bare `;refresh` that isn't a reply to anything tracked (or isn't a reply at all) falls straight through to the ghost-profile behavior instead.
+Bare `;refresh` checks for a reply to a mirrored post FIRST (refreshing a poll's tallies and the post's counts), before falling back to the admin-only ghost-profile refresh (see [Admin](#admin)), so replying to refresh a poll never also touches anyone's profile, and vice versa: a bare `;refresh` that isn't a reply to anything tracked (or isn't a reply at all) falls straight through to the ghost-profile behavior instead.
 
 **Who can run it:** Any local user -- unlike the admin-only `;refresh [@user@instance.org]`, despite sharing the same keyword.
 
 **Notes:** Best-effort -- if the poll is no longer reachable (deleted, network error), you'll get a notice saying so instead of a silent no-op.
+
+---
+
+### `;refresh counts` (reply to a post)
+
+**Syntax:** `;refresh counts` sent as a reply to a mirrored post, or to anything inside its thread. A bare `;refresh` sent the same way does this too, and for a poll also refreshes its tallies (see [`;refresh poll`](#refresh-poll-reply-to-a-poll-or-anything-in-its-thread)).
+
+**What it does:** Refetches the post's likes, reposts and reactions from its server and updates the counts Haven shows (`software.haven.post_counts`, see [`bridge.post_counts`](CONFIG.md#bridge-post_counts)). For a mirrored boost, the boosted post's.
+
+**Who can run it:** Any local user, like `;refresh poll`.
+
+**Notes:** At most once per post every `bridge.post_counts_refresh_seconds` (5 minutes by default), the same limit likes and reactions use. Asked again sooner, the bridge says how long until the next fetch and does it then. The numbers are only as good as the server's: a mirror of another network (bird.makeup for Twitter, say) can lag behind the real ones.
 
 ---
 
@@ -629,7 +642,7 @@ Either way, never tears down any identity already provisioned under the grant --
 
 ### `;refresh [@user@instance.org]`
 
-**Syntax:** `;refresh @user@instance.org`, or bare `;refresh` run inside that account's own Remote User Room (same "argument or implied by the room" convention as `;follow`). If bare `;refresh` is instead sent as a reply inside a poll's own thread, it refreshes that poll instead -- see [`;refresh poll`](#refresh-poll-reply-to-a-poll-or-anything-in-its-thread) -- never both at once.
+**Syntax:** `;refresh @user@instance.org`, or bare `;refresh` run inside that account's own Remote User Room (same "argument or implied by the room" convention as `;follow`). If bare `;refresh` is instead sent as a reply to a mirrored post or anything in its thread, it refreshes that post's counts (and a poll's tallies) instead, never the profile as well: see [`;refresh counts`](#refresh-counts-reply-to-a-post).
 
 **What it does:** Re-fetches the ghost's live ActivityPub actor document right now and brings everything this bridge keeps in sync with it up to date immediately, rather than waiting for whatever would normally trigger it (a reply/reaction, or an inbound `Update` some remote servers may never actually send):
 

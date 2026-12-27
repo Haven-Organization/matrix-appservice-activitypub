@@ -530,15 +530,18 @@ async def _after_cooldown(request: Request, ap_object_id: str, delay: float) -> 
     await _run(request, ap_object_id, None, interaction=True)
 
 
-def refresh_counts(request: Request, ap_object_id: str | None, *, doc: dict | None = None, interaction: bool = True) -> None:
+def refresh_counts(request: Request, ap_object_id: str | None, *, doc: dict | None = None, interaction: bool = True) -> float | None:
     """Fetch and store the counts of the mirrored post ``ap_object_id``, in
     the background. ``interaction``: a local user just acted on it, so it's
     refreshed even if the newest event is recent (the in-memory cooldown
     still applies); False on import. ``doc``: its AS2 document, if at hand,
-    saving a fetch when its server has no API to ask."""
+    saving a fetch when its server has no API to ask. Returns None if nothing is
+    fetched (no post, or the setting is off), 0 if it is fetched now (after
+    ``SETTLE_SECONDS`` for an interaction), else the seconds until the
+    cooldown ends, when an interaction's refresh runs."""
     config = request.app.state.config
     if not ap_object_id or not _enabled(config) or _is_local(config, ap_object_id):
-        return
+        return None
     now = time.monotonic()
     if len(_last_refresh) > 10000:
         for key in [k for k, at in _last_refresh.items() if now - at > _cooldown(config)]:
@@ -548,6 +551,7 @@ def refresh_counts(request: Request, ap_object_id: str | None, *, doc: dict | No
         if interaction and ap_object_id not in _waiting:
             _waiting.add(ap_object_id)
             _in_background(_after_cooldown(request, ap_object_id, wait))
-        return
+        return wait
     _last_refresh[ap_object_id] = now
     _in_background(_run(request, ap_object_id, doc, interaction=interaction, delay=SETTLE_SECONDS if interaction else 0))
+    return 0.0
