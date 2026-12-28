@@ -929,8 +929,8 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
         return True
 
     author_actor_id = obj.get("attributedTo")
-    if not isinstance(author_actor_id, str):
-        return True
+    if author_actor_id != activity.actor:
+        return True  # only the author's own Create is taken
 
     if parent is not None and parent.room_id == group.room_id:
         from bridge.inbox_dispatch import _mirror_note_as_reply

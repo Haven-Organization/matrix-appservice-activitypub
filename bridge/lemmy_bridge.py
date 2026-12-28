@@ -1831,8 +1831,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
         if ap_object_id and await repository.get_federated_event_by_ap_object(ap_object_id) is not None:
             return True
         author_actor_id = obj.get("attributedTo")
-        if not isinstance(author_actor_id, str):
-            return True
+        if author_actor_id != activity.actor:
+            return True  # only the author's own Create is taken
         if not await actor_may_post(request, community.room_id, author_actor_id):
             return False  # not a member who may post (";members add", bridge.social_posting)
         federated = await import_lemmy_page(
@@ -1857,8 +1857,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
             if ap_object_id and await repository.get_federated_event_by_ap_object(ap_object_id) is not None:
                 return True
             author_actor_id = obj.get("attributedTo")
-            if not isinstance(author_actor_id, str):
-                return True
+            if author_actor_id != activity.actor:
+                return True  # only the author's own Create is taken
             if not await actor_may_post(request, community.room_id, author_actor_id):
                 return False  # not a member who may post (";members add", bridge.social_posting)
             title, body = title_and_body(obj)
@@ -1879,8 +1879,8 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
         if ap_object_id and await repository.get_federated_event_by_ap_object(ap_object_id) is not None:
             return True
         author_actor_id = obj.get("attributedTo")
-        if not isinstance(author_actor_id, str):
-            return True
+        if author_actor_id != activity.actor:
+            return True  # only the author's own Create is taken
 
         from bridge.inbox_dispatch import _mirror_note_as_reply
 
