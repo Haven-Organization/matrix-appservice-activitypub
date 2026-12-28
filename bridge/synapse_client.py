@@ -378,7 +378,7 @@ class SynapseClient:
         *,
         as_user_id: str | None = None,
         name: str | None = None,
-        topic: str | None = None,
+        topic: str | dict[str, Any] | None = None,
         invite: list[str] | None = None,
         is_direct: bool = False,
         preset: str = "private_chat",
@@ -504,11 +504,14 @@ class SynapseClient:
             body["room_version"] = room_version
         if name:
             body["name"] = name
-        if topic:
+        if isinstance(topic, str) and topic:
             body["topic"] = topic
         if invite:
             body["invite"] = invite
         initial_state: list[dict[str, Any]] = []
+        if isinstance(topic, dict) and topic.get("topic"):
+            # Full m.room.topic content, e.g. with an HTML version.
+            initial_state.append({"type": "m.room.topic", "state_key": "", "content": topic})
         if avatar_mxc:
             initial_state.append({"type": "m.room.avatar", "state_key": "", "content": {"url": avatar_mxc}})
         if restricted_to_room_id:

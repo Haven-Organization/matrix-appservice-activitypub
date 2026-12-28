@@ -238,7 +238,7 @@ from bridge.activitypub.remote_actor import (
     known_documents,
     resolve_actor_inbox,
 )
-from bridge.activitypub.sanitize import html_to_plain_text, strip_reply_fallback, strip_to_matrix_message
+from bridge.activitypub.sanitize import strip_reply_fallback, strip_to_matrix_message
 from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url, username_from_actor_url
 from bridge.activitypub.webfinger import (
     WebfingerError,
@@ -256,8 +256,10 @@ from bridge.inviting import creation_invites, invite_after_creation, invite_into
 from bridge.social_posting import start_trusted_posting
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
+    bio_topic_content,
     extract_outbound_emoji_tags,
     room_name_content,
+    sync_bio_topic,
 )
 from bridge.ghosts import (
     ensure_ghost_user,
@@ -2273,7 +2275,10 @@ async def _establish_remote_follow(
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
-            topic=html_to_plain_text(actor_doc.get("summary")) or f"Fediverse posts from {username}@{domain}",
+            topic=await bio_topic_content(
+                request.app.state.http_client, request.app.state.synapse, request.app.state.repository,
+                request.app.state.config, actor_doc, f"Fediverse posts from {username}@{domain}",
+            ),
             # The bot is invited into every Remote User Room too (not just
             # its own ghost), so bridge commands work from inside it without
             # needing the bot to already be a member for some other reason
@@ -5724,7 +5729,10 @@ async def _handle_import(request: Request, *, sender: str, room_id: str, url: st
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
-            topic=html_to_plain_text(author_doc.get("summary")) or f"Fediverse posts from {username}@{domain}",
+            topic=await bio_topic_content(
+                request.app.state.http_client, request.app.state.synapse, request.app.state.repository,
+                request.app.state.config, author_doc, f"Fediverse posts from {username}@{domain}",
+            ),
             # See _handle_follow's identical reasoning: the bot is invited
             # into every Remote User Room, not just its own ghost -- and
             # made admin there too.
@@ -6222,6 +6230,10 @@ async def _handle_refresh(request: Request, *, sender: str, room_id: str, argume
             logger.info("Could not refresh room avatar for %s", remote_room.room_id, exc_info=True)
     if banner_mxc:
         await _set_ghost_room_banner(request, room_id=remote_room.room_id, ghost_user_id=mxid, banner_mxc=banner_mxc)
+    # The bio as the topic, with its custom emoji, when that setting is on.
+    await sync_bio_topic(
+        http_client, synapse, repository, config, room_id=remote_room.room_id, mxid=mxid, actor_doc=actor_doc,
+    )
 
     # MSC4462/MSC4607 connections, when bridge.msc4607_profile_connections
     # is on. An older MSC4503 field stays as it is.
@@ -11230,7 +11242,10 @@ async def _replace_remote_actor_room(
         new_room_id = await synapse.create_room(
             as_user_id=mxid,
             name=display_name or f"{username}@{domain}",
-            topic=html_to_plain_text(actor_doc.get("summary")) or f"Fediverse posts from {username}@{domain}",
+            topic=await bio_topic_content(
+                request.app.state.http_client, request.app.state.synapse, request.app.state.repository,
+                request.app.state.config, actor_doc, f"Fediverse posts from {username}@{domain}",
+            ),
             invite=[*invite_now, bot_mxid],
             avatar_mxc=avatar_mxc,
             room_type=_SOCIAL_PROFILE_ROOM_TYPE,

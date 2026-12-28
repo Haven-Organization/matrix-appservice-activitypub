@@ -26,16 +26,21 @@ three pieces.
 from __future__ import annotations
 
 import html
+import logging
 import re
 from html.parser import HTMLParser
 
 import httpx
 
+from bridge.activitypub.sanitize import html_to_plain_text, strip_to_matrix_message
 from bridge.activitypub.urls import media_url
 from bridge.media import fetch_and_upload_media
 from bridge.repository import ActorRepository
 from bridge.synapse_client import SynapseClient, SynapseError
 
+logger = logging.getLogger(__name__)
+
+ROOM_TOPIC_FIELD = "m.topic"
 _SHORTCODE_RE = re.compile(r":[\w+-]+:")
 _IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _HTML_ATTR_RE = re.compile(r'([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*"([^"]*)"')
@@ -59,6 +64,19 @@ def room_name_content(name: str, formatted_body: str | None) -> dict:
     content: dict = {"name": name}
     if formatted_body is not None:
         content[FORMATTED_ROOM_NAME_FIELD] = {"format": "org.matrix.custom.html", "formatted_body": formatted_body}
+    return content
+
+
+def room_topic_content(topic: str, html_topic: str | None) -> dict:
+    """``m.room.topic`` content: the plain topic, plus its HTML version
+    (``m.topic``, Matrix 1.15) when there is one. Clients without HTML
+    topics show the plain one."""
+    content: dict = {"topic": topic}
+    if html_topic is not None:
+        content[ROOM_TOPIC_FIELD] = {"m.text": [
+            {"mimetype": "text/html", "body": html_topic},
+            {"mimetype": "text/plain", "body": topic},
+        ]}
     return content
 
 
@@ -455,3 +473,63 @@ async def extract_outbound_emoji_tags(
         await repository.record_custom_emoji_mxc(icon_url, src, name)
         tags.append({"type": "Emoji", "name": name, "icon": {"type": "Image", "url": icon_url}})
     return tags
+
+
+async def build_formatted_bio(
+    http_client: httpx.AsyncClient, synapse: SynapseClient, repository: ActorRepository,
+    summary_html: str | None, tag: list[dict], actor_id: str | None,
+) -> str | None:
+    """A remote actor's bio (its ``summary``) as Matrix HTML with its custom
+    emoji as images. None when it has no emoji that resolve, so a bio
+    without any keeps a plain topic."""
+    if not summary_html or not tag:
+        return None
+    safe_html = strip_to_matrix_message(summary_html)[1]
+    inlined = await inline_custom_emoji(http_client, synapse, repository, safe_html, tag, subject_id=actor_id)
+    if inlined == safe_html:
+        return None
+    # Paragraphs as line breaks: topic renderers often drop <p>.
+    inlined = re.sub(r"</p>\s*<p>", "<br><br>", inlined.strip())
+    return re.sub(r"^<p>|</p>$", "", inlined)
+
+
+async def bio_topic_content(
+    http_client: httpx.AsyncClient, synapse: SynapseClient, repository: ActorRepository, config,
+    actor_doc: dict, fallback: str,
+) -> dict:
+    """``m.room.topic`` content for a remote actor's room: its bio, or
+    ``fallback`` when it has none. With
+    ``bridge.use_msc4589_formatted_displayname`` on, a bio with custom
+    emoji also gets an HTML version showing them."""
+    topic = html_to_plain_text(actor_doc.get("summary")) or fallback
+    html_topic = None
+    if config.bridge.use_msc4589_formatted_displayname and topic != fallback:
+        html_topic = await build_formatted_bio(
+            http_client, synapse, repository, actor_doc.get("summary"), actor_doc.get("tag") or [], actor_doc.get("id"),
+        )
+    return room_topic_content(topic, html_topic)
+
+
+async def sync_bio_topic(
+    http_client: httpx.AsyncClient, synapse: SynapseClient, repository: ActorRepository, config,
+    *, room_id: str, mxid: str, actor_doc: dict,
+) -> None:
+    """Bring a Remote User Room's topic in line with its actor's current
+    bio, with emoji. Only with ``bridge.use_msc4589_formatted_displayname``
+    on, and only when the bio isn't empty and the topic differs, so a
+    repeat sends nothing."""
+    if not config.bridge.use_msc4589_formatted_displayname or not html_to_plain_text(actor_doc.get("summary")):
+        return
+    wanted = await bio_topic_content(http_client, synapse, repository, config, actor_doc, "")
+    try:
+        current = await synapse.get_room_state(room_id, "m.room.topic", as_user_id=mxid)
+    except SynapseError:
+        current = None
+    if current is not None and {k: current.get(k) for k in ("topic", ROOM_TOPIC_FIELD)} == {
+        "topic": wanted["topic"], ROOM_TOPIC_FIELD: wanted.get(ROOM_TOPIC_FIELD),
+    }:
+        return
+    try:
+        await synapse.send_state_event(room_id, "m.room.topic", "", wanted, as_user_id=mxid)
+    except SynapseError:
+        logger.info("Could not update the topic of %s", room_id, exc_info=True)

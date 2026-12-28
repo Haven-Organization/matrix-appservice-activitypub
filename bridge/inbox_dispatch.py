@@ -82,6 +82,7 @@ from bridge.custom_emoji import (
     inline_custom_emoji,
     resolve_custom_emoji_image,
     room_name_content,
+    sync_bio_topic,
 )
 from bridge.media import fetch_and_upload_media, filename_with_extension, unresolvable_encrypted_attachment_mxc
 from bridge.ghosts import ghost_mxid, set_ghost_profile
@@ -3426,6 +3427,12 @@ async def _handle_update(request: Request, username: str, activity: Activity) ->
     name_changed = new_name != remote_room.display_name
     icon_changed = new_icon_url != remote_room.icon_url
     banner_changed = new_banner_url != remote_room.banner_url
+    # The bio as the topic, with its custom emoji, when that setting is on.
+    # Sends nothing when the topic already matches.
+    await sync_bio_topic(
+        request.app.state.http_client, request.app.state.synapse, repository, request.app.state.config,
+        room_id=remote_room.room_id, mxid=remote_room.ghost_user_id, actor_doc=obj,
+    )
     if not name_changed and not icon_changed and not banner_changed:
         return
 
