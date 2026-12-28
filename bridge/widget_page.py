@@ -2490,8 +2490,11 @@ PAGE = Page(build_page(r"""<!doctype html>
         toggleRow("Hide following", "", s.hide_following, (on, input) => visibility("following", { hidden: on }, input)),
         toggleRow("Discoverable", "", s.discoverable, (on, input) => visibility("discoverable", { value: on }, input)),
       ];
+      if (s.room_id) extra.push(profileSyncRow(api, s.room_id, s.profile_sync, () => watchProfile(
+        () => api("/widget/api/identities/settings?username=" + encodeURIComponent(s.username)), (x) => [x.icon_url, x.banner_url, x.display_name].join("\n"), s,
+        (x) => { const fresh = headerOf(x); header.replaceWith(fresh); header = fresh; }, () => header.isConnected)));
       if (s.public_url) extra.push(el("a", { href: s.public_url, target: "_blank", rel: "noopener", text: "View public profile" }));
-      page.appendChild(profileHeader({
+      const headerOf = (s) => profileHeader({
         banner: s.banner_url, avatar: s.icon_url, name: s.display_name || s.handle, handle: s.handle, bio: s.summary, extra: extra,
         onBanner: async (file) => {
           try {
@@ -2506,7 +2509,9 @@ PAGE = Page(build_page(r"""<!doctype html>
           el("div", { class: "profile-stat", text: "Followers: " + s.followers_count }),
           el("div", { class: "profile-stat clickable", text: "Following: " + s.following_count, title: "Following", onclick: openFollowingList }),
         ])],
-      }));
+      });
+      let header = headerOf(s);
+      page.appendChild(header);
       renderProfilePostFeed(page, s.actor_id, { actor_id: s.actor_id, display_name: s.display_name || s.handle, handle: s.handle, avatar_url: s.icon_url, url: s.public_url });
     }
     refresh().catch(() => {

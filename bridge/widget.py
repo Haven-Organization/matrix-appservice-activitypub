@@ -638,6 +638,7 @@ async def widget_identity_settings(request: Request, username: str) -> JSONRespo
             "hide_followers": settings.get("hide_followers", False),
             "hide_following": settings.get("hide_following", False),
             "discoverable": settings.get("discoverable", True),
+            "profile_sync": profile_sync.is_on(await profile_sync.load_state(repository, actor.username), actor),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -1857,6 +1858,29 @@ async def widget_profile_sync_now(request: Request) -> JSONResponse:
     except SynapseError as exc:
         raise HTTPException(502, "The homeserver rejected that action. Try again.") from exc
     return _answer(True, describe_sync_result(result), result.needs_power if result else None)
+
+
+@router.post("/widget/api/profile_sync")
+async def widget_profile_sync(request: Request) -> JSONResponse:
+    """Turn profile sync on or off for one of the caller's Profile Rooms
+    (the Profile page's switch, as ``;sync profile on|off``)."""
+    user = _session_user(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("room_id"), str) or not isinstance(body.get("on"), bool):
+        raise HTTPException(400, "Expected room_id and on")
+    record = await request.app.state.repository.get_local_actor_by_room_id(body["room_id"])
+    if record is None or record.matrix_user_id != user or not record.room_id:
+        return _answer(False, "That isn't one of your Profile Rooms.")
+    try:
+        result = await profile_sync.set_sync(request.app, record, body["on"])
+    except SynapseError as exc:
+        raise HTTPException(502, "The homeserver rejected that action. Try again.") from exc
+    if not body["on"]:
+        return _answer(True, "Profile sync is off. The room keeps its current name, avatar and banner.")
+    return _answer(True, "Profile sync is on. " + describe_sync_result(result), result.needs_power if result else None)
 
 
 @router.post("/widget/api/link_profile")

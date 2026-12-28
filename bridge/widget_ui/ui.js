@@ -639,6 +639,36 @@
   // onchange(checked, input). Returns the row, whose .input is the checkbox.
   function toggleRow(label, help, on, onchange, disabled) { return controlRow("switch", label, help, on, disabled, onchange); }
   function checkRow(label, on, onchange, disabled) { return controlRow("check", label, "", on, disabled, onchange); }
+  // The room's new name, avatar and banner reach the bridge's profile a
+  // moment after sync is turned on: look again a few times, and redraw
+  // (redraw(s)) when key(s) changes. alive() says whether it is still shown.
+  function watchProfile(load, key, shown, redraw, alive) {
+    let last = key(shown);
+    [2, 5, 10, 20, 40].forEach((seconds) => setTimeout(() => {
+      if (!alive()) return;
+      load().then((s) => {
+        if (!s || !alive() || key(s) === last) return;
+        last = key(s);
+        redraw(s);
+      }).catch(() => {});
+    }, seconds * 1000));
+  }
+  // The Profile page's profile sync switch for a Profile Room: its name,
+  // avatar and banner follow the owner's Matrix profile.
+  // onSynced() runs once it was turned on.
+  function profileSyncRow(api, roomId, on, onSynced) {
+    return toggleRow("Sync name, avatar and banner", "Keep this profile in step with your Matrix profile.", on, (checked, input) => {
+      input.disabled = true;
+      api("/widget/api/profile_sync", { method: "POST", body: { room_id: roomId, on: checked } })
+        .then((r) => {
+          if (r && r.ok === false) throw new Error(r.message || "Couldn't change profile sync.");
+          toast((r && r.message) || "Done.", !(r && r.needs_power));
+          if (checked && onSynced) onSynced();
+        })
+        .catch((e) => { toast(e.message, false); input.checked = !checked; })
+        .finally(() => { input.disabled = false; });
+    });
+  }
 
   // An input with its label on the border, as in Element's dialogs.
   function field(label, input) {
