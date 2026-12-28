@@ -11,6 +11,9 @@ the ``base_url`` passed in, which is always the primary one.
 
 from __future__ import annotations
 
+import hashlib
+import uuid
+
 from bridge import domains
 
 
@@ -24,6 +27,17 @@ def _place(base_url: str, username: str) -> tuple[str, str]:
 def actor_url(base_url: str, username: str) -> str:
     base, name = _place(base_url, username)
     return f"{base}/actor/{name}"
+
+
+def new_activity_id(actor_id: str, kind: str, about: str | None = None) -> str:
+    """An ID for an activity ``actor_id`` sends (``kind``: "announces",
+    "updates"...). Always under the actor's own address, never the
+    object's: the two can be on different domains (``bridge.domains``), and
+    servers reject an activity whose ID isn't on its actor's domain
+    (FEP-fe34). ``about`` (an object's ID) makes it the same every time for
+    that object, so an outbox gives the ID the activity was sent with."""
+    token = hashlib.sha256(about.encode()).hexdigest()[:32] if about else uuid.uuid4().hex
+    return f"{actor_id}/{kind}/{token}"
 
 
 def inbox_url(base_url: str, username: str) -> str:

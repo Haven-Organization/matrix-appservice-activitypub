@@ -83,6 +83,7 @@ from bridge.activitypub.urls import (
     main_key_id,
     media_url,
     moderators_url,
+    new_activity_id,
     outbox_url,
     username_from_actor_url,
 )
@@ -1255,7 +1256,7 @@ async def push_community_update(request: Request, community: LemmyCommunityRecor
     )
     published = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     update_activity = Activity(
-        id=f"{actor.id}/updates/{uuid.uuid4().hex}", type="Update", actor=owner_actor_id, object=actor.to_dict(),
+        id=new_activity_id(owner_actor_id, "updates"), type="Update", actor=owner_actor_id, object=actor.to_dict(),
         published=published, to=[AS_PUBLIC], cc=[actor.id], audience=actor.id,
     )
     followers = await repository.list_followers(community.username)
@@ -1649,7 +1650,7 @@ async def maybe_distribute_owned_community_message(request: Request, event: dict
         published=published, to=[AS_PUBLIC], cc=[community_actor_id], audience=community_actor_id,
     )
     announce_activity = Activity(
-        id=f"{own_object_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=community_actor_id,
+        id=new_activity_id(community_actor_id, "announces", own_object_id), type="Announce", actor=community_actor_id,
         object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, community.username)],
     )
@@ -1778,7 +1779,7 @@ async def maybe_federate_owned_community_edit(
         object=obj_dict, published=updated, to=[AS_PUBLIC], cc=[community_actor_id], audience=community_actor_id,
     )
     announce_activity = Activity(
-        id=f"{federated.ap_object_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=community_actor_id,
+        id=new_activity_id(community_actor_id, "announces"), type="Announce", actor=community_actor_id,
         object=update_activity.to_dict(), published=updated, to=[AS_PUBLIC],
         cc=[followers_url(base, community.username)],
     )
@@ -1954,7 +1955,7 @@ async def _reannounce_owned_community_content(
         published=published, to=[AS_PUBLIC], cc=[community_actor_id], audience=community_actor_id,
     )
     announce_activity = Activity(
-        id=f"{community_actor_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=community_actor_id,
+        id=new_activity_id(community_actor_id, "announces", create_obj.get("id")), type="Announce", actor=community_actor_id,
         object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, community.username)],
     )

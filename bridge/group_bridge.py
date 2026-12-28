@@ -78,6 +78,7 @@ from bridge.activitypub.urls import (
     inbox_url,
     main_key_id,
     media_url,
+    new_activity_id,
     outbox_url,
     username_from_actor_url,
 )
@@ -871,7 +872,7 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
         published=published, to=[AS_PUBLIC], cc=[group_actor_id], audience=group_actor_id,
     )
     announce_activity = Activity(
-        id=f"{own_object_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=group_actor_id,
+        id=new_activity_id(group_actor_id, "announces", own_object_id), type="Announce", actor=group_actor_id,
         object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, group.username)],
     )
@@ -975,7 +976,7 @@ async def _reannounce_owned_group_content(
         published=published, to=[AS_PUBLIC], cc=[group_actor_id], audience=group_actor_id,
     )
     announce_activity = Activity(
-        id=f"{group_actor_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=group_actor_id,
+        id=new_activity_id(group_actor_id, "announces", create_obj.get("id")), type="Announce", actor=group_actor_id,
         object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, group.username)],
     )

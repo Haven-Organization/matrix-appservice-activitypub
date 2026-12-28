@@ -86,6 +86,7 @@ from bridge.activitypub.urls import (
     moderators_url,
     affiliations_url,
     participants_url,
+    new_activity_id,
     outbox_url,
     shared_inbox_url,
     username_from_actor_url,
@@ -2080,7 +2081,9 @@ async def _fetch_community_outbox_items(
             audience=community_actor_id,
         )
         announce_activity = Activity(
-            id=f"{federated.ap_object_id}/announces/outbox", type="Announce", actor=community_actor_id,
+            # The plain boost's ID (bridge.group_announce.plain_boost), as this is one.
+            id=new_activity_id(community_actor_id, "announces", federated.ap_object_id) + "/boost",
+            type="Announce", actor=community_actor_id,
             object=federated.ap_object_id, published=page["published"], to=[AS_PUBLIC],
             cc=[followers_url(base, community.username)],
         )
@@ -2151,7 +2154,7 @@ async def _fetch_group_outbox_items(request: Request, *, group: GroupRecord, bas
             object=note_dict, published=published, to=[AS_PUBLIC], cc=[group_actor_id], audience=group_actor_id,
         )
         announce_activity = Activity(
-            id=f"{federated.ap_object_id}/announces/outbox", type="Announce", actor=group_actor_id,
+            id=new_activity_id(group_actor_id, "announces", federated.ap_object_id), type="Announce", actor=group_actor_id,
             object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
             cc=[followers_url(base, group.username)],
         )

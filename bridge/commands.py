@@ -239,7 +239,14 @@ from bridge.activitypub.remote_actor import (
     resolve_actor_inbox,
 )
 from bridge.activitypub.sanitize import strip_reply_fallback, strip_to_matrix_message
-from bridge.activitypub.urls import actor_url, followers_url, main_key_id, media_url, username_from_actor_url
+from bridge.activitypub.urls import (
+    actor_url,
+    followers_url,
+    main_key_id,
+    media_url,
+    new_activity_id,
+    username_from_actor_url,
+)
 from bridge.activitypub.webfinger import (
     WebfingerError,
     WebfingerNotFoundError,
@@ -8461,7 +8468,7 @@ async def _handle_publish(
         published=published, to=video.to, cc=video.cc,
     )
     announce_activity = Activity(
-        id=f"{video_id}/announces/{uuid.uuid4().hex}", type="Announce", actor=channel_actor_id, object=video_id,
+        id=new_activity_id(channel_actor_id, "announces", video_id), type="Announce", actor=channel_actor_id, object=video_id,
         published=published, to=video.to, cc=video.cc,
     )
 
@@ -8571,7 +8578,7 @@ async def _handle_unpublish(request: Request, *, sender: str, room_id: str, cont
     # for a recipient that had only ever seen an Accept from the channel
     # actor, never from the owner).
     delete_activity_as_channel = Activity(
-        id=f"{federated.ap_object_id}/deletes/{uuid.uuid4().hex}",
+        id=new_activity_id(channel_actor_id, "deletes"),
         type="Delete",
         actor=channel_actor_id,
         object=federated.ap_object_id,
@@ -8764,7 +8771,7 @@ async def _handle_edit(request: Request, *, sender: str, room_id: str, content: 
     # PeerTube 403 "Invalid signature" for a recipient that had only ever
     # seen an Accept from the channel actor, never from the owner).
     update_activity_as_channel = Activity(
-        id=f"{federated.ap_object_id}/updates/{uuid.uuid4().hex}", type="Update", actor=channel_actor_id,
+        id=new_activity_id(channel_actor_id, "updates"), type="Update", actor=channel_actor_id,
         object=video, published=updated, to=video.to, cc=video.cc,
     )
 
@@ -9023,7 +9030,7 @@ async def _handle_replace_video(request: Request, *, sender: str, room_id: str, 
     # PeerTube 403 "Invalid signature" for a recipient that had only ever
     # seen an Accept from the channel actor, never from the owner).
     update_activity_as_channel = Activity(
-        id=f"{federated.ap_object_id}/updates/{uuid.uuid4().hex}", type="Update", actor=channel_actor_id,
+        id=new_activity_id(channel_actor_id, "updates"), type="Update", actor=channel_actor_id,
         object=video, published=updated, to=video.to, cc=video.cc,
     )
 

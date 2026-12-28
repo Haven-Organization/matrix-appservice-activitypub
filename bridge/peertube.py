@@ -31,6 +31,7 @@ from bridge.activitypub.urls import (
     inbox_url,
     main_key_id,
     media_url,
+    new_activity_id,
     outbox_url,
     shared_inbox_url,
 )
@@ -479,7 +480,7 @@ async def reconstruct_video_activities(
         published=published_at, to=video.to, cc=video.cc,
     )
     announce_activity = Activity(
-        id=f"{federated.ap_object_id}/announces/outbox", type="Announce", actor=channel_actor_id,
+        id=new_activity_id(channel_actor_id, "announces", federated.ap_object_id), type="Announce", actor=channel_actor_id,
         object=federated.ap_object_id, published=published_at, to=video.to, cc=video.cc,
     )
     return create_activity, announce_activity
