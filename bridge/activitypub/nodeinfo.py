@@ -23,6 +23,7 @@ from fastapi import Request
 
 _TTL_SECONDS = 3600.0
 _MAX_ENTRIES = 5000
+_UNREACHABLE_TTL_SECONDS = 60
 _cache: dict[str, tuple[float, str | None]] = {}  # domain -> (fetched_at, software_name_or_None)
 
 # This bridge's own reported identity in the NodeInfo documents it serves.
@@ -65,6 +66,12 @@ async def remote_software_name(request: Request, domain: str) -> str | None:
             document.raise_for_status()
             name = (document.json().get("software") or {}).get("name")
             software_name = name.lower() if isinstance(name, str) else None
+    except httpx.TransportError:
+        # Out of reach, not without an answer: go by what it said before,
+        # and ask again soon.
+        software_name = cached[1] if cached is not None else None
+        _cache[domain] = (time.monotonic() - _TTL_SECONDS + _UNREACHABLE_TTL_SECONDS, software_name)
+        return software_name
     except (httpx.HTTPError, ValueError):
         software_name = None
 

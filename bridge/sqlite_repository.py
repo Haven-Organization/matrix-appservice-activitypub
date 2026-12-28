@@ -40,6 +40,7 @@ from bridge.repository import (
     LemmyCommunityRoom,
     MappedRoomRecord,
     PeerTubeChannelRecord,
+    PendingDelivery,
     PendingGuildFollow,
     PollVoteRecord,
     ReactionRecord,
@@ -189,6 +190,20 @@ CREATE TABLE IF NOT EXISTS processed_transactions (
 -- collides with an ancient one already recorded above -- gating on
 -- txn_id alone would then silently discard every event in it. event_id is
 -- a real content-derived identifier Synapse never reuses, restart or not.
+CREATE TABLE IF NOT EXISTS pending_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host TEXT NOT NULL,
+    target TEXT NOT NULL,
+    unresolved INTEGER NOT NULL,
+    activity TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    private_key_pem TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    attempts INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_deliveries_host ON pending_deliveries (host, id);
+
 CREATE TABLE IF NOT EXISTS processed_matrix_events (
     event_id TEXT PRIMARY KEY,
     processed_at REAL NOT NULL
@@ -2155,6 +2170,43 @@ class SqliteActorRepository:
 
     async def mark_transaction_processed(self, txn_id: str) -> None:
         await self._run(self._mark_transaction_processed, txn_id)
+
+    def _write(self, sql: str, parameters: tuple) -> None:
+        self._conn.execute(sql, parameters)
+        self._conn.commit()
+
+    async def add_pending_delivery(self, record: PendingDelivery) -> None:
+        await self._run(
+            self._write,
+            "INSERT INTO pending_deliveries "
+            "(host, target, unresolved, activity, key_id, private_key_pem, created_at, attempts) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (record.host, record.target, int(record.unresolved), record.activity, record.key_id,
+             record.private_key_pem, record.created_at, record.attempts),
+        )
+
+    def _list_pending_deliveries(self, host: str, after_id: int, limit: int) -> list[PendingDelivery]:
+        rows = self._conn.execute(
+            "SELECT id, host, target, unresolved, activity, key_id, private_key_pem, created_at, attempts "
+            "FROM pending_deliveries WHERE host = ? AND id > ? ORDER BY id LIMIT ?",
+            (host, after_id, limit),
+        ).fetchall()
+        return [PendingDelivery(*row[:3], bool(row[3]), *row[4:]) for row in rows]
+
+    async def list_pending_deliveries(self, host: str, after_id: int, limit: int) -> list[PendingDelivery]:
+        return await self._run(self._list_pending_deliveries, host, after_id, limit)
+
+    def _pending_delivery_hosts(self) -> list[str]:
+        return [row[0] for row in self._conn.execute("SELECT DISTINCT host FROM pending_deliveries").fetchall()]
+
+    async def pending_delivery_hosts(self) -> list[str]:
+        return await self._run(self._pending_delivery_hosts)
+
+    async def set_pending_delivery_attempts(self, delivery_id: int, attempts: int) -> None:
+        await self._run(self._write, "UPDATE pending_deliveries SET attempts = ? WHERE id = ?", (attempts, delivery_id))
+
+    async def delete_pending_delivery(self, delivery_id: int) -> None:
+        await self._run(self._write, "DELETE FROM pending_deliveries WHERE id = ?", (delivery_id,))
 
     def _has_processed_matrix_event(self, event_id: str) -> bool:
         row = self._conn.execute(

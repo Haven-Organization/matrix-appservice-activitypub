@@ -41,6 +41,7 @@ from bridge.repository import (
     LemmyCommunityRoom,
     MappedRoomRecord,
     PeerTubeChannelRecord,
+    PendingDelivery,
     PendingGuildFollow,
     PollVoteRecord,
     ReactionRecord,
@@ -207,6 +208,19 @@ _SCHEMA_STATEMENTS = [
     # on txn_id alone would then silently discard every event in it.
     # event_id is a real content-derived identifier Synapse never reuses,
     # restart or not.
+    """
+    CREATE TABLE IF NOT EXISTS pending_deliveries (
+        id BIGSERIAL PRIMARY KEY,
+        host TEXT NOT NULL,
+        target TEXT NOT NULL,
+        unresolved BOOLEAN NOT NULL,
+        activity TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        private_key_pem TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL,
+        attempts BIGINT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS processed_matrix_events (
         event_id TEXT PRIMARY KEY,
@@ -582,6 +596,7 @@ _SCHEMA_STATEMENTS = [
     "ON processed_transactions (processed_at)",
     # Same reasoning -- mark_matrix_event_processed's own opportunistic
     # cleanup runs on every single Matrix event this bridge is ever handed.
+    "CREATE INDEX IF NOT EXISTS idx_pending_deliveries_host ON pending_deliveries (host, id)",
     "CREATE INDEX IF NOT EXISTS idx_processed_matrix_events_processed_at "
     "ON processed_matrix_events (processed_at)",
     # Same backfill as SqliteActorRepository._migrate -- cheap and
@@ -1664,6 +1679,32 @@ class PostgresActorRepository:
                     "DELETE FROM processed_transactions WHERE processed_at < $1",
                     now - _TRANSACTION_RETENTION_SECONDS,
                 )
+
+    async def add_pending_delivery(self, record: PendingDelivery) -> None:
+        await self._pool.execute(
+            "INSERT INTO pending_deliveries "
+            "(host, target, unresolved, activity, key_id, private_key_pem, created_at, attempts) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            record.host, record.target, record.unresolved, record.activity, record.key_id,
+            record.private_key_pem, record.created_at, record.attempts,
+        )
+
+    async def list_pending_deliveries(self, host: str, after_id: int, limit: int) -> list[PendingDelivery]:
+        rows = await self._pool.fetch(
+            "SELECT id, host, target, unresolved, activity, key_id, private_key_pem, created_at, attempts "
+            "FROM pending_deliveries WHERE host = $1 AND id > $2 ORDER BY id LIMIT $3",
+            host, after_id, limit,
+        )
+        return [PendingDelivery(**dict(row)) for row in rows]
+
+    async def pending_delivery_hosts(self) -> list[str]:
+        return [row["host"] for row in await self._pool.fetch("SELECT DISTINCT host FROM pending_deliveries")]
+
+    async def set_pending_delivery_attempts(self, delivery_id: int, attempts: int) -> None:
+        await self._pool.execute("UPDATE pending_deliveries SET attempts = $2 WHERE id = $1", delivery_id, attempts)
+
+    async def delete_pending_delivery(self, delivery_id: int) -> None:
+        await self._pool.execute("DELETE FROM pending_deliveries WHERE id = $1", delivery_id)
 
     async def has_processed_matrix_event(self, event_id: str) -> bool:
         row = await self._pool.fetchrow(

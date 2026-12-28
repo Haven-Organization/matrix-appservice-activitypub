@@ -8,12 +8,18 @@ from contextvars import ContextVar
 import httpx
 from fastapi import Request
 
+from bridge.activitypub.delivery import UnresolvedInbox
 from bridge.activitypub.signatures import sign_request
 from bridge.activitypub.urls import main_key_id, username_from_actor_url
 
 
 class RemoteActorFetchError(Exception):
-    """Raised when a remote actor document can't be fetched or parsed."""
+    """Raised when a remote actor document can't be fetched or parsed.
+    ``temporary``: its server is out of reach just now."""
+
+    def __init__(self, message: str, *, temporary: bool = False) -> None:
+        super().__init__(message)
+        self.temporary = temporary
 
 
 # Documents already known by other means, by id, which fetch_actor returns
@@ -63,10 +69,15 @@ async def fetch_actor(request: Request, actor_id: str) -> dict:
     try:
         response = await request.app.state.http_client.get(actor_id, headers=headers)
     except httpx.HTTPError as exc:
-        raise RemoteActorFetchError(f"Failed to fetch actor {actor_id}: {exc}") from exc
+        raise RemoteActorFetchError(
+            f"Failed to fetch actor {actor_id}: {exc}", temporary=isinstance(exc, httpx.TransportError)
+        ) from exc
 
     if response.status_code >= 400:
-        raise RemoteActorFetchError(f"Failed to fetch actor {actor_id}: HTTP {response.status_code}")
+        raise RemoteActorFetchError(
+            f"Failed to fetch actor {actor_id}: HTTP {response.status_code}",
+            temporary=response.status_code >= 500 or response.status_code == 429,
+        )
 
     try:
         return response.json()
@@ -93,8 +104,9 @@ async def resolve_actor_inbox(request: Request, actor_id: str) -> str | None:
         return remote_room.inbox_url
     try:
         doc = await fetch_actor(request, actor_id)
-    except RemoteActorFetchError:
-        return None
+    except RemoteActorFetchError as exc:
+        # deliver_activity keeps it, and looks the inbox up again later.
+        return UnresolvedInbox(actor_id) if exc.temporary else None
     return doc.get("inbox")
 
 

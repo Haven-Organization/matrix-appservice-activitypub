@@ -2486,6 +2486,7 @@ async def _ensure_following(
             activity=follow_activity.to_dict(),
             key_id=main_key_id(base, actor_record.username),
             private_key_pem=actor_record.private_key_pem,
+            retry=False,
         )
     except DeliveryError as exc:
         logger.warning("Follow delivery failed for %s -> %s: %s", actor_record.username, remote_actor_id, exc)
@@ -2609,6 +2610,7 @@ async def send_guild_join_follow(
             activity=follow_activity.to_dict(),
             key_id=main_key_id(base, actor_record.username),
             private_key_pem=actor_record.private_key_pem,
+            retry=False,
         )
     except DeliveryError as exc:
         await repository.remove_pending_guild_follow(follow_id)

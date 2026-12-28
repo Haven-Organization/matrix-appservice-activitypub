@@ -20,6 +20,8 @@ from typing import AsyncIterator
 import httpx
 from fastapi import FastAPI
 
+from bridge.activitypub import delivery
+from bridge.activitypub.delivery_queue import DeliveryQueue
 from bridge.activitypub.routes import router as activitypub_router
 from bridge.activitypub.signatures import ActorKeyCache
 from bridge.activitypub.urls import main_key_id
@@ -267,6 +269,9 @@ def create_app(
                 avatar_mxc=app.state.config.appservice.bot_avatar_mxc,
             )
 
+        delivery.queue = DeliveryQueue(app)
+        await delivery.queue.load()
+        delivery_task = asyncio.create_task(delivery.queue.run())
         sync_task = asyncio.create_task(third_party_profile_sync_loop(app))
         outage_task = asyncio.create_task(outage_recovery_loop(app))
         profile_sync_task = asyncio.create_task(profile_sync.profile_sync_loop(app))
@@ -276,6 +281,12 @@ def create_app(
             sync_task.cancel()
             outage_task.cancel()
             profile_sync_task.cancel()
+            delivery_task.cancel()
+            try:
+                await delivery_task
+            except asyncio.CancelledError:
+                pass
+            delivery.queue = None
             try:
                 await profile_sync_task
             except asyncio.CancelledError:

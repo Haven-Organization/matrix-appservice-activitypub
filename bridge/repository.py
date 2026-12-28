@@ -324,6 +324,24 @@ class MappedRoomRecord:
 
 
 @dataclass(frozen=True)
+class PendingDelivery:
+    """An activity a server couldn't take yet (see
+    ``bridge.activitypub.delivery_queue``). ``target`` is the inbox, or the
+    actor's ID if ``unresolved``. The key is kept with it because a deleted
+    profile's own ``Delete`` outlives the profile."""
+
+    id: int
+    host: str
+    target: str
+    unresolved: bool
+    activity: str
+    key_id: str
+    private_key_pem: str
+    created_at: float
+    attempts: int
+
+
+@dataclass(frozen=True)
 class PendingGuildFollow:
     """An outstanding FEP-bebd guild-join Follow, between sending it and the
     guild's Accept/Reject arriving back over the inbox -- unlike an ordinary
@@ -1474,6 +1492,20 @@ class ActorRepository(Protocol):
 
     async def mark_matrix_event_processed(self, event_id: str) -> None: ...
 
+    async def add_pending_delivery(self, record: PendingDelivery) -> None:
+        """Queue it last; its ``id`` is assigned here."""
+        ...
+
+    async def list_pending_deliveries(self, host: str, after_id: int, limit: int) -> list[PendingDelivery]:
+        """Oldest first."""
+        ...
+
+    async def pending_delivery_hosts(self) -> list[str]: ...
+
+    async def set_pending_delivery_attempts(self, delivery_id: int, attempts: int) -> None: ...
+
+    async def delete_pending_delivery(self, delivery_id: int) -> None: ...
+
     async def is_media_published(self, mxc_uri: str) -> bool:
         """Whether ``mxc_uri`` is one the bridge has actually published as public
         ActivityPub-facing content (a local actor's avatar, or a Profile Room
@@ -1767,6 +1799,8 @@ class InMemoryActorRepository:
         self._third_party_allows: dict[tuple[str, str], ThirdPartyAllowRecord] = {}
         self._instance_logins: dict[tuple[str, str], InstanceLoginRecord] = {}
         self._pending_guild_follows: dict[str, PendingGuildFollow] = {}
+        self._pending_deliveries: dict[int, PendingDelivery] = {}
+        self._last_delivery_id = 0
         self._guild_memberships: dict[tuple[str, str], GuildMembership] = {}
         self._guild_spaces: dict[str, str] = {}
         self._guild_channels: dict[str, GuildChannel] = {}
@@ -2358,6 +2392,23 @@ class InMemoryActorRepository:
         self._processed_event_order.append(event_id)
         while len(self._processed_event_order) > _MAX_TRACKED_TRANSACTIONS:
             self._processed_event_ids.discard(self._processed_event_order.popleft())
+
+    async def add_pending_delivery(self, record: PendingDelivery) -> None:
+        self._last_delivery_id += 1
+        self._pending_deliveries[self._last_delivery_id] = replace(record, id=self._last_delivery_id)
+
+    async def list_pending_deliveries(self, host: str, after_id: int, limit: int) -> list[PendingDelivery]:
+        return [r for r in self._pending_deliveries.values() if r.host == host and r.id > after_id][:limit]
+
+    async def pending_delivery_hosts(self) -> list[str]:
+        return sorted({r.host for r in self._pending_deliveries.values()})
+
+    async def set_pending_delivery_attempts(self, delivery_id: int, attempts: int) -> None:
+        if delivery_id in self._pending_deliveries:
+            self._pending_deliveries[delivery_id] = replace(self._pending_deliveries[delivery_id], attempts=attempts)
+
+    async def delete_pending_delivery(self, delivery_id: int) -> None:
+        self._pending_deliveries.pop(delivery_id, None)
 
     async def is_media_published(self, mxc_uri: str) -> bool:
         return mxc_uri in self._published_media

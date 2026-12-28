@@ -181,6 +181,7 @@ async def establish_group_follow(
         await deliver_activity(
             http_client, inbox_url=inbox, activity=follow_activity.to_dict(),
             key_id=main_key_id(base, actor_record.username), private_key_pem=actor_record.private_key_pem,
+            retry=False,
         )
     except DeliveryError as exc:
         return group_room.room_id, str(exc)

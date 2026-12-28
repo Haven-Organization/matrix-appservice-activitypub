@@ -788,7 +788,7 @@ sudo -u postgres createdb --owner matrix_appservice_activitypub matrix_appservic
 
 **Default:** `15` (seconds)
 
-Timeout for outgoing ActivityPub HTTP requests: inbox delivery, actor/webfinger lookups.
+Timeout for outgoing ActivityPub HTTP requests: inbox delivery, actor/webfinger lookups. A delivery that times out is tried again later, for up to 3 days.
 
 ---
 

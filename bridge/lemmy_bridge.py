@@ -192,6 +192,7 @@ async def establish_lemmy_community_follow(
             http_client, inbox_url=inbox, activity=follow_activity.to_dict(),
             key_id=main_key_id(config.bridge.public_base_url, actor_record.username),
             private_key_pem=actor_record.private_key_pem,
+            retry=False,
         )
     except DeliveryError as exc:
         return community_room.room_id, str(exc)
