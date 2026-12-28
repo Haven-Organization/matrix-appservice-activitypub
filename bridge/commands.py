@@ -1604,6 +1604,12 @@ def _help_sections(
                     "everything else in this section. If you own more than one identity, lists them and "
                     "asks you to pick which with no selector given, so this can't land on the wrong one.",
                 ),
+                (
+                    f"{_COMMAND_PREFIX}delete channel|community|group [<id>]",
+                    "Permanently delete a channel, community or group you host here and send its followers a "
+                    "Delete. Irreversible. The room stays, as an ordinary Matrix room. The id can be omitted "
+                    "when run inside that room.",
+                ),
             ],
         ),
     }

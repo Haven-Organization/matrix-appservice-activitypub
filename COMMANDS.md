@@ -537,7 +537,7 @@ Following/mirroring a remote Lemmy community (`bridge.lemmy_communities_enabled`
 
 **Who can run it:** Any local user with a linked profile who controls the target room.
 
-**Notes:** A lasting change to what the room IS, same category as [`;link profile`](#link-profile) -- not reversible by an `;unlink` command (none exists for communities yet).
+**Notes:** A lasting change to what the room IS, same category as [`;link profile`](#link-profile). There is no `;unlink` for communities. To end one, use [`;delete community`](#delete-profile--delete-channel--delete-community--delete-group): it sends followers a `Delete` and leaves the room as an ordinary Matrix room.
 
 ---
 
@@ -565,7 +565,7 @@ Following/mirroring a remote FEP-1b12 Group, and -- separately -- hosting your o
 
 **Who can run it:** Any local user with a linked profile who controls the target room.
 
-**Notes:** A lasting change to what the room IS, same category as [`;link profile`](#link-profile)/[`;link community`](#link-community-id) -- not reversible by an `;unlink` command (none exists for Groups yet).
+**Notes:** A lasting change to what the room IS, same category as [`;link profile`](#link-profile)/[`;link community`](#link-community-id). There is no `;unlink` for Groups. To end one, use [`;delete group`](#delete-profile--delete-channel--delete-community--delete-group): it sends followers a `Delete` and leaves the room as an ordinary Matrix room.
 
 ---
 
