@@ -1639,7 +1639,7 @@ async def maybe_distribute_owned_community_message(request: Request, event: dict
             "to": [community_actor_id, AS_PUBLIC], "cc": [], "audience": community_actor_id,
         }
 
-        attachment = build_ap_attachment(base, content)
+        attachment = build_ap_attachment(domains.base_of(actor_record.username, base), content)
         if attachment is not None:
             await repository.mark_media_published(content["url"])
             obj_dict["attachment"] = [_lemmy_post_attachment(attachment)]
@@ -1716,7 +1716,7 @@ async def maybe_federate_owned_community_edit(
 
     raw_body = strip_reply_fallback(new_content.get("body") or "")
     updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    attachment = build_ap_attachment(base, new_content)
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), new_content)
     if attachment is not None:
         await repository.mark_media_published(new_content["url"])
 

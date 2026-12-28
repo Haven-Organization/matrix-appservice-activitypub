@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import Request
 from PIL import Image, UnidentifiedImageError
 
+from bridge import domains
 from bridge.activitypub.urls import media_url, resolve_own_media_proxy_mxc
 from bridge.converted_video import prepare as prepare_video, use_known_copy
 from bridge.repository import ActorRepository
@@ -725,7 +726,7 @@ def build_ap_attachment(base_url: str, content: dict) -> dict | None:
     return attachment
 
 
-async def resolve_reconstructed_attachment(request: Request, content: dict) -> dict | None:
+async def resolve_reconstructed_attachment(request: Request, content: dict, *, author: str = "") -> dict | None:
     """``build_ap_attachment``, extended to also recognize an encrypted
     attachment that was already confirmed and decrypted once before (see
     ``decrypt_and_reupload_encrypted_attachment``) -- for a route
@@ -744,8 +745,11 @@ async def resolve_reconstructed_attachment(request: Request, content: dict) -> d
     Best-effort: an encrypted attachment nobody ever confirmed (still
     genuinely unresolved) returns None, same as ``build_ap_attachment``
     already does for any other unrecognized message -- there's truly
-    nothing servable to show for that case either."""
-    base_url = request.app.state.config.bridge.public_base_url
+    nothing servable to show for that case either.
+
+    ``author``, the local username of whoever posted it, puts the link on
+    their own domain, as it was sent."""
+    base_url = domains.base_of(author, request.app.state.config.bridge.public_base_url)
     repository: ActorRepository = request.app.state.repository
     encrypted_mxc = unresolvable_encrypted_attachment_mxc(content)
     if encrypted_mxc is not None:

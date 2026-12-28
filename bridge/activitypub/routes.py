@@ -1524,7 +1524,7 @@ async def _reconstruct_note_from_matrix_event(
     # is otherwise correctly rendered from.
     raw_event_content = matrix_event.get("content") or {}
     event_content = _effective_event_content(matrix_event)
-    attachment = await resolve_reconstructed_attachment(request, event_content)
+    attachment = await resolve_reconstructed_attachment(request, event_content, author=username)
     body, content_html, quote_uri, attachment, sibling = await _reconstruct_note_body(
         request, federated, event_content, attachment, raw_event_content=raw_event_content,
         sender=matrix_event.get("sender") or "",
@@ -1928,7 +1928,7 @@ async def _served_note(request: Request, *, federated: FederatedEvent, username:
     # _effective_event_content's docstring).
     raw_event_content = matrix_event.get("content") or {}
     event_content = _effective_event_content(matrix_event)
-    attachment = await resolve_reconstructed_attachment(request, event_content)
+    attachment = await resolve_reconstructed_attachment(request, event_content, author=username)
     _body, content_html, quote_uri, attachment, sibling = await _reconstruct_note_body(
         request, federated, event_content, attachment, raw_event_content=raw_event_content,
         sender=matrix_event.get("sender") or "",
@@ -2050,7 +2050,7 @@ async def _reconstruct_lemmy_page(
         "cc": [],
         "audience": community_actor_id,
     }
-    attachment = await resolve_reconstructed_attachment(request, event_content)
+    attachment = await resolve_reconstructed_attachment(request, event_content, author=username_from_actor_url(base, federated.author_actor_id) or "")
     if attachment is not None:
         page["attachment"] = [_lemmy_post_attachment(attachment)]
     return page

@@ -7695,17 +7695,9 @@ async def maybe_handle_link_community_confirmation(request: Request, event: dict
     if _LINK_COMMUNITY_WARNING_MARKER not in warning_body:
         return False
 
-    # Character class must match sanitize_localpart_component's own allowed
-    # set (bridge/ghosts.py's _UNSAFE_CHARS_RE: a-z0-9._=-/), not just
-    # a-z0-9_ -- a community/group id sanitized from a room alias like
-    # "#hwtofedi:doesnmlab.xyz" keeps its dot (e.g. "_hwtofedi_doesnmlab.xyz"),
-    # and a too-narrow class here makes the whole match fail, silently
-    # dropping every "confirm" reply for such an id (confirmed live
-    # 2026-11-01: a real ";link group" confirm got "Not sure what you mean").
-    match = re.search(r"\(([a-z0-9._=\-/]+)@", warning_body)
-    if match is None:
+    community_id = _extract_warned_username(_LINK_COMMUNITY_WARNING_MARKER, warning_body)
+    if community_id is None:
         return False
-    community_id = match.group(1)
 
     token = _command_relates_to_var.set(_preserve_command_thread(content, event.get("event_id")))
     try:
@@ -8011,14 +8003,9 @@ async def maybe_handle_link_group_confirmation(request: Request, event: dict) ->
     if _LINK_GROUP_WARNING_MARKER not in warning_body:
         return False
 
-    # See the identical comment in maybe_handle_link_community_confirmation
-    # above -- same bug, same fix: the character class has to match every
-    # char sanitize_localpart_component can actually produce, not just
-    # a-z0-9_.
-    match = re.search(r"\(([a-z0-9._=\-/]+)@", warning_body)
-    if match is None:
+    group_id = _extract_warned_username(_LINK_GROUP_WARNING_MARKER, warning_body)
+    if group_id is None:
         return False
-    group_id = match.group(1)
 
     token = _command_relates_to_var.set(_preserve_command_thread(content, event.get("event_id")))
     try:
@@ -9570,17 +9557,18 @@ async def _resolve_identity_for_destructive_command(
 
 
 def _extract_warned_username(marker: str, body: str) -> str | None:
-    """Pulls the ``username`` back out of a
-    ``f"{marker} ({username}@{domain})."``-shaped warning body (see
-    ``_handle_delete_profile``/``_handle_unlink_profile``) -- so the
+    """Pulls the stored username back out of a warning that starts
+    ``f"{marker} ({domains.handle(username, at=False)})"`` -- so the
     "confirm" reply, sent well after the identity was chosen, acts on the
     SAME identity that was actually warned about, not whatever ambiguous
     thing a fresh ``sender``-only lookup might resolve to once multiple
-    identities exist. ``None`` if the body doesn't match the expected
-    shape at all (shouldn't happen for a body that already matched the
-    marker check right before this is called)."""
-    match = re.search(rf"{re.escape(marker)} \(([^@\s]+)@", body)
-    return match.group(1) if match else None
+    identities exist. The domain is part of it: ``alice`` and
+    ``alice@example.com`` are two actors (``bridge.domains``). ``None`` if
+    the body names nobody on one of our own domains."""
+    match = re.search(rf"{re.escape(marker)} \(([^@\s()]+)@([^\s()]+)\)", body)
+    if match is None or not domains.is_ours(match.group(2)):
+        return None
+    return domains.stored(match.group(1), match.group(2).lower())
 
 
 _UNLINK_PROFILE_WARNING_MARKER = "This will detach this room from your fediverse identity"
@@ -10202,7 +10190,13 @@ async def _resolve_hosted_entity_for_destructive_command(
 
     argument = argument.strip()
     if argument:
-        entity = await get_by_username(sanitize_localpart_component(argument))
+        # "<id>@<domain>", or just "<id>": sender's own domain first.
+        typed, _, typed_domain = argument.lstrip("@!").partition("@")
+        name = sanitize_localpart_component(typed)
+        entity = None
+        for domain in [typed_domain.lower()] if typed_domain else dict.fromkeys([domains.user_domain(sender), domains.primary()]):
+            if entity is None and domains.is_ours(domain):
+                entity = await get_by_username(domains.stored(name, domain))
         if entity is None:
             await _notice(request, room_id, f'No {kind} "{argument}" found.')
             return None
@@ -10231,7 +10225,7 @@ async def _resolve_hosted_entity_for_destructive_command(
         return None
     if len(owned) == 1:
         return owned[0]
-    listing = "\n".join(f"- {e.username}" for e in owned)
+    listing = "\n".join(f"- {domains.handle(e.username, at=False)}" for e in owned)
     await _notice(
         request, room_id, f'Which {kind}? Run "{_COMMAND_PREFIX}delete {kind} <id>" with one of:\n{listing}',
     )
