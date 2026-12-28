@@ -1051,7 +1051,7 @@ async def maybe_distribute_community_message(request: Request, event: dict) -> b
         return True
 
     create_activity = Activity(
-        id=f"{own_actor_id}/activities/{uuid.uuid4().hex}", type="Create", actor=own_actor_id,
+        id=f"{note_id}/activity", type="Create", actor=own_actor_id,
         object=note.to_dict(), to=note.to, cc=note.cc, published=published,
         audience=community_room.community_actor_id,
     )
@@ -1775,7 +1775,8 @@ async def maybe_federate_owned_community_edit(
             obj_dict["attachment"] = [attachment]
 
     update_activity = Activity(
-        id=f"{federated.ap_object_id}#updates/{uuid.uuid4().hex}", type="Update", actor=own_actor_id,
+        # Named after the edit, so it can be served (routes.get_post_update).
+        id=new_activity_id(federated.ap_object_id, "updates", matrix_event_id), type="Update", actor=own_actor_id,
         object=obj_dict, published=updated, to=[AS_PUBLIC], cc=[community_actor_id], audience=community_actor_id,
     )
     announce_activity = Activity(
@@ -1840,7 +1841,7 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
             community_room=_as_community_room(community, base=base),
         )
         if federated is not None:
-            await _reannounce_owned_community_content(request, community=community, create_obj=obj, author_actor_id=author_actor_id)
+            await _reannounce_owned_community_content(request, community=community, activity=activity, post=obj)
         return True
 
     if obj_type == "Note":
@@ -1867,7 +1868,7 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
                 community_room=_as_community_room(community, base=base),
             )
             if federated is not None:
-                await _reannounce_owned_community_content(request, community=community, create_obj=obj, author_actor_id=author_actor_id)
+                await _reannounce_owned_community_content(request, community=community, activity=activity, post=obj)
             return True
         parent = await repository.get_federated_event_by_ap_object(in_reply_to)
         if parent is None:
@@ -1886,7 +1887,7 @@ async def maybe_handle_owned_community_create(request: Request, activity: Activi
 
         federated = await _mirror_note_as_reply(request, obj, parent, author_actor_id)
         if federated is not None:
-            await _reannounce_owned_community_content(request, community=community, create_obj=obj, author_actor_id=author_actor_id)
+            await _reannounce_owned_community_content(request, community=community, activity=activity, post=obj)
         return True
 
     return False
@@ -1945,18 +1946,18 @@ def _as_community_room(community: LemmyCommunityRecord, *, base: str) -> LemmyCo
 
 
 async def _reannounce_owned_community_content(
-    request: Request, *, community: LemmyCommunityRecord, create_obj: dict, author_actor_id: str,
+    request: Request, *, community: LemmyCommunityRecord, activity: Activity, post: dict,
 ) -> None:
+    """Announce a member's ``activity`` (the ``Create`` of ``post``) to the
+    followers exactly as it was received, as FEP-1b12 requires: a server that
+    doesn't trust the copy inside the Announce fetches the Create by its ID,
+    so that must be the one the member's own server gave it."""
     base = request.app.state.config.bridge.public_base_url
     community_actor_id = actor_url(base, community.username)
-    published = create_obj.get("published") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    create_activity = Activity(
-        id=f"{create_obj.get('id', '')}/activity", type="Create", actor=author_actor_id, object=create_obj,
-        published=published, to=[AS_PUBLIC], cc=[community_actor_id], audience=community_actor_id,
-    )
+    published = post.get("published") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     announce_activity = Activity(
-        id=new_activity_id(community_actor_id, "announces", create_obj.get("id")), type="Announce", actor=community_actor_id,
-        object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
+        id=new_activity_id(community_actor_id, "announces", post.get("id")), type="Announce", actor=community_actor_id,
+        object=activity.raw or activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, community.username)],
     )
     repository = request.app.state.repository
@@ -1964,7 +1965,7 @@ async def _reannounce_owned_community_content(
     await deliver_announce(
         request, announce=announce_activity, followers=await repository.list_followers(community.username),
         key_id=main_key_id(base, community.username), private_key_pem=community.private_key_pem,
-        skip=author_actor_id, what="re-announced community content",
+        skip=activity.actor, what="re-announced community content",
     )
 
 

@@ -473,7 +473,7 @@ async def maybe_distribute_group_room_message(request: Request, event: dict) -> 
         return True
 
     create_activity = Activity(
-        id=f"{own_actor_id}/activities/{uuid.uuid4().hex}", type="Create", actor=own_actor_id,
+        id=f"{note_id}/activity", type="Create", actor=own_actor_id,
         object=note.to_dict(), to=note.to, cc=note.cc, published=published, audience=group_room.group_actor_id,
     )
     http_client = request.app.state.http_client
@@ -948,7 +948,7 @@ async def maybe_handle_owned_group_create(request: Request, activity: Activity) 
         )
 
     if federated is not None:
-        await _reannounce_owned_group_content(request, group=group, create_obj=obj, author_actor_id=author_actor_id)
+        await _reannounce_owned_group_content(request, group=group, activity=activity, post=obj)
     return True
 
 
@@ -966,18 +966,18 @@ async def _addressed_owned_group(request: Request, obj: dict) -> GroupRecord | N
 
 
 async def _reannounce_owned_group_content(
-    request: Request, *, group: GroupRecord, create_obj: dict, author_actor_id: str,
+    request: Request, *, group: GroupRecord, activity: Activity, post: dict,
 ) -> None:
+    """Announce a member's ``activity`` (the ``Create`` of ``post``) to the
+    followers exactly as it was received, as FEP-1b12 requires: a server that
+    doesn't trust the copy inside the Announce fetches the Create by its ID,
+    so that must be the one the member's own server gave it."""
     base = request.app.state.config.bridge.public_base_url
     group_actor_id = actor_url(base, group.username)
-    published = create_obj.get("published") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    create_activity = Activity(
-        id=f"{create_obj.get('id', '')}/activity", type="Create", actor=author_actor_id, object=create_obj,
-        published=published, to=[AS_PUBLIC], cc=[group_actor_id], audience=group_actor_id,
-    )
+    published = post.get("published") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     announce_activity = Activity(
-        id=new_activity_id(group_actor_id, "announces", create_obj.get("id")), type="Announce", actor=group_actor_id,
-        object=create_activity.to_dict(), published=published, to=[AS_PUBLIC],
+        id=new_activity_id(group_actor_id, "announces", post.get("id")), type="Announce", actor=group_actor_id,
+        object=activity.raw or activity.to_dict(), published=published, to=[AS_PUBLIC],
         cc=[followers_url(base, group.username)],
     )
     repository = request.app.state.repository
@@ -985,5 +985,5 @@ async def _reannounce_owned_group_content(
     await deliver_announce(
         request, announce=announce_activity, followers=await repository.list_followers(group.username),
         key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem,
-        skip=author_actor_id, what="re-announced Group content",
+        skip=activity.actor, what="re-announced Group content",
     )

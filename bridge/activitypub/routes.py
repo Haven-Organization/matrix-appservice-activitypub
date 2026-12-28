@@ -1878,6 +1878,43 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
     if _prefers_html(request):
         return await _thread_page_response(request, federated, ap_object_id)
 
+    note, _matrix_event = await _served_note(request, federated=federated, username=username)
+    # Note.to_dict() has no @context of its own -- normally fine, since a
+    # Note is always embedded inside something that provides one (an
+    # Activity, or this same outbox's own OrderedCollection), but THIS
+    # route serves it as its own top-level document with nothing wrapping
+    # it. Without @context, extension terms like quoteUri/_misskey_quote
+    # aren't valid JSON-LD at all to a strict processor -- just unresolved,
+    # ignorable keys -- which is exactly what was happening here: Misskey
+    # fetching this same Note fresh (e.g. to resolve _misskey_quote's own
+    # target) never saw quote data at all, even though the originally
+    # delivered Create (which DOES carry @context, inherited by its
+    # embedded object) had it right from the start.
+    return _activity_json({"@context": JSON_LD_CONTEXT, **note.to_dict()})
+
+
+async def _group_of_room(request: Request, room_id: str) -> tuple[str, bool] | None:
+    """``(actor ID, hosted here)`` of the Group or community ``room_id``
+    belongs to, one of our own or a mirrored one, or None."""
+    base = request.app.state.config.bridge.public_base_url
+    repository: ActorRepository = request.app.state.repository
+    hosted = await repository.get_lemmy_community_by_room_id(room_id) or await repository.get_group_by_room_id(room_id)
+    if hosted is not None:
+        return actor_url(base, hosted.username), True
+    community_room = await repository.get_lemmy_community_room_by_room_id(room_id)
+    if community_room is not None:
+        return community_room.community_actor_id, False
+    group_room = await repository.get_group_room_by_room_id(room_id)
+    return (group_room.group_actor_id, False) if group_room is not None else None
+
+
+async def _served_note(request: Request, *, federated: FederatedEvent, username: str) -> tuple[Note, dict]:
+    """The Note ``get_note`` and ``get_post_create`` serve, and the Matrix
+    event it was rebuilt from. 404 if that's gone, 410 once redacted."""
+    config = request.app.state.config
+    base = config.bridge.public_base_url
+    repository: ActorRepository = request.app.state.repository
+    ap_object_id = federated.ap_object_id
     bot_mxid = f"@{config.appservice.bot_localpart}:{config.synapse.server_name}"
     try:
         matrix_event = await request.app.state.synapse.get_event(
@@ -1946,30 +1983,29 @@ async def get_note(request: Request, username: str, note_id: str) -> Response:
             content_html = matrix_body_to_note_html(tacked_body, formatted_body, mention_links)
         note_tags.append({"type": "Mention", "href": owner_actor_id, "name": owner_handle})
 
-    note = Note(
+    # A post in a Group or community is addressed to it, as it was sent: a
+    # server that fetches it instead of trusting the delivered copy would
+    # otherwise take it for an ordinary post.
+    cc = [followers_url(base, username)]
+    group = await _group_of_room(request, federated.room_id)
+    if group is not None:
+        cc = [group[0]] if group[1] else [group[0], *cc]
+        if group[0] not in {tag.get("href") for tag in note_tags}:
+            note_tags.append({"type": "Mention", "href": group[0]})
+
+    return Note(
         id=ap_object_id,
         attributed_to=actor_url(base, username),
         content=content_html,
         published=_matrix_ts_to_iso(matrix_event.get("origin_server_ts")),
         to=[AS_PUBLIC],
-        cc=[followers_url(base, username)],
+        cc=cc,
         in_reply_to=in_reply_to,
         attachment=[attachment] if attachment else [],
         tag=note_tags,
         quote_uri=quote_uri,
-    )
-    # Note.to_dict() has no @context of its own -- normally fine, since a
-    # Note is always embedded inside something that provides one (an
-    # Activity, or this same outbox's own OrderedCollection), but THIS
-    # route serves it as its own top-level document with nothing wrapping
-    # it. Without @context, extension terms like quoteUri/_misskey_quote
-    # aren't valid JSON-LD at all to a strict processor -- just unresolved,
-    # ignorable keys -- which is exactly what was happening here: Misskey
-    # fetching this same Note fresh (e.g. to resolve _misskey_quote's own
-    # target) never saw quote data at all, even though the originally
-    # delivered Create (which DOES carry @context, inherited by its
-    # embedded object) had it right from the start.
-    return _activity_json({"@context": JSON_LD_CONTEXT, **note.to_dict()})
+        audience=group[0] if group is not None else None,
+    ), matrix_event
 
 
 async def _reconstruct_lemmy_page(
@@ -1991,14 +2027,14 @@ async def _reconstruct_lemmy_page(
         return None
 
     event_content = _effective_event_content(matrix_event)
-    from bridge.lemmy_bridge import _title_and_body_from_message
+    from bridge.lemmy_bridge import _lemmy_post_attachment, _title_and_body_from_message
 
     title, body = _title_and_body_from_message((event_content.get("body") or "").strip())
     if not title:
         return None
 
     community_actor_id = actor_url(base, community.username)
-    return {
+    page = {
         "id": federated.ap_object_id,
         "type": "Page",
         "attributedTo": federated.author_actor_id,
@@ -2014,6 +2050,85 @@ async def _reconstruct_lemmy_page(
         "cc": [],
         "audience": community_actor_id,
     }
+    attachment = await resolve_reconstructed_attachment(request, event_content)
+    if attachment is not None:
+        page["attachment"] = [_lemmy_post_attachment(attachment)]
+    return page
+
+
+@router.api_route("/actor/{username}/{kind}/{post_id}/activity", methods=["GET", "HEAD"])
+async def get_post_create(request: Request, username: str, kind: str, post_id: str) -> Response:
+    """The ``Create`` a note or community post was sent with, at its own ID.
+    A Group's Announce carries the poster's Create, and when the two are on
+    different domains the receiver doesn't trust that copy: Mitra fetches
+    the Create by its ID instead, and drops the post if it can't."""
+    return await _served_post_activity(request, username=username, kind=kind, post_id=post_id)
+
+
+@router.api_route("/actor/{username}/{kind}/{post_id}/updates/{update_id}", methods=["GET", "HEAD"])
+async def get_post_update(request: Request, username: str, kind: str, post_id: str, update_id: str) -> Response:
+    """The ``Update`` a community post's latest edit was sent with, for the
+    same reason as ``get_post_create``. An edit replaced by a later one is
+    gone: its text isn't what the post says any more."""
+    return await _served_post_activity(request, username=username, kind=kind, post_id=post_id, update_id=update_id)
+
+
+async def _served_post_activity(
+    request: Request, *, username: str, kind: str, post_id: str, update_id: str | None = None,
+) -> Response:
+    if kind not in ("notes", "posts"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    config = request.app.state.config
+    base = config.bridge.public_base_url
+    await _get_actor_record(request, username)
+    repository: ActorRepository = request.app.state.repository
+    own_actor_id = actor_url(base, username)
+    ap_object_id = f"{own_actor_id}/{kind}/{post_id}"
+    federated = await repository.get_federated_event_by_ap_object(ap_object_id)
+    # Exactly what the post's own address refuses: see get_note on DMs.
+    if (
+        federated is None or federated.author_actor_id != own_actor_id
+        or await _is_private_room(repository, federated.room_id)
+    ):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    if kind == "notes":
+        note, matrix_event = await _served_note(request, federated=federated, username=username)
+        post = note.to_dict()
+    else:
+        community = await repository.get_lemmy_community_by_room_id(federated.room_id)
+        if community is None:
+            raise HTTPException(status_code=404, detail="Not Found")
+        page = await _reconstruct_lemmy_page(request, federated=federated, community=community, base=base)
+        if page is None:
+            raise HTTPException(status_code=410, detail="Gone")
+        post = page
+
+    activity_type, activity_id, published = "Create", f"{ap_object_id}/activity", post["published"]
+    if update_id is not None:
+        if kind == "posts":
+            try:
+                matrix_event = await request.app.state.synapse.get_event(
+                    federated.room_id, federated.event_id,
+                    as_user_id=f"@{config.appservice.bot_localpart}:{config.synapse.server_name}",
+                )
+            except SynapseError:
+                raise HTTPException(status_code=404, detail="Not Found")
+        edit = ((matrix_event.get("unsigned") or {}).get("m.relations") or {}).get("m.replace") or {}
+        edit_event_id = edit.get("event_id")
+        activity_type = "Update"
+        activity_id = new_activity_id(ap_object_id, "updates", edit_event_id) if edit_event_id else ""
+        if activity_id != f"{ap_object_id}/updates/{update_id}":
+            raise HTTPException(status_code=404, detail="Not Found")
+        published = _matrix_ts_to_iso(edit.get("origin_server_ts"))
+        post = {**post, "updated": published}
+
+    audience = post.get("audience")
+    activity = Activity(
+        id=activity_id, type=activity_type, actor=own_actor_id, object=post, published=published,
+        to=[AS_PUBLIC], cc=[audience] if post["type"] == "Page" else post["cc"], audience=audience,
+    )
+    return _activity_json(activity.to_dict())
 
 
 async def _list_owned_community_post_events(
@@ -2143,6 +2258,16 @@ async def _fetch_group_outbox_items(request: Request, *, group: GroupRecord, bas
         published = datetime.fromtimestamp(
             (matrix_event.get("origin_server_ts") or 0) / 1000, tz=timezone.utc
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if username_from_actor_url(base, federated.author_actor_id) is None:
+            # Another server's post: its Create isn't ours to rebuild (it was
+            # announced as received), so this is the plain boost of the post
+            # (bridge.group_announce.plain_boost).
+            items.append(Activity(
+                id=new_activity_id(group_actor_id, "announces", federated.ap_object_id) + "/boost",
+                type="Announce", actor=group_actor_id, object=federated.ap_object_id, published=published,
+                to=[AS_PUBLIC], cc=[followers_url(base, group.username)],
+            ).to_dict())
+            continue
         note_dict = {
             "id": federated.ap_object_id, "type": "Note", "attributedTo": federated.author_actor_id,
             "content": matrix_body_to_note_html(body, content.get("formatted_body")),

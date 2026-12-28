@@ -462,6 +462,9 @@ class Activity:
     # tell a genuine pin apart from AS2's other, unrelated uses of
     # Add/Remove -- e.g. PeerTube's "add a video to a playlist").
     target: Union[str, dict[str, Any], None] = None
+    # An incoming activity exactly as it was received, for a hosted Group or
+    # community to announce unchanged (FEP-1b12). None for one built here.
+    raw: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         obj: Any
@@ -517,6 +520,7 @@ class Activity:
             audience=data.get("audience"),
             instrument=data.get("instrument"),
             target=data.get("target"),
+            raw=data,
         )
 
     def object_id(self) -> str | None:

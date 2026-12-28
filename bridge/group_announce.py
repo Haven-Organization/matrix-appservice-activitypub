@@ -4,8 +4,7 @@ followers, in the shape each follower's software understands.
 Lemmy-style software (and FEP-1b12 Groups like Mitra) expects the Group to
 announce the whole activity: ``Announce{Create{Page|Note}}``. Pleroma,
 Akkoma and Mastodon accept only an Announce whose object is a post they
-can fetch, and they fetch the embedded activity's id, which isn't served,
-so they drop the boost without a word. Those followers get a plain boost of
+can fetch, and drop one that holds an activity without a word. Those followers get a plain boost of
 the post instead (``Announce{<post id>}``), as Lemmy also sends its
 Mastodon-style followers. An activity that isn't a Create (an edit) goes
 out wrapped to everyone, as before.
@@ -47,7 +46,8 @@ def plain_boost(announce: dict) -> dict | None:
     servers, or ``None`` when it doesn't carry a new post."""
     inner = announce.get("object")
     post = inner.get("object") if isinstance(inner, dict) and inner.get("type") == "Create" else None
-    post_id = post.get("id") if isinstance(post, dict) else None
+    # A member's own Create, passed on as it came, may only name its post.
+    post_id = post.get("id") if isinstance(post, dict) else post
     if not isinstance(post_id, str):
         return None
     return {**announce, "id": f"{announce['id']}/boost", "object": post_id}
