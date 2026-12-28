@@ -428,6 +428,16 @@ class _OutboundHtmlParser(HTMLParser):
         (self._anchor_buffer if self._anchor_href is not None else self.html_parts).append(s)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img":
+            # A custom emoji (MSC2545) becomes its ":name:", which the
+            # Note's Emoji tag (bridge.custom_emoji.extract_outbound_emoji_tags)
+            # then shows as the image.
+            found = dict(attrs)
+            if "data-mx-emoticon" in found:
+                name = (found.get("alt") or found.get("title") or "").strip()
+                if name.strip(":"):
+                    self._emit(html.escape(f":{name.strip(':')}:"))
+            return
         if tag not in _ALLOWED_TAGS:
             return
         if tag == "br":
