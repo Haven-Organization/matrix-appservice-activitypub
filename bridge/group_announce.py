@@ -6,8 +6,9 @@ announce the whole activity: ``Announce{Create{Page|Note}}``. Pleroma,
 Akkoma and Mastodon accept only an Announce whose object is a post they
 can fetch, and drop one that holds an activity without a word. Those followers get a plain boost of
 the post instead (``Announce{<post id>}``), as Lemmy also sends its
-Mastodon-style followers. An activity that isn't a Create (an edit) goes
-out wrapped to everyone, as before.
+Mastodon-style followers. An edit has no such plain form: they get the
+author's own ``Update`` (``deliver_edit``). Any other activity goes out
+wrapped to everyone.
 """
 
 from __future__ import annotations
@@ -80,3 +81,32 @@ async def deliver_announce(
             logger.exception("Failed to deliver %s to %s", what, recipient_actor_id)
 
     await asyncio.gather(*(send(r) for r in dict.fromkeys(followers) if r != skip))
+
+
+async def deliver_edit(
+    request: Request, *, announce: Activity, followers: list[str], key_id: str, private_key_pem: str,
+    author_key_id: str, author_private_key_pem: str, what: str = "edit",
+) -> None:
+    """Send ``announce`` (a Group's Announce of a local member's ``Update``)
+    to the followers whose servers take announced activities, and the
+    Update itself, signed by its author, to the others."""
+    wrapping, others = [], []
+    unique = list(dict.fromkeys(followers))
+    takes = await asyncio.gather(*(takes_announced_activities(request, f) for f in unique), return_exceptions=True)
+    for follower, wraps in zip(unique, takes):
+        (wrapping if wraps is True else others).append(follower)
+    update = announce.to_dict()["object"]
+
+    async def send(recipient_actor_id: str, activity: dict, key: str, pem: str) -> None:
+        try:
+            await deliver_to_actor_or_followers(
+                request, target_actor_id=recipient_actor_id, activity=activity, key_id=key, private_key_pem=pem,
+            )
+        except Exception:
+            logger.exception("Failed to deliver %s to %s", what, recipient_actor_id)
+
+    wrapped = announce.to_dict()
+    await asyncio.gather(
+        *(send(f, wrapped, key_id, private_key_pem) for f in wrapping),
+        *(send(f, update, author_key_id, author_private_key_pem) for f in others),
+    )

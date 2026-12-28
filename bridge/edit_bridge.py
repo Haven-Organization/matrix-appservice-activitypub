@@ -198,6 +198,14 @@ async def maybe_federate_edit(request: Request, event: dict, *, carried_by_bot: 
     ):
         return True  # one of OUR OWN hosted Lemmy communities -- handled via its own Announce choreography
 
+    from bridge.group_bridge import maybe_federate_owned_group_edit
+
+    if await maybe_federate_owned_group_edit(
+        request, federated=federated, actor_record=actor_record, new_content=new_content,
+        matrix_event_id=event.get("event_id") or federated.event_id,
+    ):
+        return True  # the same for one of our own hosted Groups
+
     if not await resolve_attachment_or_request_confirmation(
         request, content=new_content, room_id=federated.room_id, sender=sender,
         trigger_event_id=event.get("event_id") or federated.event_id, edit=True,

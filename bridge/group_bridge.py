@@ -68,7 +68,14 @@ from bridge.activitypub.remote_actor import (
     fetch_actor,
     resolve_actor_inbox,
 )
-from bridge.activitypub.sanitize import html_to_plain_text, matrix_body_to_note_html, plain_text_to_note_html, strip_to_matrix_message
+from bridge.activitypub.sanitize import (
+    html_to_plain_text,
+    matrix_body_to_note_html,
+    plain_text_to_note_html,
+    strip_reply_fallback,
+    strip_reply_fallback_html,
+    strip_to_matrix_message,
+)
 from bridge.activitypub.urls import (
     shared_inbox_url,
     addressed_actor_ids,
@@ -82,7 +89,7 @@ from bridge.activitypub.urls import (
     outbox_url,
     username_from_actor_url,
 )
-from bridge.group_announce import deliver_announce
+from bridge.group_announce import deliver_announce, deliver_edit
 from bridge.backstage_space import room_creation_join_kwargs
 from bridge.crypto import generate_keypair
 from bridge.identity_resolution import resolve_acting_identity
@@ -887,6 +894,81 @@ async def maybe_distribute_group_message(request: Request, event: dict) -> bool:
     await deliver_announce(
         request, announce=announce_activity, followers=await repository.list_followers(group.username),
         key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem, what="Group Announce",
+    )
+    return True
+
+
+async def maybe_federate_owned_group_edit(
+    request: Request, *, federated: FederatedEvent, actor_record: ActorRecord, new_content: dict, matrix_event_id: str,
+) -> bool:
+    """A local member's edit of their own message in one of OUR OWN hosted
+    Group rooms, sent to the followers the message itself went to: the
+    Group's, not the author's. ``matrix_event_id`` is the edit's own, which
+    names the ``Update`` so it can be served (``routes.get_post_update``).
+    False when ``federated`` isn't in a hosted Group's room."""
+    repository = request.app.state.repository
+    group = await repository.get_group_by_room_id(federated.room_id)
+    if group is None:
+        return False
+
+    from bridge.media import build_ap_attachment, media_caption, resolve_attachment_or_request_confirmation
+    from bridge.reply_bridge import derive_in_reply_to
+
+    config = request.app.state.config
+    if not await resolve_attachment_or_request_confirmation(
+        request, content=new_content, room_id=federated.room_id, sender=actor_record.matrix_user_id,
+        trigger_event_id=matrix_event_id, edit=True, ask=False,
+    ):
+        return True  # an encrypted attachment: sent once its copy is made
+
+    base = config.bridge.public_base_url
+    attachment = build_ap_attachment(domains.base_of(actor_record.username, base), new_content)
+    body = strip_reply_fallback(media_caption(new_content) if attachment is not None else new_content.get("body") or "")
+    if not body and attachment is None:
+        return True
+    if attachment is not None:
+        await repository.mark_media_published(new_content["url"])
+
+    updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    published, in_reply_to = updated, None
+    # The time and the reply are only on the original event, not the edit.
+    try:
+        original = await request.app.state.synapse.get_event(
+            federated.room_id, federated.event_id,
+            as_user_id=f"@{config.appservice.bot_localpart}:{config.synapse.server_name}",
+        )
+    except SynapseError:
+        original = None
+    if original is not None:
+        published = datetime.fromtimestamp(
+            (original.get("origin_server_ts") or 0) / 1000, timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        in_reply_to = await derive_in_reply_to(repository, original.get("content") or {})
+
+    own_actor_id = federated.author_actor_id
+    group_actor_id = actor_url(base, group.username)
+    formatted_body = strip_reply_fallback_html(new_content.get("formatted_body") or "")
+    note = Note(
+        id=federated.ap_object_id, attributed_to=own_actor_id,
+        content=matrix_body_to_note_html(body, formatted_body) if body else "",
+        published=published, updated=updated, to=[AS_PUBLIC], cc=[group_actor_id], in_reply_to=in_reply_to,
+        audience=group_actor_id, tag=[{"type": "Mention", "href": group_actor_id}],
+        attachment=[attachment] if attachment is not None else [],
+    )
+    update_activity = Activity(
+        id=new_activity_id(federated.ap_object_id, "updates", matrix_event_id), type="Update", actor=own_actor_id,
+        object=note.to_dict(), published=updated, to=[AS_PUBLIC], cc=[group_actor_id], audience=group_actor_id,
+    )
+    announce_activity = Activity(
+        id=new_activity_id(group_actor_id, "announces"), type="Announce", actor=group_actor_id,
+        object=update_activity.to_dict(), published=updated, to=[AS_PUBLIC],
+        cc=[followers_url(base, group.username)],
+    )
+    await deliver_edit(
+        request, announce=announce_activity, followers=await repository.list_followers(group.username),
+        key_id=main_key_id(base, group.username), private_key_pem=group.private_key_pem,
+        author_key_id=main_key_id(base, actor_record.username), author_private_key_pem=actor_record.private_key_pem,
+        what="Group edit",
     )
     return True
 
