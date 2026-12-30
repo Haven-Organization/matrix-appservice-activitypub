@@ -260,6 +260,7 @@ from bridge.crypto import generate_keypair
 from bridge.domain_bots import bot_for_user, is_own_bot, own_bots
 from bridge.invite_levels import creation_power_override
 from bridge.inviting import creation_invites, invite_after_creation, invite_into_bridge_room
+from bridge.social_chat import as_chat
 from bridge.social_posting import start_trusted_posting
 from bridge.custom_emoji import (
     FORMATTED_DISPLAYNAME_FIELD,
@@ -1790,7 +1791,7 @@ async def _handle_help(request: Request, *, room_id: str, sender: str, argument:
     if relates_to:
         help_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, help_content, as_user_id=bot_mxid)
+        await request.app.state.synapse.send_message_event(room_id, as_chat(help_content), as_user_id=bot_mxid)
     except SynapseError:
         logger.warning("Failed to send help message to %s", room_id, exc_info=True)
 
@@ -7589,7 +7590,7 @@ async def _handle_link_community(request: Request, *, sender: str, room_id: str,
     if relates_to:
         warning_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send link-community warning to %s", room_id, exc_info=True)
 
@@ -7902,7 +7903,7 @@ async def _handle_link_group(request: Request, *, sender: str, room_id: str, arg
     if relates_to:
         warning_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send link-group warning to %s", room_id, exc_info=True)
 
@@ -9277,7 +9278,7 @@ async def _handle_link_profile(request: Request, *, sender: str, room_id: str) -
     if relates_to:
         warning_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send link-profile warning to %s", room_id, exc_info=True)
 
@@ -9623,7 +9624,7 @@ async def _handle_unlink_profile(request: Request, *, sender: str, room_id: str,
         warning_content["m.relates_to"] = relates_to
     try:
         await request.app.state.synapse.send_message_event(
-            room_id, warning_content, as_user_id=_bot_mxid(request.app.state.config)
+            room_id, as_chat(warning_content), as_user_id=_bot_mxid(request.app.state.config)
         )
     except SynapseError:
         logger.warning("Failed to send unlink-profile warning to %s", room_id, exc_info=True)
@@ -9771,7 +9772,7 @@ async def _handle_delete_profile(request: Request, *, sender: str, room_id: str,
     if relates_to:
         warning_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send delete-profile warning to %s", room_id, exc_info=True)
 
@@ -10118,7 +10119,7 @@ async def _execute_delete_profile(request: Request, *, sender: str, room_id: str
         deletion_notice_content["m.relates_to"] = relates_to
     if notice_room_id:
         try:
-            await synapse.send_message_event(notice_room_id, deletion_notice_content, as_user_id=bot_mxid)
+            await synapse.send_message_event(notice_room_id, as_chat(deletion_notice_content), as_user_id=bot_mxid)
         except SynapseError:
             logger.info("Could not send deletion notice to %s", notice_room_id, exc_info=True)
 
@@ -10274,7 +10275,7 @@ async def _handle_delete_hosted_entity(request: Request, *, sender: str, room_id
     if relates_to:
         warning_content["m.relates_to"] = relates_to
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send delete-%s warning to %s", kind, room_id, exc_info=True)
 
@@ -10370,7 +10371,7 @@ async def _execute_delete_hosted_entity(request: Request, *, sender: str, room_i
     notice_room_id = entity_room_id or room_id
     if notice_room_id:
         try:
-            await synapse.send_message_event(notice_room_id, notice_content, as_user_id=bot_mxid)
+            await synapse.send_message_event(notice_room_id, as_chat(notice_content), as_user_id=bot_mxid)
         except SynapseError:
             logger.info("Could not send delete-%s notice to %s", kind, notice_room_id, exc_info=True)
 
@@ -10539,7 +10540,7 @@ async def _handle_leave_unfollowed(request: Request, *, sender: str, room_id: st
         warning_content["m.relates_to"] = relates_to
     config = request.app.state.config
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send leave-unfollowed warning to %s", room_id, exc_info=True)
 
@@ -10775,7 +10776,7 @@ async def _handle_replace_room(request: Request, *, sender: str, room_id: str) -
         warning_content["m.relates_to"] = relates_to
     config = request.app.state.config
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send replace-room warning to %s", room_id, exc_info=True)
 
@@ -10967,7 +10968,7 @@ async def _handle_replace_ghost_room(
         warning_content["m.relates_to"] = relates_to
     config = request.app.state.config
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send replace-%s warning to %s", kind, room_id, exc_info=True)
 
@@ -12044,7 +12045,7 @@ async def _handle_allow(request: Request, *, sender: str, room_id: str, argument
         warning_content["m.relates_to"] = relates_to
     config = request.app.state.config
     try:
-        await request.app.state.synapse.send_message_event(room_id, warning_content, as_user_id=_bot_mxid(config))
+        await request.app.state.synapse.send_message_event(room_id, as_chat(warning_content), as_user_id=_bot_mxid(config))
     except SynapseError:
         logger.warning("Failed to send allow-homeserver warning to %s", room_id, exc_info=True)
 

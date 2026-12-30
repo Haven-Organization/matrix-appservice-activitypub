@@ -77,7 +77,8 @@ from bridge.mentions import (
     resolve_plaintext_mentions,
     resolve_plaintext_mxid_mentions,
 )
-from bridge.msc4501_records import claim_reply_copy, is_chat_message
+from bridge.msc4501_records import claim_reply_copy
+from bridge.social_chat import is_chat_message
 from bridge.note_mirroring import deliver_to_actor_or_followers
 from bridge.post_counts import refresh_counts
 from bridge.repository import FederatedEvent

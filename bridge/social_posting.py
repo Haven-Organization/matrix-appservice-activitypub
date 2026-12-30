@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from bridge.msc4501_records import HAVEN_CHAT_FIELD
+from bridge.social_chat import HAVEN_CHAT_FIELD
 from bridge.synapse_client import SynapseError
 
 logger = logging.getLogger(__name__)

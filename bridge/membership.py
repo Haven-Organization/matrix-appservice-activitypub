@@ -107,6 +107,7 @@ from bridge.note_mirroring import (
 )
 from bridge.notifications import notification_actor_html
 from bridge.repository import RemoteActorRoom
+from bridge.social_chat import as_chat
 from bridge.spaces import (
     NOTIFICATIONS_ROOM_SPACE_ORDER,
     PROFILE_ROOM_SPACE_ORDER,
@@ -911,7 +912,7 @@ async def _welcome_to_profile_room(request: Request, *, room_id: str, joined_use
         banner_command=True, space_name="Fediverse", space_link=matrix_to_room_link(space_room_id) if space_room_id else "",
     ))
     try:
-        await request.app.state.synapse.send_message_event(room_id, content, as_user_id=bot_mxid)
+        await request.app.state.synapse.send_message_event(room_id, as_chat(content), as_user_id=bot_mxid)
     except SynapseError:
         logger.info("Could not send welcome notice to %s", room_id, exc_info=True)
 

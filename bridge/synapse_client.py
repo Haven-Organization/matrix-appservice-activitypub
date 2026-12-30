@@ -24,6 +24,8 @@ from urllib.parse import quote, unquote
 
 import httpx
 
+from bridge.social_chat import as_chat
+
 logger = logging.getLogger(__name__)
 
 
@@ -733,6 +735,12 @@ class SynapseClient:
         replacement content) gets the same treatment, since clients and
         push rules can evaluate it the same way."""
         if event_type == "m.room.message":
+            # The bridge only sends an m.notice as the bot's own words, never
+            # as a post. What the bot says as m.text (help, warnings, a
+            # welcome) is marked where it's built: its repost cards are m.text
+            # too, and those are posts.
+            if content.get("msgtype") == "m.notice":
+                content = as_chat(content)
             content.setdefault("m.mentions", {})
             new_content = content.get("m.new_content")
             if isinstance(new_content, dict):

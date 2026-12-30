@@ -89,8 +89,8 @@ from bridge.msc4501_records import (
     note_repost_act,
     repost_already_published,
     repost_reaction_grace_seconds,
-    is_chat_message,
 )
+from bridge.social_chat import is_chat_message
 from bridge.post_counts import refresh_counts
 from bridge.reaction_bridge import note_msc4501_native_repost, send_repost
 from bridge.repository import FederatedEvent
