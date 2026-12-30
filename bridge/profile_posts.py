@@ -85,8 +85,10 @@ from bridge.msc4501_records import (
     claim_reply_copy,
     classify_msc4501_record,
     msc4501_render_content,
+    hold_record_repost,
     note_repost_act,
     repost_already_published,
+    repost_reaction_grace_seconds,
     is_chat_message,
 )
 from bridge.post_counts import refresh_counts
@@ -211,7 +213,8 @@ async def _maybe_suppress_msc4501_repost_record(
 
     Also marks the act for ``bridge.msc4501_records.hold_reaction_repost``:
     the paired 🔁 reaction, held or still to come, is what publishes this
-    one boost.
+    one boost. If none comes, the caller publishes it from the record (see
+    ``_publish_repost_record_without_reaction``).
 
     ``native`` False: the record is another bridge's repost card, not a
     client's, so this bridge's own card is neither skipped nor redacted
@@ -226,6 +229,37 @@ async def _maybe_suppress_msc4501_repost_record(
         request, reposter_matrix_user_id=reposter_matrix_user_id, reposted_event_id=reposted_event_id,
     )
     return True
+
+
+async def _publish_repost_record_without_reaction(
+    request: Request, *, original_event_id: str, actor_record, room_id: str, matrix_event_id: str,
+    reposter_matrix_user_id: str,
+) -> None:
+    """Boosts the original of a plain repost record whose 🔁 reaction never
+    comes: a client can only react in rooms its user has joined, while the
+    record goes into their own Profile Room. Waits for the reaction first
+    (``hold_record_repost``), so a repost with both still goes out once.
+
+    The record is what triggered the repost then, so redacting it undoes
+    the boost. Nothing is sent for a post this bridge doesn't track, or one
+    in a private DM/Chat room (see ``_maybe_repost_forwarded_post``)."""
+    repository = request.app.state.repository
+    parent = await repository.get_federated_event_by_matrix_event(original_event_id)
+    if parent is None:
+        return
+    if await repository.is_ghost_dm_room(parent.room_id) or await repository.is_ghost_chat_room(parent.room_id):
+        return
+
+    async def publish() -> None:
+        await send_repost(
+            request, actor_record=actor_record, parent=parent, matrix_event_id=matrix_event_id,
+            room_id=room_id, reactor_matrix_user_id=reposter_matrix_user_id,
+        )
+
+    await hold_record_repost(
+        reposter=reposter_matrix_user_id, original_event_id=original_event_id, record_event_id=matrix_event_id,
+        grace_seconds=repost_reaction_grace_seconds(request.app.state.config), publish=publish,
+    )
 
 
 async def _maybe_handle_msc4501_quote_post(
@@ -708,16 +742,22 @@ async def maybe_distribute_profile_post(request: Request, event: dict) -> bool:
         if record.kind == RECORD_PLAIN:
             # A genuine MSC4501-native caption-less repost (a real MSC4501
             # client, not Element's own "forward message") is published by
-            # its paired 🔁 reaction (see maybe_federate_reaction). This
-            # just keeps this accompanying record from also publishing the
+            # its paired 🔁 reaction (see maybe_federate_reaction), or by
+            # this record if no reaction comes (the reposter may not be in
+            # the original's room; see
+            # _publish_repost_record_without_reaction). This also keeps this accompanying record from publishing the
             # permalink text as a new post in the owner's name; see
             # _maybe_suppress_msc4501_repost_record for the full reasoning.
             # Another bridge's card (sent by its bot after the same 🔁
             # reaction) isn't a native record: this bridge's own card stays.
-            await _maybe_suppress_msc4501_repost_record(
-                request, relates_to=relates_to, reposter_matrix_user_id=reposter,
-                native=not is_foreign_bridge_user(sender, config),
-            )
+            native = not is_foreign_bridge_user(sender, config)
+            if await _maybe_suppress_msc4501_repost_record(
+                request, relates_to=relates_to, reposter_matrix_user_id=reposter, native=native,
+            ) and native:
+                await _publish_repost_record_without_reaction(
+                    request, original_event_id=original_event_id, actor_record=actor_record, room_id=room_id,
+                    matrix_event_id=matrix_event_id, reposter_matrix_user_id=reposter,
+                )
             return True
         # A genuine quote-post (repost + real commentary), which needs its
         # OWN Create/quote_uri sent out (see _maybe_handle_msc4501_quote_post)

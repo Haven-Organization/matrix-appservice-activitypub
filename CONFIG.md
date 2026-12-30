@@ -478,7 +478,7 @@ A quote is often adversarial ("quote-dunking"), so `always` means provisioning a
 
 **Default:** `3`. Between `0` and `10`.
 
-An MSC4501 client reposting or quoting a post sends two events: a 🔁 reaction on the original and a repost or quote record in your Profile Room. A 🔁 reaction's repost waits this many seconds and goes out only if no record for the same post arrived meanwhile, so the act is published once: a plain repost as one boost, a quote as the quote alone. `0` publishes a 🔁 reaction's repost at once, as clients without MSC4501 expect.
+An MSC4501 client reposting or quoting a post sends two events: a 🔁 reaction on the original and a repost or quote record in your Profile Room. A 🔁 reaction's repost waits this many seconds and goes out only if no record for the same post arrived meanwhile, so the act is published once: a plain repost as one boost, a quote as the quote alone. A plain repost record waits just as long for its 🔁 reaction, and is boosted without one if none arrives (a client can't react in a room you haven't joined). `0` publishes a 🔁 reaction's repost at once, as clients without MSC4501 expect.
 
 ---
 

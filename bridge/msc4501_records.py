@@ -27,12 +27,14 @@ of this module coordinates them, in memory only (no table): the reaction's
 repost is held for ``bridge.repost_reaction_grace_seconds`` and published
 only if no record by the same user for the same original was handled
 meanwhile, and a record that finds the act already published by the
-reaction publishes nothing. Each Matrix event is also marked processed
-once handled (see ``bridge.appservice_routes``), and the reaction, quote
-and reply paths keep their own per-event claims, so a redelivered
-transaction never publishes twice either. A restart in the middle of a
-grace period loses that one held repost: the transaction was already
-acknowledged."""
+reaction publishes nothing. A client can't always send the reaction (its
+user may not be in the original's room), so a plain repost record waits
+the same time for it and then publishes the boost itself. Each Matrix
+event is also marked processed once handled (see
+``bridge.appservice_routes``), and the reaction, quote and reply paths
+keep their own per-event claims, so a redelivered transaction never
+publishes twice either. A restart in the middle of a grace period loses
+that one held repost: the transaction was already acknowledged."""
 
 from __future__ import annotations
 
@@ -204,7 +206,7 @@ def msc4501_render_content(content: dict, relation: dict | None = None) -> dict:
 
 # One published act per (user, original event).
 
-ACT_PLAIN_RECORD = "plain_record"  # a plain repost record was seen; nothing published by it
+ACT_PLAIN_RECORD = "plain_record"  # a plain repost record was seen; nothing published by it yet
 ACT_BOOST = "boost"  # a boost (Announce, or a sibling-bridge repost note) went out
 ACT_QUOTE = "quote"  # a quote went out
 
@@ -219,6 +221,8 @@ _acts: dict[tuple[str, str], tuple[float, str]] = {}
 _act_key_by_reaction: dict[str, tuple[str, str]] = {}
 _pending_reactions: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}
 _pending_key_by_reaction: dict[str, tuple[str, str]] = {}
+_pending_records: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}
+_record_tasks: set[asyncio.Task] = set()  # keeps a record's task alive while it publishes
 _reply_copies: dict[tuple[str, str, str], list[tuple[float, str]]] = {}
 
 
@@ -265,6 +269,7 @@ async def _publish_reaction_repost(
 ) -> None:
     # Recorded before publishing: delivery can take a while, and a record
     # landing meanwhile must already see the boost as taken.
+    _drop_pending_record(key)
     _acts[key] = (time.monotonic(), ACT_BOOST)
     _act_key_by_reaction[reaction_event_id] = key
     await publish()
@@ -314,10 +319,65 @@ async def hold_reaction_repost(
     _pending_key_by_reaction[reaction_event_id] = key
 
 
-def cancel_held_reaction_repost(reaction_event_id: str) -> bool:
-    """Drops a 🔁 reaction's held repost when the reaction is redacted
-    before it went out. True if one was waiting."""
-    key = _pending_key_by_reaction.pop(reaction_event_id, None)
+def _drop_pending_record(key: tuple[str, str]) -> None:
+    pending = _pending_records.pop(key, None)
+    if pending is not None:
+        pending[1].cancel()
+
+
+async def hold_record_repost(
+    *,
+    reposter: str,
+    original_event_id: str,
+    record_event_id: str,
+    grace_seconds: float,
+    publish: Callable[[], Awaitable[object]],
+) -> None:
+    """The record half of a plain repost: its paired 🔁 reaction publishes
+    the boost, so this one does (``publish``) only if no reaction has by
+    the end of ``grace_seconds``, as when the reposter isn't in the
+    original's room and so can't react there. Waits as a background task,
+    like ``hold_reaction_repost``."""
+    key = (reposter, original_event_id)
+    if key in _pending_records or repost_already_published(*key):
+        return
+
+    async def _run() -> None:
+        try:
+            await asyncio.sleep(grace_seconds)
+            if _pending_records.get(key, (None,))[0] == record_event_id:
+                del _pending_records[key]
+            if key in _pending_reactions or repost_already_published(*key):
+                return
+            _acts[key] = (time.monotonic(), ACT_BOOST)
+            _act_key_by_reaction[record_event_id] = key
+            await publish()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Failed to publish the repost for record %s", record_event_id)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _record_tasks.add(task)
+    task.add_done_callback(_record_tasks.discard)
+    _pending_records[key] = (record_event_id, task)
+
+
+def cancel_held_repost(event_id: str) -> bool:
+    """Drops the held repost of a 🔁 reaction or plain repost record that
+    is redacted before it went out. Taking back either one takes back the
+    whole act. True if one was waiting."""
+    for key, (record_event_id, _) in list(_pending_records.items()):
+        if record_event_id == event_id or _pending_key_by_reaction.get(event_id) == key:
+            _drop_pending_record(key)
+            _acts.pop(key, None)
+            if record_event_id == event_id:
+                pending = _pending_reactions.pop(key, None)
+                if pending is not None:
+                    _pending_key_by_reaction.pop(pending[0], None)
+                    pending[1].cancel()
+                return True
+    key = _pending_key_by_reaction.pop(event_id, None)
     if key is None:
         return False
     pending = _pending_reactions.pop(key, None)
@@ -327,8 +387,8 @@ def cancel_held_reaction_repost(reaction_event_id: str) -> bool:
 
 
 def forget_reaction_repost(reaction_event_id: str) -> None:
-    """Forgets the boost a 🔁 reaction published once it is undone, so
-    reposting the same post again later goes out normally."""
+    """Forgets the boost a 🔁 reaction (or a record) published once it is
+    undone, so reposting the same post again later goes out normally."""
     key = _act_key_by_reaction.pop(reaction_event_id, None)
     if key is not None and _acts.get(key, (0, None))[1] == ACT_BOOST:
         del _acts[key]

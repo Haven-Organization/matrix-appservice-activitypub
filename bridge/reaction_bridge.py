@@ -58,7 +58,7 @@ from bridge.inbox_dispatch import _fetch_post_preview, _notify_post_owner, build
 from bridge.matrix_links import matrix_to_link
 from bridge.media import build_ap_attachment
 from bridge.msc4501_records import (
-    cancel_held_reaction_repost,
+    cancel_held_repost,
     forget_reaction_repost,
     hold_reaction_repost,
     repost_reaction_grace_seconds,
@@ -1263,8 +1263,8 @@ async def maybe_federate_reaction_removal(request: Request, event: dict) -> bool
     if not redacted_event_id:
         return False
 
-    if cancel_held_reaction_repost(redacted_event_id):
-        return True  # a 🔁 still waiting out its grace period: it never went out, nothing to undo
+    if cancel_held_repost(redacted_event_id):
+        return True  # a 🔁 or repost record still waiting out its grace period: it never went out, nothing to undo
     repository = request.app.state.repository
     reaction = await repository.get_reaction_by_matrix_event(redacted_event_id)
     if reaction is None:
